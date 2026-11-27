@@ -133,7 +133,7 @@ async fn start(
         .await
         .map_err(|error| format!("cannot create the checkout: {error:#}"))?;
     let settings = provider::settings(&node.program, !clone.unsandboxed);
-    let mut claude = headless::command(account_dir, session_id, &settings);
+    let mut claude = headless::command(account_dir, headless::Session::New(session_id), &settings);
     claude
         .current_dir(checkout)
         .env(spool::VARIABLE, spool::dir(clone_dir));

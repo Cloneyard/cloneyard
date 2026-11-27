@@ -6,22 +6,33 @@ use serde_json::{Value, json};
 use tokio::process::Command;
 use uuid::Uuid;
 
-/// `claude -p` for the account in `dir`, on session `session_id` with `settings`, which denies at once any tool that would ask for permission.
+/// The session that a headless `claude` works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session<'a> {
+    /// A new one, with this id.
+    New(Uuid),
+    /// The one with this id, which goes on from its transcript.
+    Resume(&'a str),
+}
+
+/// `claude -p` for the account in `dir`, on `session` with `settings`, which denies at once any tool that would ask for permission.
 #[must_use]
-pub fn command(dir: &Path, session_id: Uuid, settings: &str) -> Command {
+pub fn command(dir: &Path, session: Session<'_>, settings: &str) -> Command {
     let mut claude = crate::command(dir);
-    claude
-        .args([
-            "-p",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            "--verbose",
-            "--session-id",
-        ])
-        .arg(session_id.to_string())
-        .args(["--permission-prompts", "none", "--settings", settings]);
+    claude.args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+    ]);
+    // Claude Code refuses `--session-id` next to `--resume`.
+    match session {
+        Session::New(id) => claude.arg("--session-id").arg(id.to_string()),
+        Session::Resume(id) => claude.args(["--resume", id]),
+    };
+    claude.args(["--permission-prompts", "none", "--settings", settings]);
     claude
 }
 
@@ -71,7 +82,9 @@ fn outcome(result: &Value) -> Outcome {
     let terminal_reason = text(result, "terminal_reason").filter(|reason| !reason.is_empty());
     let first_line = text(result, "result")
         .and_then(|result| result.lines().find(|line| !line.trim().is_empty()))
-        .map(str::trim);
+        .or_else(|| result.get("errors")?.get(0)?.as_str())
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
     let reason = match (terminal_reason, first_line) {
         (Some(reason), Some(line)) => format!("{reason}: {line}"),
         (Some(reason), None) => reason.to_owned(),
@@ -92,24 +105,27 @@ mod tests {
     use serde_json::{Value, json};
     use uuid::Uuid;
 
-    use super::{Event, Outcome, command, parse, user_message};
+    use super::{Event, Outcome, Session, command, parse, user_message};
+
+    fn args(session: Session<'_>) -> Vec<String> {
+        command(
+            Path::new("/data/accounts/personal/claude"),
+            session,
+            r#"{"hooks":{}}"#,
+        )
+        .as_std()
+        .get_args()
+        .map(|arg| arg.to_str().unwrap().to_owned())
+        .collect()
+    }
 
     #[test]
     fn the_command_reads_and_writes_stream_json_on_the_given_session_with_its_settings_and_without_permission_prompts()
      {
         let session_id = Uuid::new_v4();
 
-        let claude = command(
-            Path::new("/data/accounts/personal/claude"),
-            session_id,
-            r#"{"hooks":{}}"#,
-        );
+        let args = args(Session::New(session_id));
 
-        let args: Vec<String> = claude
-            .as_std()
-            .get_args()
-            .map(|arg| arg.to_str().unwrap().to_owned())
-            .collect();
         assert_eq!(
             args,
             [
@@ -121,6 +137,29 @@ mod tests {
                 "--verbose",
                 "--session-id",
                 &session_id.to_string(),
+                "--permission-prompts",
+                "none",
+                "--settings",
+                r#"{"hooks":{}}"#,
+            ]
+        );
+    }
+
+    #[test]
+    fn the_command_resumes_a_session_without_a_session_id() {
+        let args = args(Session::Resume("2f6c"));
+
+        assert_eq!(
+            args,
+            [
+                "-p",
+                "--input-format",
+                "stream-json",
+                "--output-format",
+                "stream-json",
+                "--verbose",
+                "--resume",
+                "2f6c",
                 "--permission-prompts",
                 "none",
                 "--settings",
@@ -210,6 +249,46 @@ mod tests {
             reasons,
             [
                 error("max_turns"),
+                error("Prompt is too long"),
+                error("claude ended its turn with an error"),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_error_without_a_result_text_takes_its_reason_from_its_errors() {
+        let reasons: Vec<Option<Event>> = [
+            json!({
+                "type": "result",
+                "subtype": "error_max_turns",
+                "is_error": true,
+                "terminal_reason": "max_turns",
+                "result": null,
+                "errors": ["Reached maximum number of turns (1)"],
+            }),
+            json!({
+                "type": "result",
+                "subtype": "error_during_execution",
+                "is_error": true,
+                "errors": ["No conversation found with session ID: 2f6c", "second"],
+            }),
+            json!({"type": "result", "is_error": true, "result": "Prompt is too long", "errors": ["other"]}),
+            json!({"type": "result", "is_error": true, "errors": []}),
+        ]
+        .iter()
+        .map(|result| parse(&result.to_string()))
+        .collect();
+
+        let error = |reason: &str| {
+            Some(Event::Result(Outcome::Error {
+                reason: reason.to_owned(),
+            }))
+        };
+        assert_eq!(
+            reasons,
+            [
+                error("max_turns: Reached maximum number of turns (1)"),
+                error("No conversation found with session ID: 2f6c"),
                 error("Prompt is too long"),
                 error("claude ended its turn with an error"),
             ]
