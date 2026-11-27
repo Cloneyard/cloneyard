@@ -218,22 +218,25 @@ impl Store {
         .with_context(|| format!("cannot read clone {handle}"))
     }
 
-    /// Sets every running clone of node `node_id`, one that is `working`, `blocked` or `idle`, to `error` with `reason`, and gives their handles.
+    /// Sets every clone of node `node_id` that is in a turn, `working` or `blocked`, to `error` with `reason`, and gives their handles.
     ///
     /// # Errors
     ///
     /// When the database can't be read or written.
-    pub async fn lose_clones(&self, node_id: Ulid, reason: &str) -> anyhow::Result<Vec<Handle>> {
+    pub async fn cut_turns(&self, node_id: Ulid, reason: &str) -> anyhow::Result<Vec<Handle>> {
         let reason = reason.to_owned();
         self.write(move |changes| {
-            let [working, blocked, idle] = State::RUNNING.map(|state| state.to_string());
-            let running: Vec<(String, u32)> = changes.query_rows(
-                "SELECT id, handle FROM clone WHERE node_id = ?1 AND state IN (?2, ?3, ?4) \
+            let in_turn: Vec<(String, u32)> = changes.query_rows(
+                "SELECT id, handle FROM clone WHERE node_id = ?1 AND state IN (?2, ?3) \
                  ORDER BY handle",
-                (node_id.to_string(), working, blocked, idle),
+                (
+                    node_id.to_string(),
+                    State::Working.to_string(),
+                    State::Blocked.to_string(),
+                ),
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            for (id, _) in &running {
+            for (id, _) in &in_turn {
                 changes.update(
                     Entity::Clone,
                     &[
@@ -243,13 +246,13 @@ impl Store {
                     ],
                 )?;
             }
-            Ok(running
+            Ok(in_turn
                 .into_iter()
                 .map(|(_, number)| Handle::new(number))
                 .collect())
         })
         .await
-        .context("cannot mark the lost clones")
+        .context("cannot cut the turns of the clones")
     }
 }
 
@@ -839,7 +842,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn loses_only_the_running_clones_of_the_node() {
+    async fn cuts_the_turns_of_the_clones_of_the_node_and_leaves_the_others_as_they_are() {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
@@ -854,11 +857,11 @@ pub(crate) mod tests {
             store.set_clone_state(clone.id, state, None).await.unwrap();
         }
 
-        let lost = store
-            .lose_clones(fixture.node, "lost while the daemon was down")
+        let cut = store
+            .cut_turns(fixture.node, "the daemon stopped during its turn")
             .await
             .unwrap();
-        let other_node = store.lose_clones(Ulid::generate(), "lost").await.unwrap();
+        let other_node = store.cut_turns(Ulid::generate(), "cut").await.unwrap();
 
         let states: Vec<(State, Option<String>)> = store
             .clones(fixture.node)
@@ -867,16 +870,16 @@ pub(crate) mod tests {
             .into_iter()
             .map(|clone| (clone.state, clone.reason))
             .collect();
-        let lost_reason = Some("lost while the daemon was down".to_owned());
-        assert_eq!(lost, [2, 3, 4].map(Handle::new));
+        let reason = Some("the daemon stopped during its turn".to_owned());
+        assert_eq!(cut, [2, 3].map(Handle::new));
         assert_eq!(other_node, []);
         assert_eq!(
             states,
             [
                 (State::Done, None),
-                (State::Error, lost_reason.clone()),
-                (State::Error, lost_reason.clone()),
-                (State::Error, lost_reason),
+                (State::Error, reason.clone()),
+                (State::Error, reason),
+                (State::Idle, None),
                 (State::Stopped, None),
             ]
         );

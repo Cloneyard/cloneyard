@@ -48,7 +48,7 @@ enum Ending {
 }
 
 /// Why a clone whose turn the daemon's stop cut is `error`.
-const SHUTDOWN: &str = "the daemon stopped during its turn";
+pub(crate) const CUT: &str = "the daemon stopped during its turn";
 
 impl Processes {
     /// Waits for whoever starts, messages or stops clone `id`, so only one of them does at a time, until the guard drops.
@@ -194,13 +194,14 @@ pub(crate) fn watch(
             .lock()
             .get_mut(&id)
             .and_then(|running| running.ending.take());
+        node.tokens.revoke(id);
+        // The spool goes first, as a `Stop` in it says that the turn ended.
+        node.spools.unwatch(&node.store, id).await;
         match ending {
             Some(Ending::Stop) => record(&node, id, handle, State::Stopped, None).await,
-            Some(Ending::Shutdown) => cut(&node, id, handle, SHUTDOWN.to_owned()).await,
+            Some(Ending::Shutdown) => cut(&node, id, handle, CUT.to_owned()).await,
             None => cut(&node, id, handle, cut_short(status, stderr.as_deref())).await,
         }
-        node.tokens.revoke(id);
-        node.spools.unwatch(&node.store, id).await;
         node.processes.lock().remove(&id);
         // The node goes first, so the daemon can close the database once every clone has ended.
         drop(node);
@@ -324,6 +325,7 @@ mod tests {
     use super::watch;
     use crate::node::Node;
     use crate::router::tests::open_node;
+    use crate::spool;
 
     const INIT: &str = r#"echo '{"type":"system","subtype":"init","session_id":"s1"}'"#;
     const RESULT: &str =
@@ -630,6 +632,29 @@ mod tests {
         ended(task).await;
         assert!(stopped);
         assert_eq!(shown(&node, &clone).await.state, State::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ends_with_a_stop_hook_in_its_spool_leaves_the_clone_idle() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = spool::tests::add_clone(&node, dir.path(), "s1").await;
+        let spool = node.spools.watch(clone.id, &clone_dir).unwrap();
+        spool::write(&spool, "Stop", br#"{"session_id":"s1"}"#).unwrap();
+        let child = sh(&dir, "exit 1");
+
+        let task = watch(
+            &node,
+            clone.id,
+            clone.handle,
+            child,
+            String::new(),
+            vec!["s1".to_owned()],
+        );
+
+        ended(task).await;
+        let shown = shown(&node, &clone).await;
+        assert_eq!((shown.state, shown.reason), (State::Idle, None));
     }
 
     #[tokio::test]

@@ -444,7 +444,7 @@ fn clone_stop_ends_a_working_clone_with_its_children_and_refuses_one_that_is_not
 }
 
 #[test]
-fn the_daemon_ends_its_clones_on_sigterm_and_one_in_a_turn_is_error_after_the_restart() {
+fn a_clone_in_a_turn_when_the_daemon_gets_sigterm_is_error_after_the_start_and_takes_a_message() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));
     stdout_of_success(&run(&node, "Say pong"));
@@ -464,10 +464,21 @@ fn the_daemon_ends_its_clones_on_sigterm_and_one_in_a_turn_is_error_after_the_re
         field(&show(&node, "CT-0001"), "reason"),
         "the daemon stopped during its turn"
     );
+    fs::write(node.home.path().join("go"), "").unwrap();
+    stdout_of_success(&send(&node, "CT-0001", "Go on"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    assert!(
+        show(&node, "CT-0001")
+            .iter()
+            .all(|(key, _)| key != "reason")
+    );
 }
 
 #[test]
-fn a_clone_lost_when_the_daemon_is_killed_is_error_once_the_daemon_starts_again() {
+fn a_clone_in_a_turn_when_the_daemon_is_killed_is_error_once_the_daemon_starts_again() {
     let (node, _repo, mut daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));
     stdout_of_success(&run(&node, "Say pong"));
@@ -484,10 +495,34 @@ fn a_clone_lost_when_the_daemon_is_killed_is_error_once_the_daemon_starts_again(
     );
     assert_eq!(
         field(&show(&node, "CT-0001"), "reason"),
-        "lost while the daemon was down"
+        "the daemon stopped during its turn"
     );
     fs::write(node.home.path().join("go"), "").unwrap();
     wait_for_gone(&pid);
+}
+
+#[test]
+fn a_turn_that_ends_while_the_daemon_is_down_leaves_the_clone_idle_once_the_daemon_starts() {
+    let (node, _repo, mut daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!("{RECORD}\n{HOOK}\n{WAIT_FOR_GO}\nhook Stop\n{ANSWER}"),
+    );
+    stdout_of_success(&run(&node, "Say pong"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let pid = recorded(&node, &session, "pid");
+    daemon.0.kill().unwrap();
+    daemon.0.wait().unwrap();
+    fs::write(node.home.path().join("go"), "").unwrap();
+    wait_for_gone(&pid);
+
+    let _daemon = start_daemon(&node);
+
+    assert_eq!(
+        clones(&node),
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000\n"
+    );
+    assert_eq!(events(&node, "CT-0001"), ["Stop"]);
 }
 
 #[test]
@@ -561,7 +596,7 @@ fn clone_send_gets_a_second_answer_from_the_same_process_on_the_same_session() {
 }
 
 #[test]
-fn a_clone_whose_process_ended_with_the_daemon_takes_a_message_on_its_session_in_its_checkout_and_sandbox()
+fn a_clone_idle_when_the_daemon_stops_is_idle_after_the_start_and_takes_a_message_on_its_session_in_its_checkout_and_sandbox()
  {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(
@@ -579,6 +614,7 @@ fn a_clone_whose_process_ended_with_the_daemon_takes_a_message_on_its_session_in
     daemon.terminate();
     wait_for_gone(&first);
     let _daemon = start_daemon(&node);
+    let restarted = clones(&node);
 
     let sent = stdout_of_success(&send(&node, "CT-0001", "And again"));
 
@@ -590,6 +626,10 @@ fn a_clone_whose_process_ended_with_the_daemon_takes_a_message_on_its_session_in
     );
     let args = recorded(&node, &session, "args");
     let args: Vec<&str> = args.lines().collect();
+    assert_eq!(
+        restarted,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000\n"
+    );
     assert_eq!(sent, "working CT-0001\n");
     assert_eq!(
         args[..8],
@@ -1018,10 +1058,7 @@ fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores
     assert!(response.starts_with("HTTP/1.1 401 "), "{response}");
     daemon.terminate();
     let _daemon = start_daemon(&node);
-    assert_eq!(
-        field(&show(&node, "CT-0001"), "usage"),
-        "2 in  10 out  34.2k cache  $0.0067"
-    );
+    assert_eq!(clones(&node), format!("{used}\n"));
     let data_dir = node.home.path().join("data/cloneyard");
     let databases: Vec<PathBuf> = fs::read_dir(&data_dir)
         .unwrap()

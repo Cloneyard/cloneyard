@@ -793,23 +793,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_node_marks_the_clones_that_were_working_when_it_closed_as_lost() {
-        let dir = TempDir::new().unwrap();
-        let node = open_node(&dir).await;
-        let clone = with_clone(&node, State::Working).await;
-        drop(node);
+    async fn the_node_cuts_the_turn_of_a_clone_that_was_in_one_when_it_closed_and_keeps_an_idle_one()
+     {
+        let mut reopened = Vec::new();
+        for state in [State::Working, State::Blocked, State::Idle] {
+            let dir = TempDir::new().unwrap();
+            let node = open_node(&dir).await;
+            let clone = with_clone(&node, state).await;
+            drop(node);
 
-        let node = open_node(&dir).await;
+            let node = open_node(&dir).await;
 
-        let shown = node
-            .store
-            .clone_by_handle(node.id, clone.handle)
-            .await
-            .unwrap()
-            .unwrap();
+            let shown = node
+                .store
+                .clone_by_handle(node.id, clone.handle)
+                .await
+                .unwrap()
+                .unwrap();
+            reopened.push((shown.state, shown.reason));
+        }
+
+        let cut = Some("the daemon stopped during its turn".to_owned());
         assert_eq!(
-            (shown.state, shown.reason.as_deref()),
-            (State::Error, Some("lost while the daemon was down"))
+            reopened,
+            [
+                (State::Error, cut.clone()),
+                (State::Error, cut),
+                (State::Idle, None),
+            ]
         );
     }
 

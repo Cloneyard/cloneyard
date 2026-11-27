@@ -342,15 +342,6 @@ pub enum State {
 }
 
 impl State {
-    /// The states of a clone whose process runs.
-    pub const RUNNING: [Self; 3] = [Self::Working, Self::Blocked, Self::Idle];
-
-    /// Whether the clone's process runs, as it does while it is working, blocked or idle.
-    #[must_use]
-    pub fn runs(self) -> bool {
-        Self::RUNNING.contains(&self)
-    }
-
     /// Whether the clone is in a turn, as it is while it is working or blocked.
     #[must_use]
     pub fn in_turn(self) -> bool {

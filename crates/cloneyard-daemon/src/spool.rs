@@ -564,26 +564,33 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn opening_the_node_marks_its_clones_lost_and_then_takes_what_their_spools_hold() {
+    async fn opening_the_node_takes_what_the_spools_hold_and_then_cuts_the_turns_still_open() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
-        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
-        let spool = spool(&clone_dir);
+        let (ended, ended_dir) = add_clone(&node, dir.path(), "s1").await;
+        let (open, open_dir) = add_clone(&node, dir.path(), "s2").await;
+        let spools = [spool(&ended_dir), spool(&open_dir)];
         for event in ["PreToolUse", "Stop"] {
-            write(&spool, event, &payload("s1")).unwrap();
+            write(&spools[0], event, &payload("s1")).unwrap();
         }
+        write(&spools[1], "PreToolUse", &payload("s2")).unwrap();
         drop(node);
 
         let node = open_node(&dir).await;
 
-        let shown = node
+        let states: Vec<State> = node
             .store
-            .clone_by_handle(node.id, clone.handle)
+            .clones(node.id)
             .await
             .unwrap()
-            .unwrap();
-        assert_eq!(hooks(&node, &clone).await, ["PreToolUse", "Stop"]);
-        assert_eq!(shown.state, State::Error);
-        assert_eq!(names(&spool), Vec::<String>::new());
+            .into_iter()
+            .map(|clone| clone.state)
+            .collect();
+        assert_eq!(hooks(&node, &ended).await, ["PreToolUse", "Stop"]);
+        assert_eq!(hooks(&node, &open).await, ["PreToolUse"]);
+        assert_eq!(states, [State::Idle, State::Error]);
+        for spool in spools {
+            assert_eq!(names(&spool), Vec::<String>::new());
+        }
     }
 }
