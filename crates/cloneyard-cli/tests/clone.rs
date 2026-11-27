@@ -37,6 +37,20 @@ const HOOK: &str =
 const ANSWER: &str = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
 cat > /dev/null"#;
 
+/// Records its arguments, pid and directory, then answers every message on stdin with a `UserPromptSubmit` and a `Stop` hook and a result, until stdin ends.
+const ANSWER_EACH: &str = r#"out="$CLAUDE_CONFIG_DIR/clones/$session"
+mkdir -p "$out"
+printf '%s\n' "$@" > "$out/args"
+echo $$ >> "$out/pids"
+pwd > "$out/cwd"
+while IFS= read -r message; do
+    printf '%s\n' "$message" >> "$out/messages"
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+    hook UserPromptSubmit
+    hook Stop
+    echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
+done"#;
+
 /// Sends one `api_request` of the session, with the account's e-mail, to the endpoint and with the token that Claude Code would take from its variables, and records the endpoint.
 const SEND_TELEMETRY: &str = r#"printf '%s' "$OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" > "$out/endpoint"
 token="${OTEL_EXPORTER_OTLP_HEADERS#Authorization=Bearer }"
@@ -122,7 +136,7 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-/// Replaces the fake `claude` with one that runs `body` for `claude -p`, with `$session` set to its `--session-id`.
+/// Replaces the fake `claude` with one that runs `body` for `claude -p`, with `$session` set to its `--session-id` or the session it resumes.
 fn fake_headless(node: &Node, body: &str) {
     let claude = node.home.path().join("bin/claude");
     fs::write(
@@ -134,6 +148,7 @@ session=
 previous=
 for arg in "$@"; do
     [ "$previous" = "--session-id" ] && session="$arg"
+    [ "$previous" = "--resume" ] && session="$arg"
     previous="$arg"
 done
 {body}
@@ -167,6 +182,13 @@ fn node_with_project_and_account() -> (Node, PathBuf, Daemon) {
 fn run(node: &Node, prompt: &str) -> std::process::Output {
     node.cy("clone")
         .args(["run", "--project", "app", "--account", "personal", prompt])
+        .output()
+        .unwrap()
+}
+
+fn send(node: &Node, handle: &str, message: &str) -> std::process::Output {
+    node.cy("clone")
+        .args(["send", handle, message])
         .output()
         .unwrap()
 }
@@ -481,6 +503,7 @@ fn clone_commands_name_the_project_account_or_clone_they_do_not_know() {
             .output(),
         node.cy("clone").args(["show", "CT-0009"]).output(),
         node.cy("clone").args(["stop", "ct-9"]).output(),
+        node.cy("clone").args(["send", "ct-9", "Hi"]).output(),
     ]
     .map(|output| stderr_of_failure(&output.unwrap()))
     .into();
@@ -492,9 +515,128 @@ fn clone_commands_name_the_project_account_or_clone_they_do_not_know() {
             "error: no account work\n",
             "error: no clone CT-0009\n",
             "error: no clone CT-0009\n",
+            "error: no clone CT-0009\n",
         ]
     );
     assert_eq!(clones(&node), "");
+}
+
+#[test]
+fn clone_send_gets_a_second_answer_from_the_same_process_on_the_same_session() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{HOOK}\n{ANSWER_EACH}"));
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let sent = stdout_of_success(&send(&node, "ct-1", "And again"));
+
+    let turns = ["UserPromptSubmit", "Stop", "UserPromptSubmit", "Stop"];
+    wait_until("the second answer", || events(&node, "CT-0001") == turns);
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let shown = show(&node, "CT-0001");
+    let sessions: Vec<&String> = shown
+        .iter()
+        .filter(|(key, _)| key == "session")
+        .map(|(_, session)| session)
+        .collect();
+    let [session] = sessions.as_slice() else {
+        panic!("{shown:?}");
+    };
+    let messages = recorded(&node, session, "messages");
+    assert_eq!(sent, "working CT-0001\n");
+    assert_eq!(
+        messages.lines().collect::<Vec<_>>(),
+        [
+            r#"{"message":{"content":[{"text":"Say pong","type":"text"}],"role":"user"},"type":"user"}"#,
+            r#"{"message":{"content":[{"text":"And again","type":"text"}],"role":"user"},"type":"user"}"#,
+        ]
+    );
+    assert_eq!(recorded(&node, session, "pids").lines().count(), 1);
+}
+
+#[test]
+fn a_clone_whose_process_ended_with_the_daemon_takes_a_message_on_its_session_in_its_checkout_and_sandbox()
+ {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!("{HOOK}\n(echo outside > \"$HOME/outside\") 2> /dev/null\n{ANSWER_EACH}"),
+    );
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let shown = show(&node, "CT-0001");
+    let session = field(&shown, "session");
+    let first = recorded(&node, &session, "pids");
+    daemon.terminate();
+    wait_for_gone(&first);
+    let _daemon = start_daemon(&node);
+
+    let sent = stdout_of_success(&send(&node, "CT-0001", "And again"));
+
+    let turns = ["UserPromptSubmit", "Stop", "UserPromptSubmit", "Stop"];
+    wait_until("the second answer", || events(&node, "CT-0001") == turns);
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let args = recorded(&node, &session, "args");
+    let args: Vec<&str> = args.lines().collect();
+    assert_eq!(sent, "working CT-0001\n");
+    assert_eq!(
+        args[..8],
+        [
+            "-p",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--verbose",
+            "--resume",
+            &session
+        ]
+    );
+    assert_eq!(recorded(&node, &session, "pids").lines().count(), 2);
+    assert_eq!(
+        recorded(&node, &session, "cwd").trim(),
+        field(&shown, "checkout")
+    );
+    assert_eq!(
+        show(&node, "CT-0001")
+            .iter()
+            .filter(|(key, _)| key == "session")
+            .count(),
+        1
+    );
+    assert!(!node.home.path().join("outside").exists());
+}
+
+#[test]
+fn clone_send_refuses_a_clone_in_a_turn_and_one_that_was_stopped() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));
+    stdout_of_success(&run(&node, "Say pong"));
+
+    let working = stderr_of_failure(&send(&node, "CT-0001", "And again"));
+    stdout_of_success(&node.cy("clone").args(["stop", "CT-0001"]).output().unwrap());
+    let stopped = stderr_of_failure(&send(&node, "CT-0001", "And again"));
+
+    assert_eq!(
+        working,
+        "error: clone CT-0001 is working, so it takes a message only once its turn has ended\n"
+    );
+    assert_eq!(
+        stopped,
+        "error: clone CT-0001 is stopped, so it takes no more messages\n"
+    );
 }
 
 #[test]

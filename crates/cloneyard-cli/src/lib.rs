@@ -36,7 +36,7 @@ enum Command {
     },
     /// List the accounts with their providers and directories
     Accounts,
-    /// Run, show or stop a clone
+    /// Run, message, show or stop a clone
     Clone {
         #[command(subcommand)]
         command: CloneCommand,
@@ -103,6 +103,13 @@ enum CloneCommand {
         /// The first message to the clone
         prompt: String,
     },
+    /// Send a clone its next message, once its turn has ended
+    Send {
+        /// The clone's handle, such as CT-0042 or ct-42
+        handle: Handle,
+        /// The next message to the clone
+        message: String,
+    },
     /// Show a clone with its reason, branch, checkout, sessions and last hook events
     Show {
         /// The clone's handle, such as CT-0042 or ct-42
@@ -160,6 +167,9 @@ pub fn run() -> ExitCode {
                     prompt,
                 },
         } => clone::run(project, account, prompt),
+        Command::Clone {
+            command: CloneCommand::Send { handle, message },
+        } => clone::send(handle, message),
         Command::Clone {
             command: CloneCommand::Show { handle },
         } => clone::show(handle),
