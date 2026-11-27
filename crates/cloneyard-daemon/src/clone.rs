@@ -65,6 +65,7 @@ pub(crate) async fn run(
         .as_deref()
         .with_context(|| format!("account {} has no directory on this node", account.name))?;
     let id = Ulid::generate();
+    let _exclusive = node.processes.exclusive(id).await;
     let checkout = node
         .data_dir
         .join("clones")
@@ -323,6 +324,7 @@ pub(crate) async fn send(
     let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
         return Ok(Err(SendError::UnknownClone { handle }));
     };
+    let _exclusive = node.processes.exclusive(clone.id).await;
     if let Err(state) = node.store.start_turn(clone.id).await? {
         return Ok(Err(if state.in_turn() {
             SendError::Busy { handle, state }
@@ -357,7 +359,7 @@ pub(crate) async fn send(
     Ok(Ok(started))
 }
 
-/// Ends a running clone's processes and gives it back `stopped`.
+/// Ends a clone for good and gives it back `stopped`: with its processes, when the daemon runs any for it.
 pub(crate) async fn stop(
     node: &Node,
     params: HandleParams,
@@ -366,17 +368,22 @@ pub(crate) async fn stop(
     let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
         return Ok(Err(StopError::UnknownClone { handle }));
     };
-    if !clone.state.runs() {
+    let _exclusive = node.processes.exclusive(clone.id).await;
+    let clone = node
+        .store
+        .clone_by_handle(node.id, handle)
+        .await?
+        .with_context(|| format!("no clone {handle}"))?;
+    if clone.state.ended() {
         return Ok(Err(StopError::NotRunning {
             handle,
             state: clone.state,
         }));
     }
     if !node.processes.stop(clone.id, GRACE).await {
-        bail!(
-            "clone {handle} is {}, but this daemon runs no process for it",
-            clone.state
-        );
+        node.store
+            .set_clone_state(clone.id, State::Stopped, None)
+            .await?;
     }
     node.store
         .clone_by_handle(node.id, handle)
@@ -742,25 +749,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_takes_a_blocked_clone_for_a_running_one() {
-        let dir = TempDir::new().unwrap();
-        let node = open_node(&dir).await;
-        let blocked = with_clone(&node, State::Blocked).await;
-        let mut client = connect(node);
+    async fn stop_ends_a_clone_without_a_process_at_once_and_refuses_one_that_has_ended() {
+        let mut stopped = Vec::new();
+        for state in [State::Idle, State::Error, State::Stopped, State::Done] {
+            let dir = TempDir::new().unwrap();
+            let node = open_node(&dir).await;
+            let clone = with_clone(&node, state).await;
+            let mut client = connect(Arc::clone(&node));
+            let handle = clone.handle;
 
-        let result = client
-            .request::<Stop>(HandleParams {
-                handle: blocked.handle,
-            })
-            .await;
+            let result = client.request::<Stop>(HandleParams { handle }).await;
 
-        assert!(
-            matches!(
-                &result,
-                Err(ClientError::Rpc(error))
-                    if error.data == Some(serde_json::json!("clone CT-0001 is blocked, but this daemon runs no process for it"))
-            ),
-            "{result:?}"
+            let kept = node.store.clones(node.id).await.unwrap().remove(0);
+            stopped.push(match result {
+                Ok(clone) if clone == kept => Ok(clone.state),
+                Err(ClientError::Method(error)) => Err((error, kept.state)),
+                other => panic!("{other:?}"),
+            });
+        }
+
+        let handle = Handle::new(1);
+        assert_eq!(
+            stopped,
+            [
+                Ok(State::Stopped),
+                Ok(State::Stopped),
+                Err((
+                    StopError::NotRunning {
+                        handle,
+                        state: State::Stopped
+                    },
+                    State::Stopped
+                )),
+                Err((
+                    StopError::NotRunning {
+                        handle,
+                        state: State::Done
+                    },
+                    State::Done
+                )),
+            ]
         );
     }
 

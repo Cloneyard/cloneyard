@@ -620,6 +620,29 @@ fn a_clone_whose_process_ended_with_the_daemon_takes_a_message_on_its_session_in
 }
 
 #[test]
+fn clone_stop_ends_a_clone_whose_process_ended_with_the_daemon_and_refuses_it_once_stopped() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{HOOK}\n{ANSWER_EACH}"));
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    daemon.terminate();
+    let _daemon = start_daemon(&node);
+
+    let stopped = stdout_of_success(&node.cy("clone").args(["stop", "CT-0001"]).output().unwrap());
+    let again = stderr_of_failure(&node.cy("clone").args(["stop", "CT-0001"]).output().unwrap());
+
+    assert_eq!(stopped, "stopped CT-0001\n");
+    assert_eq!(again, "error: clone CT-0001 is stopped, not running\n");
+    assert_eq!(
+        clones(&node),
+        "CT-0001  app  personal  headless  stopped  0 in  0 out  0 cache  $0.0000\n"
+    );
+}
+
+#[test]
 fn clone_send_refuses_a_clone_in_a_turn_and_one_that_was_stopped() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));

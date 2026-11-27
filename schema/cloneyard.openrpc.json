@@ -480,7 +480,7 @@
     },
     {
       "name": "clone.stop",
-      "summary": "Ends a clone's process and returns the clone once it has ended",
+      "summary": "Ends a clone for good, with its process when it has one, and returns the clone once it is stopped",
       "params": [
         {
           "name": "handle",

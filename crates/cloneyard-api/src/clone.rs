@@ -171,8 +171,9 @@ pub struct Stop;
 
 impl Method for Stop {
     const NAME: &'static str = "clone.stop";
-    const SUMMARY: Option<&'static str> =
-        Some("Ends a clone's process and returns the clone once it has ended");
+    const SUMMARY: Option<&'static str> = Some(
+        "Ends a clone for good, with its process when it has one, and returns the clone once it is stopped",
+    );
     type Params = HandleParams;
     type Result = Clone;
     type Error = StopError;
@@ -182,6 +183,7 @@ impl Method for Stop {
 pub enum StopError {
     #[error("no clone {handle}")]
     UnknownClone { handle: Handle },
+    /// The clone is `stopped` or `done` already.
     #[error("clone {handle} is {state}, not running")]
     NotRunning { handle: Handle, state: State },
 }

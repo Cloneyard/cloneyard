@@ -10,7 +10,7 @@ use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader};
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::watch;
+use tokio::sync::{OwnedMutexGuard, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use ulid::Ulid;
@@ -24,6 +24,8 @@ pub(crate) const GRACE: Duration = Duration::from_secs(5);
 #[derive(Default)]
 pub(crate) struct Processes {
     running: Mutex<HashMap<Ulid, Running>>,
+    /// A lock per clone that something starts, messages or stops right now.
+    changing: Mutex<HashMap<Ulid, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 struct Running {
@@ -49,6 +51,16 @@ enum Ending {
 const SHUTDOWN: &str = "the daemon stopped during its turn";
 
 impl Processes {
+    /// Waits for whoever starts, messages or stops clone `id`, so only one of them does at a time, until the guard drops.
+    pub(crate) async fn exclusive(&self, id: Ulid) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+            changing.retain(|_, lock| Arc::strong_count(lock) > 1);
+            Arc::clone(changing.entry(id).or_default())
+        };
+        lock.lock_owned().await
+    }
+
     /// Writes `message` to the process of clone `id` as its next message; `false` when the daemon runs no process for it that takes one, which it tells only once that process has ended.
     pub(crate) async fn send(&self, id: Ulid, message: &str, grace: Duration) -> bool {
         let found = self.lock().get(&id).map(|running| {
@@ -727,6 +739,24 @@ mod tests {
                 (State::Idle, None),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_clone_is_exclusive_to_one_holder_at_a_time_and_another_clone_is_free() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (first, second) = (Ulid::generate(), Ulid::generate());
+        let held = node.processes.exclusive(first).await;
+        let wait = Duration::from_millis(50);
+
+        let while_held = tokio::time::timeout(wait, node.processes.exclusive(first)).await;
+        let other = tokio::time::timeout(wait, node.processes.exclusive(second)).await;
+        drop(held);
+        let after = tokio::time::timeout(wait, node.processes.exclusive(first)).await;
+
+        assert!(while_held.is_err());
+        assert!(other.is_ok());
+        assert!(after.is_ok());
     }
 
     #[tokio::test]

@@ -115,7 +115,7 @@ enum CloneCommand {
         /// The clone's handle, such as CT-0042 or ct-42
         handle: Handle,
     },
-    /// End a running clone's processes
+    /// End a clone for good, with its processes
     Stop {
         /// The clone's handle, such as CT-0042 or ct-42
         handle: Handle,
