@@ -284,7 +284,7 @@ pub enum State {
     Blocked,
     /// It ended its turn and waits for a message.
     Idle,
-    /// It ended its turn without an error.
+    /// It ended without an error and takes no more messages.
     Done,
     /// It failed, or its process ended or was lost before its turn ended.
     Error,
@@ -300,6 +300,12 @@ impl State {
     #[must_use]
     pub fn runs(self) -> bool {
         Self::RUNNING.contains(&self)
+    }
+
+    /// Whether the clone is in a turn, as it is while it is working or blocked.
+    #[must_use]
+    pub fn in_turn(self) -> bool {
+        matches!(self, Self::Working | Self::Blocked)
     }
 }
 

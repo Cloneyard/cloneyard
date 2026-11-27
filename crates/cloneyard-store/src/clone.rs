@@ -104,6 +104,38 @@ impl Store {
         .with_context(|| format!("cannot set the state of clone {id}"))
     }
 
+    /// Sets clone `id` to `error` with `reason` when it is in a turn, `working` or `blocked`, and tells whether it was.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such clone, or the database can't be read or written.
+    pub async fn cut_turn(&self, id: Ulid, reason: String) -> anyhow::Result<bool> {
+        self.write(move |changes| {
+            let state: Option<String> = changes
+                .query_row(
+                    "SELECT state FROM clone WHERE id = ?1",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let state = state_of(&state.with_context(|| format!("no clone {id}"))?)?;
+            if !state.in_turn() {
+                return Ok(false);
+            }
+            changes.update(
+                Entity::Clone,
+                &[
+                    ("id", json!(id)),
+                    ("state", json!(State::Error)),
+                    ("reason", json!(reason)),
+                ],
+            )?;
+            Ok(true)
+        })
+        .await
+        .with_context(|| format!("cannot cut the turn of clone {id}"))
+    }
+
     /// Adds a session with the provider's id `provider_id` to clone `clone_id`, unless the clone has it already.
     ///
     /// # Errors
@@ -583,6 +615,62 @@ pub(crate) mod tests {
             format!("cannot set the state of clone {id}: no clone {id}")
         );
         assert_eq!(change_log(&dir), []);
+    }
+
+    #[tokio::test]
+    async fn cuts_the_turn_of_a_working_or_blocked_clone_and_leaves_any_other_as_it_is() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let mut cut = Vec::new();
+        for (session, state) in [
+            ("a", State::Working),
+            ("b", State::Blocked),
+            ("c", State::Idle),
+            ("d", State::Done),
+            ("e", State::Stopped),
+        ] {
+            let clone = add(&store, &fixture, session).await;
+            store.set_clone_state(clone.id, state, None).await.unwrap();
+            cut.push(
+                store
+                    .cut_turn(clone.id, "claude ended".to_owned())
+                    .await
+                    .unwrap(),
+            );
+        }
+        let logged = change_log(&dir).len();
+        let unknown = Ulid::generate();
+
+        let error = store
+            .cut_turn(unknown, "claude ended".to_owned())
+            .await
+            .unwrap_err();
+
+        let states: Vec<(State, Option<String>)> = store
+            .clones(fixture.node)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|clone| (clone.state, clone.reason))
+            .collect();
+        let reason = Some("claude ended".to_owned());
+        assert_eq!(cut, [true, true, false, false, false]);
+        assert_eq!(
+            states,
+            [
+                (State::Error, reason.clone()),
+                (State::Error, reason),
+                (State::Idle, None),
+                (State::Done, None),
+                (State::Stopped, None),
+            ]
+        );
+        assert_eq!(
+            format!("{error:#}"),
+            format!("cannot cut the turn of clone {unknown}: no clone {unknown}")
+        );
+        assert_eq!(change_log(&dir).len(), logged);
     }
 
     #[tokio::test]

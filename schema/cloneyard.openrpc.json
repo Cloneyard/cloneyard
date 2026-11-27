@@ -873,7 +873,7 @@
           },
           {
             "const": "done",
-            "description": "It ended its turn without an error.",
+            "description": "It ended without an error and takes no more messages.",
             "type": "string"
           },
           {

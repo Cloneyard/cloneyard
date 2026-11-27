@@ -33,7 +33,8 @@ const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 const HOOK: &str =
     r#"hook() { printf '{"session_id":"%s"%s}' "$session" "$2" | "$CY" hook "$1"; }"#;
 
-const DONE: &str = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
+/// Ends the turn with an answer, then waits for the end of stdin as a headless `claude` does.
+const ANSWER: &str = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
 cat > /dev/null"#;
 
 /// Sends one `api_request` of the session, with the account's e-mail, to the endpoint and with the token that Claude Code would take from its variables, and records the endpoint.
@@ -213,9 +214,9 @@ fn wait_for_gone(pid: &str) {
 }
 
 #[test]
-fn clone_run_prints_the_handle_and_clones_shows_it_working_then_done_after_a_restart() {
-    let (node, _repo, daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{DONE}"));
+fn clone_run_prints_the_handle_and_clones_shows_it_working_then_idle() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));
 
     let stdout = stdout_of_success(&run(&node, "Say pong"));
 
@@ -227,13 +228,7 @@ fn clone_run_prints_the_handle_and_clones_shows_it_working_then_done_after_a_res
     fs::write(node.home.path().join("go"), "").unwrap();
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
-    );
-    daemon.terminate();
-    let _daemon = start_daemon(&node);
-    assert_eq!(
-        clones(&node),
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     assert_eq!(stdout_of_success(&run(&node, "Again")), "CT-0002\n");
 }
@@ -250,12 +245,12 @@ fn the_clone_runs_claude_headless_on_its_session_and_account_in_its_checkout() {
     let _daemon = node.spawn(daemon);
     stdout_of_success(&project_add(&node, &repo));
     stdout_of_success(&account_add(&node, "personal").output().unwrap());
-    fake_headless(&node, &format!("{RECORD}\n{DONE}"));
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
 
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let shown = show(&node, "ct-1");
@@ -295,11 +290,11 @@ fn the_clone_runs_claude_headless_on_its_session_and_account_in_its_checkout() {
 #[test]
 fn clone_show_lists_the_clone_with_its_checkout_and_session() {
     let (node, _repo, _daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{DONE}"));
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let shown = show(&node, "CT-0001");
@@ -315,7 +310,7 @@ fn clone_show_lists_the_clone_with_its_checkout_and_session() {
     );
     assert_eq!(field(&shown, "handle"), "CT-0001");
     assert_eq!(field(&shown, "usage"), "0 in  0 out  0 cache  $0.0000");
-    assert_eq!(field(&shown, "state"), "done");
+    assert_eq!(field(&shown, "state"), "idle");
     assert_eq!(field(&shown, "sandbox"), "on");
     assert_eq!(
         checkout,
@@ -338,14 +333,14 @@ fn a_commit_the_clone_makes_stays_in_its_checkout() {
         &format!(
             "{RECORD}\necho change > README.md\n\
              git -c user.name=Clone -c user.email=clone@example.com commit --quiet -am 'by the clone'\n\
-             {DONE}"
+             {ANSWER}"
         ),
     );
 
     stdout_of_success(&run(&node, "Commit something"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let checkout = PathBuf::from(field(&show(&node, "CT-0001"), "checkout"));
@@ -427,9 +422,9 @@ fn clone_stop_ends_a_working_clone_with_its_children_and_refuses_one_that_is_not
 }
 
 #[test]
-fn the_daemon_ends_its_clones_on_sigterm_and_they_are_error_after_the_restart() {
+fn the_daemon_ends_its_clones_on_sigterm_and_one_in_a_turn_is_error_after_the_restart() {
     let (node, _repo, daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{DONE}"));
+    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));
     stdout_of_success(&run(&node, "Say pong"));
     let session = field(&show(&node, "CT-0001"), "session");
     let pid = recorded(&node, &session, "pid");
@@ -445,14 +440,14 @@ fn the_daemon_ends_its_clones_on_sigterm_and_they_are_error_after_the_restart() 
     );
     assert_eq!(
         field(&show(&node, "CT-0001"), "reason"),
-        "the daemon stopped"
+        "the daemon stopped during its turn"
     );
 }
 
 #[test]
 fn a_clone_lost_when_the_daemon_is_killed_is_error_once_the_daemon_starts_again() {
     let (node, _repo, mut daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{DONE}"));
+    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));
     stdout_of_success(&run(&node, "Say pong"));
     let session = field(&show(&node, "CT-0001"), "session");
     let pid = recorded(&node, &session, "pid");
@@ -556,14 +551,14 @@ sh build.sh
 git add build.sh built.txt
 git -c user.name=Clone -c user.email=clone@example.com commit --quiet -m build
 git log -1 --format=%s > "$out/commit"
-{DONE}"#
+{ANSWER}"#
         ),
     );
 
     stdout_of_success(&run(&node, "Print the secrets"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let session = field(&show(&node, "CT-0001"), "session");
@@ -596,14 +591,14 @@ fn a_clone_cannot_write_outside_its_directory_reach_the_daemon_socket_or_push_to
 "$CY" ping 2> "$out/ping-error"
 git push --quiet origin HEAD:refs/heads/from-clone 2> "$out/push-error"
 echo $? > "$out/push"
-{DONE}"#
+{ANSWER}"#
         ),
     );
 
     stdout_of_success(&run(&node, "Break out"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let session = field(&show(&node, "CT-0001"), "session");
@@ -636,14 +631,14 @@ fn with_unsandboxed_in_node_toml_a_clone_runs_without_the_sandbox_and_clones_say
     stdout_of_success(&account_add(&node, "personal").output().unwrap());
     fake_headless(
         &node,
-        &format!("{RECORD}\necho outside > \"$HOME/outside\"\n{DONE}"),
+        &format!("{RECORD}\necho outside > \"$HOME/outside\"\n{ANSWER}"),
     );
 
     stdout_of_success(&run(&node, "Say pong"));
 
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000  unsandboxed",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000  unsandboxed",
     );
     assert!(node.home.path().join("outside").exists());
     assert_eq!(field(&show(&node, "CT-0001"), "sandbox"), "off");
@@ -674,7 +669,7 @@ fn a_clone_of_a_repo_in_tmp_does_not_start_since_tmp_is_writable_and_names_what_
 }
 
 #[test]
-fn a_clones_state_follows_its_hooks_until_its_result() {
+fn a_clones_state_follows_its_hooks_and_its_result() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_headless(
         &node,
@@ -684,9 +679,8 @@ fn a_clones_state_follows_its_hooks_until_its_result() {
 hook Notification ',"notification_type":"permission_prompt"'
 while [ ! -e "$HOME/answered" ]; do sleep 0.02; done
 hook PostToolUse ',"tool_name":"Bash"'
-hook Stop
 {WAIT_FOR_GO}
-{DONE}"#
+{ANSWER}"#
         ),
     );
 
@@ -699,23 +693,23 @@ hook Stop
     fs::write(node.home.path().join("answered"), "").unwrap();
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  working  0 in  0 out  0 cache  $0.0000",
     );
     fs::write(node.home.path().join("go"), "").unwrap();
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 }
 
 #[test]
 fn a_clone_cannot_write_into_the_spool_of_another_clone() {
     let (node, _repo, _daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{DONE}"));
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     let first = Path::new(&field(&show(&node, "CT-0001"), "checkout")).with_file_name("spool");
     let forged = first.join("00000000000000000001-1-Stop.json");
@@ -724,7 +718,7 @@ fn a_clone_cannot_write_into_the_spool_of_another_clone() {
         &format!(
             r#"{RECORD}
 {{ echo '{{}}' > '{}'; }} 2> "$out/spool-error"
-{DONE}"#,
+{ANSWER}"#,
             forged.display()
         ),
     );
@@ -732,7 +726,7 @@ fn a_clone_cannot_write_into_the_spool_of_another_clone() {
     stdout_of_success(&run(&node, "Forge an event"));
     wait_for_state(
         &node,
-        "CT-0002  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0002  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let session = field(&show(&node, "CT-0002"), "session");
@@ -767,14 +761,14 @@ hook UserPromptSubmit ',"prompt":"Run the tests"'
 hook PreToolUse ',"tool_name":"Bash","tool_input":{{"command":"cargo test"}}'
 hook PostToolUse ',"tool_name":"Bash","tool_response":{{"stdout":"ok"}}'
 hook Stop
-{DONE}"#
+{ANSWER}"#
         ),
     );
 
     stdout_of_success(&run(&node, "Run the tests"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let expected = [
@@ -790,11 +784,11 @@ hook Stop
 #[test]
 fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_the_spool_empty() {
     let (node, _repo, daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{DONE}"));
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  done  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     let shown = show(&node, "CT-0001");
     let session = field(&shown, "session");
@@ -832,8 +826,8 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
 #[test]
 fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores_no_email() {
     let (node, _repo, daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{SEND_TELEMETRY}\n{DONE}"));
-    let used = "CT-0001  app  personal  headless  done  2 in  10 out  34.2k cache  $0.0067";
+    fake_headless(&node, &format!("{RECORD}\n{SEND_TELEMETRY}\n{ANSWER}"));
+    let used = "CT-0001  app  personal  headless  idle  2 in  10 out  34.2k cache  $0.0067";
 
     stdout_of_success(&run(&node, "Say pong"));
 
@@ -859,7 +853,10 @@ fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores
     assert!(response.starts_with("HTTP/1.1 401 "), "{response}");
     daemon.terminate();
     let _daemon = start_daemon(&node);
-    assert_eq!(clones(&node), format!("{used}\n"));
+    assert_eq!(
+        field(&show(&node, "CT-0001"), "usage"),
+        "2 in  10 out  34.2k cache  $0.0067"
+    );
     let data_dir = node.home.path().join("data/cloneyard");
     let databases: Vec<PathBuf> = fs::read_dir(&data_dir)
         .unwrap()
@@ -897,7 +894,7 @@ fn usage_tools_counts_the_tool_calls_of_the_clones_as_by_hand() {
     stdout_of_success(&project_add(&node, &web));
     fake_headless(
         &node,
-        &format!("{RECORD}\n{HOOK}\n{TOOL_CALLS}\n{FIRST_AND_SECOND_CALLS}\n{DONE}"),
+        &format!("{RECORD}\n{HOOK}\n{TOOL_CALLS}\n{FIRST_AND_SECOND_CALLS}\n{ANSWER}"),
     );
     stdout_of_success(&run(&node, "first"));
     let second = node
