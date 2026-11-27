@@ -78,6 +78,18 @@ const NO_SANDBOX: ErrorCode = ErrorCode {
     message: "No sandbox for clones on this node",
 };
 
+const BUSY: ErrorCode = ErrorCode {
+    variant: "Busy",
+    code: 1205,
+    message: "Clone is in a turn",
+};
+
+const ENDED: ErrorCode = ErrorCode {
+    variant: "Ended",
+    code: 1206,
+    message: "Clone has ended",
+};
+
 pub struct List;
 
 impl Method for List {
@@ -118,6 +130,41 @@ pub enum ShowError {
 
 impl MethodError for ShowError {
     const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE];
+}
+
+pub struct Send;
+
+impl Method for Send {
+    const NAME: &'static str = "clone.send";
+    const SUMMARY: Option<&'static str> = Some(
+        "Sends a clone its next message, which starts a turn, and returns the clone as it starts",
+    );
+    type Params = SendParams;
+    type Result = Clone;
+    type Error = SendError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SendParams {
+    pub handle: Handle,
+    /// The next message to the clone.
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum SendError {
+    #[error("no clone {handle}")]
+    UnknownClone { handle: Handle },
+    /// The clone is `working` or `blocked`, and no message waits in a queue.
+    #[error("clone {handle} is {state}, so it takes a message only once its turn has ended")]
+    Busy { handle: Handle, state: State },
+    /// The clone is `stopped` or `done`.
+    #[error("clone {handle} is {state}, so it takes no more messages")]
+    Ended { handle: Handle, state: State },
+}
+
+impl MethodError for SendError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE, BUSY, ENDED];
 }
 
 pub struct Stop;
@@ -204,7 +251,7 @@ pub struct Clone {
     pub account: String,
     pub mode: Mode,
     pub state: State,
-    /// Why the clone ended in `error`, or null in any other state.
+    /// Why the clone is `error`, or null in any other state.
     pub reason: Option<String>,
     /// The branch of the checkout, which is the clone's own.
     pub branch: String,
@@ -286,7 +333,7 @@ pub enum State {
     Idle,
     /// It ended without an error and takes no more messages.
     Done,
-    /// It failed, or its process ended or was lost before its turn ended.
+    /// Its last turn failed or was cut short, as its reason says; the next message starts a new turn.
     Error,
     /// It was stopped on request.
     Stopped,
@@ -306,6 +353,12 @@ impl State {
     #[must_use]
     pub fn in_turn(self) -> bool {
         matches!(self, Self::Working | Self::Blocked)
+    }
+
+    /// Whether the clone has ended for good, as it has once it is stopped or done.
+    #[must_use]
+    pub fn ended(self) -> bool {
+        matches!(self, Self::Stopped | Self::Done)
     }
 }
 

@@ -1,7 +1,7 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::clone::{
-    Clone, EventsError, EventsResult, Handle, HandleParams, HookEvent, Mode, RunError, Session,
-    State, StopError, Usage,
+    Clone, EventsError, EventsResult, Handle, HandleParams, HookEvent, Mode, RunError, SendError,
+    Session, State, StopError, Usage,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -82,6 +82,17 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
         }
         .encode(),
         EventsError::UnknownClone { handle }.encode(),
+        SendError::UnknownClone { handle }.encode(),
+        SendError::Busy {
+            handle,
+            state: State::Working,
+        }
+        .encode(),
+        SendError::Ended {
+            handle,
+            state: State::Stopped,
+        }
+        .encode(),
     ]
     .into_iter()
     .map(|encoded| {
@@ -102,6 +113,9 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
             (1202, json!({"handle": "CT-0001"})),
             (1203, json!({"handle": "CT-0001", "state": "done"})),
             (1202, json!({"handle": "CT-0001"})),
+            (1202, json!({"handle": "CT-0001"})),
+            (1205, json!({"handle": "CT-0001", "state": "working"})),
+            (1206, json!({"handle": "CT-0001", "state": "stopped"})),
         ]
     );
 }
@@ -128,6 +142,16 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             state: State::Stopped,
         }
         .to_string(),
+        SendError::Busy {
+            handle,
+            state: State::Blocked,
+        }
+        .to_string(),
+        SendError::Ended {
+            handle,
+            state: State::Stopped,
+        }
+        .to_string(),
     ];
 
     assert_eq!(
@@ -139,7 +163,30 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
              set unsandboxed = true in /home/me/.config/cloneyard/node.toml to run them without it",
             "no clone CT-0007",
             "clone CT-0007 is stopped, not running",
+            "clone CT-0007 is blocked, so it takes a message only once its turn has ended",
+            "clone CT-0007 is stopped, so it takes no more messages",
         ]
+    );
+}
+
+#[test]
+fn a_clone_is_in_a_turn_while_working_or_blocked_and_has_ended_once_stopped_or_done() {
+    let states = [
+        State::Working,
+        State::Blocked,
+        State::Idle,
+        State::Error,
+        State::Stopped,
+        State::Done,
+    ];
+
+    assert_eq!(
+        states.map(State::in_turn),
+        [true, true, false, false, false, false]
+    );
+    assert_eq!(
+        states.map(State::ended),
+        [false, false, false, false, true, true]
     );
 }
 

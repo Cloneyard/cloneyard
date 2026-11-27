@@ -104,6 +104,38 @@ impl Store {
         .with_context(|| format!("cannot set the state of clone {id}"))
     }
 
+    /// Starts a turn of clone `id`: sets it to `working`, without a reason, when it is `idle` or `error`, and gives the state it is in when it is in any other.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such clone, or the database can't be read or written.
+    pub async fn start_turn(&self, id: Ulid) -> anyhow::Result<Result<(), State>> {
+        self.write(move |changes| {
+            let state: Option<String> = changes
+                .query_row(
+                    "SELECT state FROM clone WHERE id = ?1",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let state = state_of(&state.with_context(|| format!("no clone {id}"))?)?;
+            if !matches!(state, State::Idle | State::Error) {
+                return Ok(Err(state));
+            }
+            changes.update(
+                Entity::Clone,
+                &[
+                    ("id", json!(id)),
+                    ("state", json!(State::Working)),
+                    ("reason", Value::Null),
+                ],
+            )?;
+            Ok(Ok(()))
+        })
+        .await
+        .with_context(|| format!("cannot start a turn of clone {id}"))
+    }
+
     /// Sets clone `id` to `error` with `reason` when it is in a turn, `working` or `blocked`, and tells whether it was.
     ///
     /// # Errors
@@ -615,6 +647,100 @@ pub(crate) mod tests {
             format!("cannot set the state of clone {id}: no clone {id}")
         );
         assert_eq!(change_log(&dir), []);
+    }
+
+    #[tokio::test]
+    async fn starts_a_turn_of_an_idle_or_error_clone_and_gives_the_state_of_any_other() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let mut started = Vec::new();
+        for (session, state, reason) in [
+            ("a", State::Idle, None),
+            ("b", State::Error, Some("max_turns")),
+            ("c", State::Working, None),
+            ("d", State::Blocked, None),
+            ("e", State::Stopped, None),
+            ("f", State::Done, None),
+        ] {
+            let clone = add(&store, &fixture, session).await;
+            store
+                .set_clone_state(clone.id, state, reason.map(str::to_owned))
+                .await
+                .unwrap();
+            started.push(store.start_turn(clone.id).await.unwrap());
+        }
+        let last = change_log(&dir).pop().unwrap();
+        let unknown = Ulid::generate();
+
+        let error = store.start_turn(unknown).await.unwrap_err();
+
+        let clones = store.clones(fixture.node).await.unwrap();
+        let states: Vec<(State, Option<&str>)> = clones
+            .iter()
+            .map(|clone| (clone.state, clone.reason.as_deref()))
+            .collect();
+        assert_eq!(
+            started,
+            [
+                Ok(()),
+                Ok(()),
+                Err(State::Working),
+                Err(State::Blocked),
+                Err(State::Stopped),
+                Err(State::Done),
+            ]
+        );
+        assert_eq!(
+            states,
+            [
+                (State::Working, None),
+                (State::Working, None),
+                (State::Working, None),
+                (State::Blocked, None),
+                (State::Stopped, None),
+                (State::Done, None),
+            ]
+        );
+        assert_eq!(
+            (last.entity.as_str(), last.fields),
+            (
+                "clone",
+                json!({"id": clones[5].id, "state": "done", "reason": null})
+            )
+        );
+        assert_eq!(
+            format!("{error:#}"),
+            format!("cannot start a turn of clone {unknown}: no clone {unknown}")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_started_turn_logs_the_state_and_the_reason_it_cleared() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let clone = add(&store, &fixture, "2f6c").await;
+        store
+            .set_clone_state(clone.id, State::Error, Some("max_turns".to_owned()))
+            .await
+            .unwrap();
+
+        let again = [
+            store.start_turn(clone.id).await.unwrap(),
+            store.start_turn(clone.id).await.unwrap(),
+        ];
+
+        let last = change_log(&dir).pop().unwrap();
+        assert_eq!(again, [Ok(()), Err(State::Working)]);
+        assert_eq!(
+            (last.entity.as_str(), last.op.as_str(), last.fields),
+            (
+                "clone",
+                "upsert",
+                json!({"id": clone.id, "state": "working", "reason": null})
+            )
+        );
     }
 
     #[tokio::test]

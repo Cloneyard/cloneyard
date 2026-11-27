@@ -100,13 +100,23 @@ impl Spools {
         })
     }
 
-    /// Creates the spool of clone `clone` in its directory `clone_dir`, mode 0700, and watches it.
+    /// Creates the spool of clone `clone` in its directory `clone_dir`, mode 0700, unless an earlier process of the clone left it there, and watches it.
     pub(crate) fn watch(&self, clone: Ulid, clone_dir: &Path) -> anyhow::Result<PathBuf> {
         let spool = dir(clone_dir);
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&spool)
-            .with_context(|| format!("cannot create {}", spool.display()))?;
+        match DirBuilder::new().mode(0o700).create(&spool) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // The clone can write its own directory, so the name may no longer be the spool.
+                let kept = fs::symlink_metadata(&spool)
+                    .with_context(|| format!("cannot read {}", spool.display()))?;
+                if !kept.is_dir() {
+                    bail!("invalid {}: not a directory", spool.display());
+                }
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot create {}", spool.display()));
+            }
+        }
         let watch = inotify::add_watch(self.inotify.get_ref(), &spool, WatchFlags::MOVED_TO)
             .with_context(|| format!("cannot watch {}", spool.display()))?;
         self.lock().insert(watch, (clone, spool.clone()));
@@ -517,6 +527,26 @@ pub(crate) mod tests {
         following.await.unwrap();
         assert_eq!(hooks(&node, &clone).await, ["PreToolUse"]);
         assert_eq!(names(&spool), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn watch_takes_a_spool_that_is_there_and_refuses_a_link_in_its_place() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let kept = node.spools.watch(clone.id, &clone_dir).unwrap();
+        node.spools.unwatch(&node.store, clone.id).await;
+        fs::remove_dir(&spool).unwrap();
+        std::os::unix::fs::symlink(dir.path(), &spool).unwrap();
+
+        let error = node.spools.watch(clone.id, &clone_dir).unwrap_err();
+
+        assert_eq!(kept, spool);
+        assert_eq!(
+            format!("{error:#}"),
+            format!("invalid {}: not a directory", spool.display())
+        );
     }
 
     #[tokio::test]

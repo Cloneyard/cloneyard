@@ -9,7 +9,7 @@ use cloneyard_provider_claude::headless::{self, Event, Outcome};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader};
-use tokio::process::Child;
+use tokio::process::{Child, ChildStdin};
 use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -28,10 +28,14 @@ pub(crate) struct Processes {
 
 struct Running {
     group: Pid,
+    /// The process's stdin, until it breaks or the process closes its output.
+    input: Input,
     /// Why the daemon ends the process, once it does.
     ending: Option<Ending>,
     ended: watch::Receiver<bool>,
 }
+
+type Input = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
 
 #[derive(Clone, Copy)]
 enum Ending {
@@ -45,6 +49,26 @@ enum Ending {
 const SHUTDOWN: &str = "the daemon stopped during its turn";
 
 impl Processes {
+    /// Writes `message` to the process of clone `id` as its next message; `false` when the daemon runs no process for it that takes one, which it tells only once that process has ended.
+    pub(crate) async fn send(&self, id: Ulid, message: &str, grace: Duration) -> bool {
+        let found = self.lock().get(&id).map(|running| {
+            (
+                Arc::clone(&running.input),
+                running.group,
+                running.ended.clone(),
+            )
+        });
+        let Some((input, group, ended)) = found else {
+            return false;
+        };
+        if write(&input, message).await {
+            return true;
+        }
+        signal(group, Signal::TERM);
+        finish((group, ended), Instant::now() + grace).await;
+        false
+    }
+
     /// Ends the process group of clone `id` with SIGTERM, and SIGKILL after `grace`, and waits until the clone is `stopped`; `false` when the daemon runs no process for it.
     pub(crate) async fn stop(&self, id: Ulid, grace: Duration) -> bool {
         let Some(ending) = self.begin_end(id, Ending::Stop) else {
@@ -83,6 +107,23 @@ impl Processes {
     }
 }
 
+/// Writes `message` to `input` as a user's message; `false` when the process no longer takes one.
+async fn write(input: &Input, message: &str) -> bool {
+    let mut input = input.lock().await;
+    let Some(stdin) = input.as_mut() else {
+        return false;
+    };
+    let line = headless::user_message(message);
+    let written = match stdin.write_all(line.as_bytes()).await {
+        Ok(()) => stdin.flush().await,
+        Err(error) => Err(error),
+    };
+    if written.is_err() {
+        *input = None;
+    }
+    written.is_ok()
+}
+
 /// Waits until the clone has ended, sending SIGKILL to its group at `deadline`.
 async fn finish((group, mut ended): (Pid, watch::Receiver<bool>), deadline: Instant) {
     if tokio::time::timeout_at(deadline, ended.wait_for(|ended| *ended))
@@ -113,6 +154,7 @@ pub(crate) fn watch(
     sessions: Vec<String>,
 ) -> JoinHandle<()> {
     let (done, ended) = watch::channel(false);
+    let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
     if let Some(group) = child
         .id()
         .and_then(|pid| i32::try_from(pid).ok())
@@ -122,6 +164,7 @@ pub(crate) fn watch(
             id,
             Running {
                 group,
+                input: Arc::clone(&input),
                 ending: None,
                 ended,
             },
@@ -129,7 +172,10 @@ pub(crate) fn watch(
     }
     let node = Arc::clone(node);
     tokio::spawn(async move {
-        let stderr = follow(&node, id, handle, &mut child, prompt, sessions).await;
+        if !write(&input, &prompt).await {
+            tracing::debug!(%handle, "cannot send the prompt");
+        }
+        let stderr = follow(&node, id, handle, &mut child, &input, sessions).await;
         let status = child.wait().await;
         let ending = node
             .processes
@@ -150,24 +196,15 @@ pub(crate) fn watch(
     })
 }
 
-/// Reads the clone's output until it closes, with its stdin open for the whole time, and gives the last line of its stderr.
+/// Reads the clone's output until it closes, then closes `input`, and gives the last line of its stderr.
 async fn follow(
     node: &Node,
     id: Ulid,
     handle: Handle,
     child: &mut Child,
-    prompt: String,
+    input: &Input,
     mut sessions: Vec<String>,
 ) -> Option<String> {
-    let mut stdin = child.stdin.take();
-    if let Some(input) = stdin.as_mut()
-        && let Err(error) = input
-            .write_all(headless::user_message(&prompt).as_bytes())
-            .await
-    {
-        tracing::debug!(%handle, %error, "cannot send the prompt");
-        stdin = None;
-    }
     let stderr = child
         .stderr
         .take()
@@ -203,7 +240,7 @@ async fn follow(
             }
         }
     }
-    drop(stdin);
+    input.lock().await.take();
     match stderr {
         Some(stderr) => stderr.await.ok().flatten(),
         None => None,
@@ -481,6 +518,93 @@ mod tests {
                 Some("claude ended without a result (exit status: 3): Not logged in")
             )
         );
+    }
+
+    #[tokio::test]
+    async fn a_second_message_gets_a_second_result_from_the_same_process() {
+        let dir = TempDir::new().unwrap();
+        let script = format!(
+            "while IFS= read -r message; do printf '%s\\n' \"$message\" >> \"$DIR/messages\"\n\
+             {INIT}\n{RESULT}\ndone"
+        );
+        let (node, clone, task) = start(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Idle).await;
+        node.store.start_turn(clone.id).await.unwrap().unwrap();
+
+        let sent = node
+            .processes
+            .send(clone.id, "And again", Duration::from_secs(5))
+            .await;
+
+        wait_for_state(&node, &clone, State::Idle).await;
+        let messages = std::fs::read_to_string(dir.path().join("messages")).unwrap();
+        assert!(sent);
+        assert_eq!(
+            messages,
+            [
+                headless::user_message("Say pong"),
+                headless::user_message("And again")
+            ]
+            .concat()
+        );
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+        ended(task).await;
+    }
+
+    #[tokio::test]
+    async fn a_process_takes_the_next_message_after_a_result_with_is_error() {
+        let dir = TempDir::new().unwrap();
+        let script = format!(
+            "IFS= read -r first\n{INIT}\n\
+             echo '{{\"type\":\"result\",\"is_error\":true,\"terminal_reason\":\"max_turns\"}}'\n\
+             IFS= read -r second\n{RESULT}\ncat > /dev/null"
+        );
+        let (node, clone, task) = start(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Error).await;
+        let failed = shown(&node, &clone).await.reason;
+        node.store.start_turn(clone.id).await.unwrap().unwrap();
+
+        let sent = node
+            .processes
+            .send(clone.id, "Go on", Duration::from_secs(5))
+            .await;
+
+        wait_for_state(&node, &clone, State::Idle).await;
+        assert!(sent);
+        assert_eq!(failed.as_deref(), Some("max_turns"));
+        assert_eq!(shown(&node, &clone).await.reason, None);
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+        ended(task).await;
+    }
+
+    #[tokio::test]
+    async fn a_message_to_a_process_that_closed_its_stdin_ends_it_and_tells_that_it_took_none() {
+        let dir = TempDir::new().unwrap();
+        let script = format!("IFS= read -r first\n{INIT}\n{RESULT}\nexec 0<&-\nsleep 1000");
+        let (node, clone, task) = start(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Idle).await;
+
+        let sent = node
+            .processes
+            .send(clone.id, "And again", Duration::from_secs(5))
+            .await;
+
+        ended(task).await;
+        assert!(!sent);
+        assert_eq!(shown(&node, &clone).await.state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_message_to_a_clone_without_a_process_tells_that_it_took_none() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+
+        let sent = node
+            .processes
+            .send(Ulid::generate(), "And again", Duration::from_millis(100))
+            .await;
+
+        assert!(!sent);
     }
 
     #[tokio::test]
