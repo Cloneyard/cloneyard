@@ -104,6 +104,70 @@ impl Store {
         .with_context(|| format!("cannot set the state of clone {id}"))
     }
 
+    /// Starts a turn of clone `id`: sets it to `working`, without a reason, when it is `idle` or `error`, and gives the state it is in when it is in any other.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such clone, or the database can't be read or written.
+    pub async fn start_turn(&self, id: Ulid) -> anyhow::Result<Result<(), State>> {
+        self.write(move |changes| {
+            let state: Option<String> = changes
+                .query_row(
+                    "SELECT state FROM clone WHERE id = ?1",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let state = state_of(&state.with_context(|| format!("no clone {id}"))?)?;
+            if !matches!(state, State::Idle | State::Error) {
+                return Ok(Err(state));
+            }
+            changes.update(
+                Entity::Clone,
+                &[
+                    ("id", json!(id)),
+                    ("state", json!(State::Working)),
+                    ("reason", Value::Null),
+                ],
+            )?;
+            Ok(Ok(()))
+        })
+        .await
+        .with_context(|| format!("cannot start a turn of clone {id}"))
+    }
+
+    /// Sets clone `id` to `error` with `reason` when it is in a turn, `working` or `blocked`, and tells whether it was.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such clone, or the database can't be read or written.
+    pub async fn cut_turn(&self, id: Ulid, reason: String) -> anyhow::Result<bool> {
+        self.write(move |changes| {
+            let state: Option<String> = changes
+                .query_row(
+                    "SELECT state FROM clone WHERE id = ?1",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let state = state_of(&state.with_context(|| format!("no clone {id}"))?)?;
+            if !state.in_turn() {
+                return Ok(false);
+            }
+            changes.update(
+                Entity::Clone,
+                &[
+                    ("id", json!(id)),
+                    ("state", json!(State::Error)),
+                    ("reason", json!(reason)),
+                ],
+            )?;
+            Ok(true)
+        })
+        .await
+        .with_context(|| format!("cannot cut the turn of clone {id}"))
+    }
+
     /// Adds a session with the provider's id `provider_id` to clone `clone_id`, unless the clone has it already.
     ///
     /// # Errors
@@ -154,22 +218,25 @@ impl Store {
         .with_context(|| format!("cannot read clone {handle}"))
     }
 
-    /// Sets every running clone of node `node_id`, one that is `working`, `blocked` or `idle`, to `error` with `reason`, and gives their handles.
+    /// Sets every clone of node `node_id` that is in a turn, `working` or `blocked`, to `error` with `reason`, and gives their handles.
     ///
     /// # Errors
     ///
     /// When the database can't be read or written.
-    pub async fn lose_clones(&self, node_id: Ulid, reason: &str) -> anyhow::Result<Vec<Handle>> {
+    pub async fn cut_turns(&self, node_id: Ulid, reason: &str) -> anyhow::Result<Vec<Handle>> {
         let reason = reason.to_owned();
         self.write(move |changes| {
-            let [working, blocked, idle] = State::RUNNING.map(|state| state.to_string());
-            let running: Vec<(String, u32)> = changes.query_rows(
-                "SELECT id, handle FROM clone WHERE node_id = ?1 AND state IN (?2, ?3, ?4) \
+            let in_turn: Vec<(String, u32)> = changes.query_rows(
+                "SELECT id, handle FROM clone WHERE node_id = ?1 AND state IN (?2, ?3) \
                  ORDER BY handle",
-                (node_id.to_string(), working, blocked, idle),
+                (
+                    node_id.to_string(),
+                    State::Working.to_string(),
+                    State::Blocked.to_string(),
+                ),
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
-            for (id, _) in &running {
+            for (id, _) in &in_turn {
                 changes.update(
                     Entity::Clone,
                     &[
@@ -179,13 +246,13 @@ impl Store {
                     ],
                 )?;
             }
-            Ok(running
+            Ok(in_turn
                 .into_iter()
                 .map(|(_, number)| Handle::new(number))
                 .collect())
         })
         .await
-        .context("cannot mark the lost clones")
+        .context("cannot cut the turns of the clones")
     }
 }
 
@@ -586,6 +653,156 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn starts_a_turn_of_an_idle_or_error_clone_and_gives_the_state_of_any_other() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let mut started = Vec::new();
+        for (session, state, reason) in [
+            ("a", State::Idle, None),
+            ("b", State::Error, Some("max_turns")),
+            ("c", State::Working, None),
+            ("d", State::Blocked, None),
+            ("e", State::Stopped, None),
+            ("f", State::Done, None),
+        ] {
+            let clone = add(&store, &fixture, session).await;
+            store
+                .set_clone_state(clone.id, state, reason.map(str::to_owned))
+                .await
+                .unwrap();
+            started.push(store.start_turn(clone.id).await.unwrap());
+        }
+        let last = change_log(&dir).pop().unwrap();
+        let unknown = Ulid::generate();
+
+        let error = store.start_turn(unknown).await.unwrap_err();
+
+        let clones = store.clones(fixture.node).await.unwrap();
+        let states: Vec<(State, Option<&str>)> = clones
+            .iter()
+            .map(|clone| (clone.state, clone.reason.as_deref()))
+            .collect();
+        assert_eq!(
+            started,
+            [
+                Ok(()),
+                Ok(()),
+                Err(State::Working),
+                Err(State::Blocked),
+                Err(State::Stopped),
+                Err(State::Done),
+            ]
+        );
+        assert_eq!(
+            states,
+            [
+                (State::Working, None),
+                (State::Working, None),
+                (State::Working, None),
+                (State::Blocked, None),
+                (State::Stopped, None),
+                (State::Done, None),
+            ]
+        );
+        assert_eq!(
+            (last.entity.as_str(), last.fields),
+            (
+                "clone",
+                json!({"id": clones[5].id, "state": "done", "reason": null})
+            )
+        );
+        assert_eq!(
+            format!("{error:#}"),
+            format!("cannot start a turn of clone {unknown}: no clone {unknown}")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_started_turn_logs_the_state_and_the_reason_it_cleared() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let clone = add(&store, &fixture, "2f6c").await;
+        store
+            .set_clone_state(clone.id, State::Error, Some("max_turns".to_owned()))
+            .await
+            .unwrap();
+
+        let again = [
+            store.start_turn(clone.id).await.unwrap(),
+            store.start_turn(clone.id).await.unwrap(),
+        ];
+
+        let last = change_log(&dir).pop().unwrap();
+        assert_eq!(again, [Ok(()), Err(State::Working)]);
+        assert_eq!(
+            (last.entity.as_str(), last.op.as_str(), last.fields),
+            (
+                "clone",
+                "upsert",
+                json!({"id": clone.id, "state": "working", "reason": null})
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn cuts_the_turn_of_a_working_or_blocked_clone_and_leaves_any_other_as_it_is() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let mut cut = Vec::new();
+        for (session, state) in [
+            ("a", State::Working),
+            ("b", State::Blocked),
+            ("c", State::Idle),
+            ("d", State::Done),
+            ("e", State::Stopped),
+        ] {
+            let clone = add(&store, &fixture, session).await;
+            store.set_clone_state(clone.id, state, None).await.unwrap();
+            cut.push(
+                store
+                    .cut_turn(clone.id, "claude ended".to_owned())
+                    .await
+                    .unwrap(),
+            );
+        }
+        let logged = change_log(&dir).len();
+        let unknown = Ulid::generate();
+
+        let error = store
+            .cut_turn(unknown, "claude ended".to_owned())
+            .await
+            .unwrap_err();
+
+        let states: Vec<(State, Option<String>)> = store
+            .clones(fixture.node)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|clone| (clone.state, clone.reason))
+            .collect();
+        let reason = Some("claude ended".to_owned());
+        assert_eq!(cut, [true, true, false, false, false]);
+        assert_eq!(
+            states,
+            [
+                (State::Error, reason.clone()),
+                (State::Error, reason),
+                (State::Idle, None),
+                (State::Done, None),
+                (State::Stopped, None),
+            ]
+        );
+        assert_eq!(
+            format!("{error:#}"),
+            format!("cannot cut the turn of clone {unknown}: no clone {unknown}")
+        );
+        assert_eq!(change_log(&dir).len(), logged);
+    }
+
+    #[tokio::test]
     async fn lists_the_sessions_of_a_clone_in_the_order_they_started() {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
@@ -625,7 +842,7 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn loses_only_the_running_clones_of_the_node() {
+    async fn cuts_the_turns_of_the_clones_of_the_node_and_leaves_the_others_as_they_are() {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
@@ -640,11 +857,11 @@ pub(crate) mod tests {
             store.set_clone_state(clone.id, state, None).await.unwrap();
         }
 
-        let lost = store
-            .lose_clones(fixture.node, "lost while the daemon was down")
+        let cut = store
+            .cut_turns(fixture.node, "the daemon stopped during its turn")
             .await
             .unwrap();
-        let other_node = store.lose_clones(Ulid::generate(), "lost").await.unwrap();
+        let other_node = store.cut_turns(Ulid::generate(), "cut").await.unwrap();
 
         let states: Vec<(State, Option<String>)> = store
             .clones(fixture.node)
@@ -653,16 +870,16 @@ pub(crate) mod tests {
             .into_iter()
             .map(|clone| (clone.state, clone.reason))
             .collect();
-        let lost_reason = Some("lost while the daemon was down".to_owned());
-        assert_eq!(lost, [2, 3, 4].map(Handle::new));
+        let reason = Some("the daemon stopped during its turn".to_owned());
+        assert_eq!(cut, [2, 3].map(Handle::new));
         assert_eq!(other_node, []);
         assert_eq!(
             states,
             [
                 (State::Done, None),
-                (State::Error, lost_reason.clone()),
-                (State::Error, lost_reason.clone()),
-                (State::Error, lost_reason),
+                (State::Error, reason.clone()),
+                (State::Error, reason),
+                (State::Idle, None),
                 (State::Stopped, None),
             ]
         );

@@ -100,13 +100,23 @@ impl Spools {
         })
     }
 
-    /// Creates the spool of clone `clone` in its directory `clone_dir`, mode 0700, and watches it.
+    /// Creates the spool of clone `clone` in its directory `clone_dir`, mode 0700, unless an earlier process of the clone left it there, and watches it.
     pub(crate) fn watch(&self, clone: Ulid, clone_dir: &Path) -> anyhow::Result<PathBuf> {
         let spool = dir(clone_dir);
-        DirBuilder::new()
-            .mode(0o700)
-            .create(&spool)
-            .with_context(|| format!("cannot create {}", spool.display()))?;
+        match DirBuilder::new().mode(0o700).create(&spool) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                // The clone can write its own directory, so the name may no longer be the spool.
+                let kept = fs::symlink_metadata(&spool)
+                    .with_context(|| format!("cannot read {}", spool.display()))?;
+                if !kept.is_dir() {
+                    bail!("invalid {}: not a directory", spool.display());
+                }
+            }
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot create {}", spool.display()));
+            }
+        }
         let watch = inotify::add_watch(self.inotify.get_ref(), &spool, WatchFlags::MOVED_TO)
             .with_context(|| format!("cannot watch {}", spool.display()))?;
         self.lock().insert(watch, (clone, spool.clone()));
@@ -520,6 +530,26 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn watch_takes_a_spool_that_is_there_and_refuses_a_link_in_its_place() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let kept = node.spools.watch(clone.id, &clone_dir).unwrap();
+        node.spools.unwatch(&node.store, clone.id).await;
+        fs::remove_dir(&spool).unwrap();
+        std::os::unix::fs::symlink(dir.path(), &spool).unwrap();
+
+        let error = node.spools.watch(clone.id, &clone_dir).unwrap_err();
+
+        assert_eq!(kept, spool);
+        assert_eq!(
+            format!("{error:#}"),
+            format!("invalid {}: not a directory", spool.display())
+        );
+    }
+
+    #[tokio::test]
     async fn unwatch_takes_what_the_spool_still_holds() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
@@ -534,26 +564,33 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn opening_the_node_marks_its_clones_lost_and_then_takes_what_their_spools_hold() {
+    async fn opening_the_node_takes_what_the_spools_hold_and_then_cuts_the_turns_still_open() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
-        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
-        let spool = spool(&clone_dir);
+        let (ended, ended_dir) = add_clone(&node, dir.path(), "s1").await;
+        let (open, open_dir) = add_clone(&node, dir.path(), "s2").await;
+        let spools = [spool(&ended_dir), spool(&open_dir)];
         for event in ["PreToolUse", "Stop"] {
-            write(&spool, event, &payload("s1")).unwrap();
+            write(&spools[0], event, &payload("s1")).unwrap();
         }
+        write(&spools[1], "PreToolUse", &payload("s2")).unwrap();
         drop(node);
 
         let node = open_node(&dir).await;
 
-        let shown = node
+        let states: Vec<State> = node
             .store
-            .clone_by_handle(node.id, clone.handle)
+            .clones(node.id)
             .await
             .unwrap()
-            .unwrap();
-        assert_eq!(hooks(&node, &clone).await, ["PreToolUse", "Stop"]);
-        assert_eq!(shown.state, State::Error);
-        assert_eq!(names(&spool), Vec::<String>::new());
+            .into_iter()
+            .map(|clone| clone.state)
+            .collect();
+        assert_eq!(hooks(&node, &ended).await, ["PreToolUse", "Stop"]);
+        assert_eq!(hooks(&node, &open).await, ["PreToolUse"]);
+        assert_eq!(states, [State::Idle, State::Error]);
+        for spool in spools {
+            assert_eq!(names(&spool), Vec::<String>::new());
+        }
     }
 }

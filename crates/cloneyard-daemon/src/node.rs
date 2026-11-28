@@ -5,9 +5,10 @@ use anyhow::Context as _;
 use cloneyard_store::Store;
 use ulid::Ulid;
 
+use crate::leftover;
 use crate::otlp::Tokens;
 use crate::paths;
-use crate::process::Processes;
+use crate::process::{self, Processes};
 use crate::sandbox::Sandboxing;
 use crate::spool::{self, Spools};
 
@@ -27,9 +28,10 @@ pub(crate) struct Node {
 }
 
 impl Node {
-    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing, marks the clones that were running as lost and takes the hook events their spools hold, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
+    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing, ends the clone processes that `runtime_dir` records as left behind, takes the hook events the clones' spools hold and then cuts the turns that are still open, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
     pub(crate) async fn open(
         data_dir: &Path,
+        runtime_dir: &Path,
         sandboxing: Sandboxing,
         telemetry_port: u16,
     ) -> anyhow::Result<Self> {
@@ -40,24 +42,31 @@ impl Node {
             .to_owned();
         let store = Store::open(&paths::database(data_dir)).await?;
         let id = store.node_id().await?;
-        let lost = store
-            .lose_clones(id, "lost while the daemon was down")
-            .await?;
-        if !lost.is_empty() {
-            let handles: Vec<String> = lost.iter().map(ToString::to_string).collect();
+        let records = leftover::dir(runtime_dir);
+        let ended = leftover::end(&records, process::GRACE).await;
+        if ended > 0 {
             tracing::warn!(
-                clones = handles.join(", "),
-                "clones lost while the daemon was down"
+                processes = ended,
+                "ended the clone processes that the daemon before left running"
             );
         }
+        // The spools go first, as a `Stop` in one says that its clone's turn ended.
         spool::pass_all(&store, data_dir).await;
+        let cut = store.cut_turns(id, process::CUT).await?;
+        if !cut.is_empty() {
+            let handles: Vec<String> = cut.iter().map(ToString::to_string).collect();
+            tracing::warn!(
+                clones = handles.join(", "),
+                "the turns of clones were cut while the daemon was down"
+            );
+        }
         let spools = Spools::new()?;
         Ok(Self {
             id,
             store,
             data_dir: data_dir.to_owned(),
             sandboxing,
-            processes: Processes::default(),
+            processes: Processes::new(records),
             program,
             spools,
             telemetry_port,

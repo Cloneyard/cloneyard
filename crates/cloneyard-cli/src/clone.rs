@@ -2,8 +2,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::bail;
 use cloneyard_api::clone::{
-    Events, EventsParams, Handle, HandleParams, HookEvent, List, Run, RunParams, Show, State, Stop,
-    Usage,
+    self, Events, EventsParams, Handle, HandleParams, HookEvent, List, Run, RunParams, SendParams,
+    Show, State, Stop, Usage,
 };
 
 use crate::connection;
@@ -14,6 +14,9 @@ const RUN_TIMEOUT: Duration = Duration::from_secs(120);
 
 // Longer than the daemon gives a clone between SIGTERM and SIGKILL.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
+
+// The daemon may first end a process that no longer takes a message.
+const SEND_TIMEOUT: Duration = STOP_TIMEOUT;
 
 /// How many of a clone's last events `cy clone show` prints.
 const LAST_EVENTS: u32 = 10;
@@ -36,6 +39,23 @@ pub(crate) fn run(project: String, account: String, prompt: String) -> anyhow::R
             clone.reason.as_deref().unwrap_or("no reason given")
         );
     }
+    Ok(())
+}
+
+/// Sends a clone its next message and prints its state and handle; a clone that could not start again fails with its reason.
+pub(crate) fn send(handle: Handle, message: String) -> anyhow::Result<()> {
+    let params = SendParams { handle, message };
+    let clone = connection::with_client_within(SEND_TIMEOUT, async |client| {
+        Ok(client.request::<clone::Send>(params).await?)
+    })?;
+    if clone.state == State::Error {
+        bail!(
+            "clone {} did not take the message: {}",
+            clone.handle,
+            clone.reason.as_deref().unwrap_or("no reason given")
+        );
+    }
+    println!("{} {}", clone.state, clone.handle);
     Ok(())
 }
 

@@ -225,7 +225,7 @@ rec = {
     "session_id": data.get("session_id"), "transcript_path": data.get("transcript_path"),
     "cwd": data.get("cwd"), "tool_name": data.get("tool_name"), "tool_use_id": data.get("tool_use_id"),
     "tool_input": data.get("tool_input"), "keys": sorted(data.keys()),
-    "notification_type": data.get("notification_type"),
+    "notification_type": data.get("notification_type"), "start_source": data.get("source"),
     "config_dir_env": os.environ.get("CLAUDE_CONFIG_DIR"),
     "telemetry_env": {k: (v if k != "OTEL_EXPORTER_OTLP_ENDPOINT" or v.startswith("http://127.0.0.1") else "<not ours>")
                       for k, v in os.environ.items() if k in TELEMETRY},
@@ -415,13 +415,14 @@ class OtelReceiver:
 
 
 class StreamSession:
-    def __init__(self, argv, env, cwd, out_path, err_path):
+    def __init__(self, argv, env, cwd, out_path, err_path, group=False):
         self.out_path = out_path
         self.msgs = []
         self.lock = threading.Lock()
         self.err_f = open(err_path, "wb")
         self.p = subprocess.Popen(
             argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.err_f,
+            start_new_session=group,
         )
         self.thread = threading.Thread(target=self._read, daemon=True)
         self.thread.start()
@@ -475,6 +476,24 @@ class StreamSession:
         self.thread.join(timeout=5)
         self.err_f.close()
         return self.p.returncode
+
+    def terminate_group(self, grace=5):
+        """Sends SIGTERM to the process group, as the daemon does to a clone; gives the status and the seconds it took, or None past `grace`."""
+        t0 = time.time()
+        try:
+            os.killpg(self.p.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            self.p.wait(timeout=grace)
+            took = time.time() - t0
+        except subprocess.TimeoutExpired:
+            took = None
+            os.killpg(self.p.pid, signal.SIGKILL)
+            self.p.wait()
+        self.thread.join(timeout=5)
+        self.err_f.close()
+        return self.p.returncode, took
 
 
 def redact_init(obj):
@@ -1310,6 +1329,120 @@ def t_headless(ctx, r):
     return r.finish()
 
 
+def t_resume(ctx, r):
+    repo = ctx.repo("resume")
+    hook_log = ctx.out / "resume-hooks.jsonl"
+    _, hook_py = make_plugin(ctx, "plugin-resume", hook_log)
+    settings = json.dumps(settings_hooks(hook_py, hook_log))
+    sid = str(uuid.uuid4())
+
+    def start(name, *session):
+        argv = [
+            ctx.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--model", ctx.model, "--settings", settings, "--permission-prompts", "none",
+            "--tools", "Bash", "--allowedTools", "Bash(python3 *)", *session,
+        ]
+        return StreamSession(argv, ctx.env(), repo, ctx.out / f"resume-{name}.jsonl",
+                             ctx.out / f"resume-{name}-stderr.txt", group=True)
+
+    def hooks(session, since=0.0):
+        return [h for h in read_jsonl(hook_log) if h.get("session_id") == session and h["t"] >= since]
+
+    def inits(s):
+        return [m.get("session_id") for m in s.of_type("system", "init")]
+
+    def answered(s, n=1):
+        res = s.of_type("result")
+        return len(res) >= n and not res[n - 1].get("is_error")
+
+    first = start("first", "--session-id", sid)
+    try:
+        first.send_user("Remember the word BANANA. Reply with only: ok")
+        first.wait_results(1, ctx.args.timeout)
+        r.check("the first turn answers", answered(first), tail(str(first.of_type("result")), 300))
+    finally:
+        first.close()
+
+    t0 = time.time()
+    second = start("second", "--resume", sid)
+    try:
+        wait_until(lambda: any(h["event"] == "SessionStart" for h in hooks(sid, t0)), 15)
+        time.sleep(2)
+        r.check("a resumed process waits for its first message", second.p.poll() is None and not inits(second),
+                f"rc={second.p.poll()} inits={inits(second)}")
+        sources = [h.get("start_source") for h in hooks(sid, t0) if h["event"] == "SessionStart"]
+        r.check("SessionStart fires at the start with source resume", sources == ["resume"], f"got {sources}", critical=False)
+        second.send_user("What word did I ask you to remember? Reply with only the word.")
+        second.wait_results(1, ctx.args.timeout)
+        res = second.of_type("result")
+        r.check("--resume keeps the session id", inits(second)[:1] == [sid] and bool(res) and res[0].get("session_id") == sid,
+                f"inits={inits(second)}")
+        r.check("the resumed session remembers the first turn", answered(second) and "BANANA" in str(res[0].get("result")),
+                tail(str(res[:1]), 300))
+        t_cut = time.time()
+        second.send_user("Use the Bash tool to run exactly: python3 -c 'import time; time.sleep(30)'. Then reply with only: slept")
+        in_tool = wait_until(lambda: any(h["event"] == "PreToolUse" for h in hooks(sid, t_cut)), ctx.args.timeout)
+        r.check("a turn reaches its tool call", bool(in_tool), "the cut below needs a running tool", critical=False)
+        time.sleep(1)
+    finally:
+        rc, took = second.terminate_group()
+    r.data["sigterm_in_a_tool"] = {"rc": rc, "seconds": took}
+    r.check("SIGTERM to the group in the middle of a tool ends claude within 5 s", took is not None, f"rc={rc}")
+    time.sleep(1)
+    after_cut = [h["event"] for h in hooks(sid, t_cut)]
+    r.check("a cut turn fires SessionEnd and no Stop", "SessionEnd" in after_cut and "Stop" not in after_cut,
+            f"got {after_cut}", critical=False)
+
+    third = start("third", "--resume", sid)
+    try:
+        third.send_user("What happened to the command you were running? One short sentence.")
+        third.wait_results(1, ctx.args.timeout)
+        res = third.of_type("result")
+        r.check("a session resumes after a cut turn, with the message written at once",
+                answered(third) and res[0].get("session_id") == sid, tail(str(res[:1]), 300))
+    finally:
+        third.close()
+
+    failed_sid = str(uuid.uuid4())
+    failed = start("failed", "--session-id", failed_sid, "--max-turns", "1")
+    try:
+        failed.send_user("Use the Bash tool to run exactly: python3 -c 'print(1)'. Then reply with only the output.")
+        failed.wait_results(1, ctx.args.timeout)
+        res = failed.of_type("result")
+        r.data["failed_turn"] = [{k: x.get(k) for k in ("subtype", "is_error", "terminal_reason", "errors")} for x in res[:1]]
+        hit = bool(res) and res[0].get("is_error") is True
+        r.check("--max-turns 1 fails a turn with a tool call", hit, tail(str(res[:1]), 300), critical=False)
+        if hit:
+            r.check("a failed result names its reason in errors", bool(res[0].get("errors")), str(res[0].get("errors")))
+            time.sleep(1)
+            alive = failed.p.poll() is None
+            if alive:
+                failed.send_user("Reply with only: ok")
+                failed.wait_results(2, ctx.args.timeout)
+            r.check("the process takes the next message after a failed turn", alive and answered(failed, 2),
+                    f"alive={alive} results={len(failed.of_type('result'))}")
+            stops = [h for h in hooks(failed_sid) if h["event"] == "Stop"]
+            r.check("a failed turn fires no Stop hook", len(stops) == 1, f"{len(stops)} Stop hooks over two turns", critical=False)
+    finally:
+        failed.close()
+
+    unknown = str(uuid.uuid4())
+    lost = start("unknown", "--resume", unknown)
+    wait_until(lambda: lost.p.poll() is not None, 20)
+    ended = lost.p.poll() is not None
+    rc = lost.close()
+    res = lost.of_type("result")
+    r.data["unknown_session"] = {"rc": rc, "errors": [x.get("errors") for x in res]}
+    r.check("--resume of a session without a transcript ends with an error result that says so",
+            ended and rc != 0 and bool(res) and res[0].get("is_error") is True
+            and "No conversation found" in str(res[0].get("errors")), f"rc={rc} results={tail(str(res), 300)}")
+
+    rc, _, err, _ = run([ctx.claude, "-p", "--resume", sid, "--session-id", sid, "hi"], env=ctx.env(), cwd=repo, timeout=30)
+    r.check("--resume with --session-id is refused, so a resumed clone gets --resume alone",
+            rc not in (0, None) and "--session-id" in err, f"rc={rc} {tail(err, 200)}", critical=False)
+    return r.finish()
+
+
 def t_json_schema(ctx, r):
     repo = ctx.repo("json-schema")
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}, "word": {"type": "string"}},
@@ -1783,6 +1916,9 @@ TESTS = [
      "stream-json multi-turn on one process, --session-id, --append-system-prompt-file, plugin + --settings hooks "
      "including PostToolUseFailure and SessionEnd, "
      "--permission-prompts none, rate_limit_event, local OTLP/HTTP JSON receiver, the end on stdin EOF"),
+    ("resume", t_resume, True, False,
+     "--resume keeps a headless session's id and context and waits for a message; SIGTERM in the middle of a tool, "
+     "then a resume; the next message after a failed turn; a session without a transcript"),
     ("json_schema", t_json_schema, True, False, "--json-schema structured output"),
     ("cc_sandbox", t_cc_sandbox, True, False, "native CC sandbox: Bash auto-allowed inside cwd, blocked outside"),
     ("osc7501", t_osc7501, True, False,

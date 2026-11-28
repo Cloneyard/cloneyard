@@ -396,8 +396,91 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "clone.send",
+      "summary": "Sends a clone its next message, which starts a turn, and returns the clone as it starts",
+      "params": [
+        {
+          "name": "handle",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Handle"
+          }
+        },
+        {
+          "name": "message",
+          "required": true,
+          "schema": {
+            "description": "The next message to the clone.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Clone",
+        "schema": {
+          "$ref": "#/components/schemas/Clone"
+        }
+      },
+      "errors": [
+        {
+          "code": 1202,
+          "message": "No such clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1205,
+          "message": "Clone is in a turn",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "state": {
+                "$ref": "#/components/schemas/State"
+              }
+            },
+            "required": [
+              "handle",
+              "state"
+            ]
+          }
+        },
+        {
+          "code": 1206,
+          "message": "Clone has ended",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "state": {
+                "$ref": "#/components/schemas/State"
+              }
+            },
+            "required": [
+              "handle",
+              "state"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "clone.stop",
-      "summary": "Ends a clone's process and returns the clone once it has ended",
+      "summary": "Ends a clone for good, with its process when it has one, and returns the clone once it is stopped",
       "params": [
         {
           "name": "handle",
@@ -623,7 +706,7 @@
             "type": "string"
           },
           "reason": {
-            "description": "Why the clone ended in `error`, or null in any other state.",
+            "description": "Why the clone is `error`, or null in any other state.",
             "type": [
               "string",
               "null"
@@ -873,12 +956,12 @@
           },
           {
             "const": "done",
-            "description": "It ended its turn without an error.",
+            "description": "It ended without an error and takes no more messages.",
             "type": "string"
           },
           {
             "const": "error",
-            "description": "It failed, or its process ended or was lost before its turn ended.",
+            "description": "Its last turn failed or was cut short, as its reason says; the next message starts a new turn.",
             "type": "string"
           },
           {

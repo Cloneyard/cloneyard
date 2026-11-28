@@ -63,7 +63,7 @@ impl Daemon {
             .local_addr()
             .context("cannot read the telemetry port")?
             .port();
-        let node = Node::open(data_dir, sandboxing, telemetry_port).await?;
+        let node = Node::open(data_dir, runtime_dir, sandboxing, telemetry_port).await?;
 
         // Only the lock holder gets here, so a socket left on disk is stale.
         match fs::remove_file(&socket) {

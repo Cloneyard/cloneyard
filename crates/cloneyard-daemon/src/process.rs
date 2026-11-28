@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -9,34 +10,92 @@ use cloneyard_provider_claude::headless::{self, Event, Outcome};
 use rustix::io::Errno;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader};
-use tokio::process::Child;
-use tokio::sync::watch;
+use tokio::process::{Child, ChildStdin};
+use tokio::sync::{OwnedMutexGuard, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use ulid::Ulid;
 
+use crate::leftover;
 use crate::node::Node;
 
 /// How long a clone's processes have after SIGTERM before they get SIGKILL.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
 
 /// The processes of the clones this daemon runs, by clone id.
-#[derive(Default)]
 pub(crate) struct Processes {
     running: Mutex<HashMap<Ulid, Running>>,
+    /// A lock per clone that something starts, messages or stops right now.
+    changing: Mutex<HashMap<Ulid, Arc<tokio::sync::Mutex<()>>>>,
+    /// Where each process is recorded while it runs, for the daemon that starts after a kill of this one.
+    records: PathBuf,
 }
 
 struct Running {
     group: Pid,
-    /// The state the clone gets once its process ends, set when the daemon ends it.
-    ending: Option<(State, Option<String>)>,
+    /// The process's stdin, until it breaks or the process closes its output.
+    input: Input,
+    /// Why the daemon ends the process, once it does.
+    ending: Option<Ending>,
     ended: watch::Receiver<bool>,
 }
 
+type Input = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
+
+#[derive(Clone, Copy)]
+enum Ending {
+    /// On request, which leaves the clone `stopped`.
+    Stop,
+    /// With the daemon, which cuts the clone's turn when it is in one.
+    Shutdown,
+}
+
+/// Why a clone whose turn the daemon's stop cut is `error`.
+pub(crate) const CUT: &str = "the daemon stopped during its turn";
+
 impl Processes {
+    /// No processes yet, to be recorded in `records`.
+    pub(crate) fn new(records: PathBuf) -> Self {
+        Self {
+            running: Mutex::default(),
+            changing: Mutex::default(),
+            records,
+        }
+    }
+
+    /// Waits for whoever starts, messages or stops clone `id`, so only one of them does at a time, until the guard drops.
+    pub(crate) async fn exclusive(&self, id: Ulid) -> OwnedMutexGuard<()> {
+        let lock = {
+            let mut changing = self.changing.lock().unwrap_or_else(PoisonError::into_inner);
+            changing.retain(|_, lock| Arc::strong_count(lock) > 1);
+            Arc::clone(changing.entry(id).or_default())
+        };
+        lock.lock_owned().await
+    }
+
+    /// Writes `message` to the process of clone `id` as its next message; `false` when the daemon runs no process for it that takes one, which it tells only once that process has ended.
+    pub(crate) async fn send(&self, id: Ulid, message: &str, grace: Duration) -> bool {
+        let found = self.lock().get(&id).map(|running| {
+            (
+                Arc::clone(&running.input),
+                running.group,
+                running.ended.clone(),
+            )
+        });
+        let Some((input, group, ended)) = found else {
+            return false;
+        };
+        if write(&input, message).await {
+            return true;
+        }
+        signal(group, Signal::TERM);
+        finish((group, ended), Instant::now() + grace).await;
+        false
+    }
+
     /// Ends the process group of clone `id` with SIGTERM, and SIGKILL after `grace`, and waits until the clone is `stopped`; `false` when the daemon runs no process for it.
     pub(crate) async fn stop(&self, id: Ulid, grace: Duration) -> bool {
-        let Some(ending) = self.begin_end(id, State::Stopped, None) else {
+        let Some(ending) = self.begin_end(id, Ending::Stop) else {
             return false;
         };
         signal(ending.0, Signal::TERM);
@@ -44,14 +103,12 @@ impl Processes {
         true
     }
 
-    /// Ends the process groups of all clones the way `stop` does, with `error` and `the daemon stopped` as their state.
+    /// Ends the process groups of all clones the way `stop` does; a clone in a turn ends `error`, and any other keeps its state.
     pub(crate) async fn shutdown(&self, grace: Duration) {
         let ids: Vec<Ulid> = self.lock().keys().copied().collect();
         let endings: Vec<_> = ids
             .into_iter()
-            .filter_map(|id| {
-                self.begin_end(id, State::Error, Some("the daemon stopped".to_owned()))
-            })
+            .filter_map(|id| self.begin_end(id, Ending::Shutdown))
             .collect();
         for (group, _) in &endings {
             signal(*group, Signal::TERM);
@@ -62,14 +119,9 @@ impl Processes {
         }
     }
 
-    fn begin_end(
-        &self,
-        id: Ulid,
-        state: State,
-        reason: Option<String>,
-    ) -> Option<(Pid, watch::Receiver<bool>)> {
+    fn begin_end(&self, id: Ulid, ending: Ending) -> Option<(Pid, watch::Receiver<bool>)> {
         self.lock().get_mut(&id).map(|running| {
-            running.ending.get_or_insert((state, reason));
+            running.ending.get_or_insert(ending);
             (running.group, running.ended.clone())
         })
     }
@@ -77,6 +129,23 @@ impl Processes {
     fn lock(&self) -> MutexGuard<'_, HashMap<Ulid, Running>> {
         self.running.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
+
+/// Writes `message` to `input` as a user's message; `false` when the process no longer takes one.
+async fn write(input: &Input, message: &str) -> bool {
+    let mut input = input.lock().await;
+    let Some(stdin) = input.as_mut() else {
+        return false;
+    };
+    let line = headless::user_message(message);
+    let written = match stdin.write_all(line.as_bytes()).await {
+        Ok(()) => stdin.flush().await,
+        Err(error) => Err(error),
+    };
+    if written.is_err() {
+        *input = None;
+    }
+    written.is_ok()
 }
 
 /// Waits until the clone has ended, sending SIGKILL to its group at `deadline`.
@@ -90,7 +159,7 @@ async fn finish((group, mut ended): (Pid, watch::Receiver<bool>), deadline: Inst
     }
 }
 
-fn signal(group: Pid, signal: Signal) {
+pub(crate) fn signal(group: Pid, signal: Signal) {
     match kill_process_group(group, signal) {
         Ok(()) | Err(Errno::SRCH) => {}
         Err(error) => {
@@ -99,7 +168,7 @@ fn signal(group: Pid, signal: Signal) {
     }
 }
 
-/// Watches `child`, the process of clone `id`, which knows of sessions `sessions`: sends it `prompt`, records the sessions it starts, closes its stdin after its first `result` and records the clone's state.
+/// Watches `child`, the process of clone `id`, which knows of sessions `sessions`: sends it `prompt`, records the sessions it starts and the state each `result` leaves the clone in, and, once the process ends, how it ended.
 pub(crate) fn watch(
     node: &Arc<Node>,
     id: Ulid,
@@ -109,6 +178,12 @@ pub(crate) fn watch(
     sessions: Vec<String>,
 ) -> JoinHandle<()> {
     let (done, ended) = watch::channel(false);
+    let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
+    if let Some(pid) = child.id()
+        && let Err(error) = leftover::record(&node.processes.records, id, pid)
+    {
+        tracing::warn!(%handle, error = format!("{error:#}"), "cannot record the process of a clone");
+    }
     if let Some(group) = child
         .id()
         .and_then(|pid| i32::try_from(pid).ok())
@@ -118,6 +193,7 @@ pub(crate) fn watch(
             id,
             Running {
                 group,
+                input: Arc::clone(&input),
                 ending: None,
                 ended,
             },
@@ -125,20 +201,25 @@ pub(crate) fn watch(
     }
     let node = Arc::clone(node);
     tokio::spawn(async move {
-        let (result, stderr) = follow(&node, id, handle, &mut child, prompt, sessions).await;
-        let status = child.wait().await;
-        if result.is_none() {
-            let ending = node
-                .processes
-                .lock()
-                .get_mut(&id)
-                .and_then(|running| running.ending.take());
-            let (state, reason) = ending
-                .unwrap_or_else(|| (State::Error, Some(cut_short(status, stderr.as_deref()))));
-            record(&node, id, handle, state, reason).await;
+        if !write(&input, &prompt).await {
+            tracing::debug!(%handle, "cannot send the prompt");
         }
+        let stderr = follow(&node, id, handle, &mut child, &input, sessions).await;
+        let status = child.wait().await;
+        leftover::forget(&node.processes.records, id);
+        let ending = node
+            .processes
+            .lock()
+            .get_mut(&id)
+            .and_then(|running| running.ending.take());
         node.tokens.revoke(id);
+        // The spool goes first, as a `Stop` in it says that the turn ended.
         node.spools.unwatch(&node.store, id).await;
+        match ending {
+            Some(Ending::Stop) => record(&node, id, handle, State::Stopped, None).await,
+            Some(Ending::Shutdown) => cut(&node, id, handle, CUT.to_owned()).await,
+            None => cut(&node, id, handle, cut_short(status, stderr.as_deref())).await,
+        }
         node.processes.lock().remove(&id);
         // The node goes first, so the daemon can close the database once every clone has ended.
         drop(node);
@@ -146,29 +227,19 @@ pub(crate) fn watch(
     })
 }
 
-/// Reads the clone's output until it closes, and gives the state of its first `result` and the last line of its stderr.
+/// Reads the clone's output until it closes, then closes `input`, and gives the last line of its stderr.
 async fn follow(
     node: &Node,
     id: Ulid,
     handle: Handle,
     child: &mut Child,
-    prompt: String,
+    input: &Input,
     mut sessions: Vec<String>,
-) -> (Option<State>, Option<String>) {
-    let mut stdin = child.stdin.take();
-    if let Some(input) = stdin.as_mut()
-        && let Err(error) = input
-            .write_all(headless::user_message(&prompt).as_bytes())
-            .await
-    {
-        tracing::debug!(%handle, %error, "cannot send the prompt");
-        stdin = None;
-    }
+) -> Option<String> {
     let stderr = child
         .stderr
         .take()
         .map(|stderr| tokio::spawn(log(handle, stderr)));
-    let mut result = None;
     if let Some(stdout) = child.stdout.take() {
         let mut stdout = BufReader::new(stdout);
         let mut line = Vec::new();
@@ -189,25 +260,22 @@ async fn follow(
                     }
                     sessions.push(session_id);
                 }
-                Some(Event::Result(outcome)) if result.is_none() => {
+                Some(Event::Result(outcome)) => {
                     let (state, reason) = match outcome {
-                        Outcome::Done => (State::Done, None),
+                        Outcome::Done => (State::Idle, None),
                         Outcome::Error { reason } => (State::Error, Some(reason)),
                     };
                     record(node, id, handle, state, reason).await;
-                    result = Some(state);
-                    stdin = None;
                 }
                 _ => {}
             }
         }
     }
-    drop(stdin);
-    let last = match stderr {
+    input.lock().await.take();
+    match stderr {
         Some(stderr) => stderr.await.ok().flatten(),
         None => None,
-    };
-    (result, last)
+    }
 }
 
 /// Logs each line of stderr at debug level, and gives the last one that isn't blank.
@@ -238,6 +306,17 @@ fn cut_short(status: io::Result<ExitStatus>, stderr: Option<&str>) -> String {
     }
 }
 
+/// Records `reason` as the end of the turn of clone `id`, when it is in one.
+async fn cut(node: &Node, id: Ulid, handle: Handle, reason: String) {
+    match node.store.cut_turn(id, reason.clone()).await {
+        Ok(true) => tracing::info!(%handle, state = %State::Error, reason, "clone state"),
+        Ok(false) => tracing::info!(%handle, "the process of a clone ended between its turns"),
+        Err(error) => {
+            tracing::error!(%handle, error = format!("{error:#}"), "cannot record the state of a clone");
+        }
+    }
+}
+
 async fn record(node: &Node, id: Ulid, handle: Handle, state: State, reason: Option<String>) {
     tracing::info!(%handle, %state, reason, "clone state");
     if let Err(error) = node.store.set_clone_state(id, state, reason).await {
@@ -249,6 +328,7 @@ async fn record(node: &Node, id: Ulid, handle: Handle, state: State, reason: Opt
 mod tests {
     use std::path::Path;
     use std::process::Stdio;
+    use std::sync::Arc;
     use std::time::Duration;
 
     use cloneyard_api::account::Provider;
@@ -263,9 +343,10 @@ mod tests {
     use super::watch;
     use crate::node::Node;
     use crate::router::tests::open_node;
+    use crate::spool;
 
     const INIT: &str = r#"echo '{"type":"system","subtype":"init","session_id":"s1"}'"#;
-    const DONE: &str =
+    const RESULT: &str =
         r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'"#;
 
     /// A clone on the node's one project and account, which it adds when they are missing.
@@ -339,6 +420,31 @@ mod tests {
         shown(&node, &clone).await
     }
 
+    async fn start(dir: &TempDir, script: &str) -> (Arc<Node>, Clone, JoinHandle<()>) {
+        let node = open_node(dir).await;
+        let clone = add_clone(&node).await;
+        let child = sh(dir, script);
+        let task = watch(
+            &node,
+            clone.id,
+            clone.handle,
+            child,
+            "Say pong".to_owned(),
+            vec!["s1".to_owned()],
+        );
+        (node, clone, task)
+    }
+
+    async fn wait_for_state(node: &Node, clone: &Clone, state: State) {
+        for _ in 0..1000 {
+            if shown(node, clone).await.state == state {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("clone {} did not get {state}", clone.handle);
+    }
+
     async fn ended(task: JoinHandle<()>) {
         tokio::time::timeout(Duration::from_secs(10), task)
             .await
@@ -365,24 +471,38 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_result_without_an_error_ends_the_clone_done_after_its_prompt_and_closes_its_stdin() {
+    async fn a_result_without_an_error_leaves_the_clone_idle_after_its_prompt_with_its_stdin_open()
+    {
         let dir = TempDir::new().unwrap();
         let script = format!(
-            "IFS= read -r prompt; printf '%s\\n' \"$prompt\" > \"$DIR/prompt\"\n{INIT}\n{DONE}\n\
+            "IFS= read -r prompt; printf '%s\\n' \"$prompt\" > \"$DIR/prompt\"\n{INIT}\n{RESULT}\n\
              cat > /dev/null; touch \"$DIR/eof\""
         );
+        let (node, clone, task) = start(&dir, &script).await;
 
-        let clone = run(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Idle).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
 
         let prompt = std::fs::read_to_string(dir.path().join("prompt")).unwrap();
-        assert_eq!((clone.state, clone.reason), (State::Done, None));
+        assert_eq!(shown(&node, &clone).await.reason, None);
         assert_eq!(prompt, headless::user_message("Say pong"));
-        assert!(dir.path().join("eof").exists());
+        assert!(!dir.path().join("eof").exists());
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+        ended(task).await;
     }
 
     #[tokio::test]
-    async fn a_result_with_is_error_ends_the_clone_error_with_its_reason_even_with_subtype_success()
-    {
+    async fn a_clone_whose_process_ends_after_its_result_stays_idle() {
+        let dir = TempDir::new().unwrap();
+
+        let clone = run(&dir, &format!("{INIT}\n{RESULT}\nexit 1")).await;
+
+        assert_eq!((clone.state, clone.reason), (State::Idle, None));
+    }
+
+    #[tokio::test]
+    async fn a_result_with_is_error_leaves_the_clone_error_with_its_reason_even_with_subtype_success()
+     {
         let dir = TempDir::new().unwrap();
         let script = format!(
             "{INIT}\necho '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\
@@ -401,7 +521,7 @@ mod tests {
     async fn an_init_with_a_new_session_id_adds_a_session_and_a_known_one_does_not() {
         let dir = TempDir::new().unwrap();
         let second = r#"echo '{"type":"system","subtype":"init","session_id":"s2"}'"#;
-        let script = format!("{INIT}\n{second}\n{second}\n{DONE}");
+        let script = format!("{INIT}\n{second}\n{second}\n{RESULT}");
 
         let clone = run(&dir, &script).await;
 
@@ -430,6 +550,145 @@ mod tests {
                 Some("claude ended without a result (exit status: 3): Not logged in")
             )
         );
+    }
+
+    #[tokio::test]
+    async fn a_process_is_recorded_in_the_runtime_dir_while_it_runs() {
+        let dir = TempDir::new().unwrap();
+        let (node, clone, task) = start(&dir, &format!("{INIT}\n{RESULT}\nsleep 1000")).await;
+        let record = dir.path().join("run/processes").join(clone.id.to_string());
+        wait_for_state(&node, &clone, State::Idle).await;
+
+        let running = std::fs::read_to_string(&record).unwrap();
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+
+        ended(task).await;
+        let pid = running.split(' ').next().unwrap();
+        assert!(pid.parse::<u32>().is_ok(), "{running}");
+        assert!(!record.exists());
+    }
+
+    #[tokio::test]
+    async fn a_second_message_gets_a_second_result_from_the_same_process() {
+        let dir = TempDir::new().unwrap();
+        let script = format!(
+            "while IFS= read -r message; do printf '%s\\n' \"$message\" >> \"$DIR/messages\"\n\
+             {INIT}\n{RESULT}\ndone"
+        );
+        let (node, clone, task) = start(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Idle).await;
+        node.store.start_turn(clone.id).await.unwrap().unwrap();
+
+        let sent = node
+            .processes
+            .send(clone.id, "And again", Duration::from_secs(5))
+            .await;
+
+        wait_for_state(&node, &clone, State::Idle).await;
+        let messages = std::fs::read_to_string(dir.path().join("messages")).unwrap();
+        assert!(sent);
+        assert_eq!(
+            messages,
+            [
+                headless::user_message("Say pong"),
+                headless::user_message("And again")
+            ]
+            .concat()
+        );
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+        ended(task).await;
+    }
+
+    #[tokio::test]
+    async fn a_process_takes_the_next_message_after_a_result_with_is_error() {
+        let dir = TempDir::new().unwrap();
+        let script = format!(
+            "IFS= read -r first\n{INIT}\n\
+             echo '{{\"type\":\"result\",\"is_error\":true,\"terminal_reason\":\"max_turns\"}}'\n\
+             IFS= read -r second\n{RESULT}\ncat > /dev/null"
+        );
+        let (node, clone, task) = start(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Error).await;
+        let failed = shown(&node, &clone).await.reason;
+        node.store.start_turn(clone.id).await.unwrap().unwrap();
+
+        let sent = node
+            .processes
+            .send(clone.id, "Go on", Duration::from_secs(5))
+            .await;
+
+        wait_for_state(&node, &clone, State::Idle).await;
+        assert!(sent);
+        assert_eq!(failed.as_deref(), Some("max_turns"));
+        assert_eq!(shown(&node, &clone).await.reason, None);
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+        ended(task).await;
+    }
+
+    #[tokio::test]
+    async fn a_message_to_a_process_that_closed_its_stdin_ends_it_and_tells_that_it_took_none() {
+        let dir = TempDir::new().unwrap();
+        let script = format!("IFS= read -r first\n{INIT}\n{RESULT}\nexec 0<&-\nsleep 1000");
+        let (node, clone, task) = start(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Idle).await;
+
+        let sent = node
+            .processes
+            .send(clone.id, "And again", Duration::from_secs(5))
+            .await;
+
+        ended(task).await;
+        assert!(!sent);
+        assert_eq!(shown(&node, &clone).await.state, State::Idle);
+    }
+
+    #[tokio::test]
+    async fn a_message_to_a_clone_without_a_process_tells_that_it_took_none() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+
+        let sent = node
+            .processes
+            .send(Ulid::generate(), "And again", Duration::from_millis(100))
+            .await;
+
+        assert!(!sent);
+    }
+
+    #[tokio::test]
+    async fn stopping_an_idle_clone_ends_its_process_and_leaves_it_stopped() {
+        let dir = TempDir::new().unwrap();
+        let (node, clone, task) = start(&dir, &format!("{INIT}\n{RESULT}\nsleep 1000")).await;
+        wait_for_state(&node, &clone, State::Idle).await;
+
+        let stopped = node.processes.stop(clone.id, Duration::from_secs(5)).await;
+
+        ended(task).await;
+        assert!(stopped);
+        assert_eq!(shown(&node, &clone).await.state, State::Stopped);
+    }
+
+    #[tokio::test]
+    async fn a_process_that_ends_with_a_stop_hook_in_its_spool_leaves_the_clone_idle() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = spool::tests::add_clone(&node, dir.path(), "s1").await;
+        let spool = node.spools.watch(clone.id, &clone_dir).unwrap();
+        spool::write(&spool, "Stop", br#"{"session_id":"s1"}"#).unwrap();
+        let child = sh(&dir, "exit 1");
+
+        let task = watch(
+            &node,
+            clone.id,
+            clone.handle,
+            child,
+            String::new(),
+            vec!["s1".to_owned()],
+        );
+
+        ended(task).await;
+        let shown = shown(&node, &clone).await;
+        assert_eq!((shown.state, shown.reason), (State::Idle, None));
     }
 
     #[tokio::test]
@@ -487,7 +746,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn shutdown_ends_every_clone_with_error_and_waits_for_them() {
+    async fn shutdown_ends_every_process_and_cuts_the_turn_of_a_clone_that_is_in_one() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         let first = add_clone(&node).await;
@@ -505,8 +764,11 @@ mod tests {
             .await
             .unwrap();
         let mut tasks = Vec::new();
-        for (clone, ready) in [(&first, "first"), (&second, "second")] {
-            let child = sh(&dir, &format!("touch \"$DIR/{ready}\"; sleep 1000"));
+        for (clone, ready, output) in [(&first, "first", ""), (&second, "second", RESULT)] {
+            let child = sh(
+                &dir,
+                &format!("{output}\ntouch \"$DIR/{ready}\"; sleep 1000"),
+            );
             tasks.push(watch(
                 &node,
                 clone.id,
@@ -517,19 +779,43 @@ mod tests {
             ));
             wait_for(&dir.path().join(ready)).await;
         }
+        wait_for_state(&node, &second, State::Idle).await;
 
         node.processes.shutdown(Duration::from_secs(5)).await;
 
         for task in tasks {
             ended(task).await;
         }
-        for clone in [&first, &second] {
-            let shown = shown(&node, clone).await;
-            assert_eq!(
-                (shown.state, shown.reason.as_deref()),
-                (State::Error, Some("the daemon stopped"))
-            );
-        }
+        let states = [shown(&node, &first).await, shown(&node, &second).await]
+            .map(|clone| (clone.state, clone.reason));
+        assert_eq!(
+            states,
+            [
+                (
+                    State::Error,
+                    Some("the daemon stopped during its turn".to_owned())
+                ),
+                (State::Idle, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clone_is_exclusive_to_one_holder_at_a_time_and_another_clone_is_free() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (first, second) = (Ulid::generate(), Ulid::generate());
+        let held = node.processes.exclusive(first).await;
+        let wait = Duration::from_millis(50);
+
+        let while_held = tokio::time::timeout(wait, node.processes.exclusive(first)).await;
+        let other = tokio::time::timeout(wait, node.processes.exclusive(second)).await;
+        drop(held);
+        let after = tokio::time::timeout(wait, node.processes.exclusive(first)).await;
+
+        assert!(while_held.is_err());
+        assert!(other.is_ok());
+        assert!(after.is_ok());
     }
 
     #[tokio::test]

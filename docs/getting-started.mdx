@@ -117,10 +117,10 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
    ```
 
    ```text frame="terminal" title="cy clones"
-   CT-0001  cloneyard  personal  headless  done  3 in  12 out  27.9k cache  $0.0342
+   CT-0001  cloneyard  personal  headless  idle  3 in  12 out  27.9k cache  $0.0342
    ```
 
-   A clone is `working` until Claude Code's answer ends its turn, then `done`, or `error` with the reason. While it runs, its [hooks](/cloneyard/hook-events) can make it `blocked` or `idle`. One that is still running when the daemon stops ends `error`. The last columns are the tokens and the cost that its [telemetry](/cloneyard/telemetry) reports.
+   A clone is `working` until Claude Code's answer ends its turn, then `idle`, or `error` with the reason; [Clones](/cloneyard/clones#states) lists every state. The last columns are the tokens and the cost that its [telemetry](/cloneyard/telemetry) reports.
 
 10. Show a clone, by its handle or as `ct-1`:
 
@@ -134,7 +134,7 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
     project   cloneyard
     account   personal
     mode      headless
-    state     done
+    state     idle
     sandbox   on
     branch    cloneyard/ct-0001
     checkout  /home/you/.local/share/cloneyard/clones/01M8F3K2Q9V7T4R6N5X1C0B8ZD/checkout
@@ -143,12 +143,21 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
     event     SessionStart      12s ago
     event     UserPromptSubmit  12s ago
     event     Stop              9s ago
-    event     SessionEnd        9s ago
     ```
 
     The last lines are the clone's last 10 hook events, each with its tool, if it has one, and its age.
 
-    `cy clone stop CT-0001` ends a clone that is still running and prints `stopped CT-0001`.
+11. Send the clone its next message:
+
+    ```bash
+    ./target/release/cy clone send CT-0001 "And again"
+    ```
+
+    ```text frame="terminal" title="cy clone send CT-0001"
+    working CT-0001
+    ```
+
+    The clone answers in the same session and is `idle` again. It [takes messages](/cloneyard/clones#messages), also after a restart of the daemon, until `cy clone stop CT-0001` ends it for good and prints `stopped CT-0001`.
 
     <Aside type="caution">
     Don't run git or an IDE in a clone's checkout: its `.git`, with its config and hooks, belongs to the clone.

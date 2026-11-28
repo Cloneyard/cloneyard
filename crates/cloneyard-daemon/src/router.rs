@@ -67,6 +67,13 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
                 async move { reply(crate::clone::show(&node, params).await) }
             }
         })
+        .handle::<clone::Send>({
+            let node = Arc::clone(&node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::clone::send(&node, params).await) }
+            }
+        })
         .handle::<clone::Stop>({
             let node = Arc::clone(&node);
             move |params| {
@@ -112,7 +119,12 @@ pub(crate) mod tests {
     pub(crate) type TestClient = Client<ReadHalf<DuplexStream>, WriteHalf<DuplexStream>>;
 
     pub(crate) async fn open_node(dir: &TempDir) -> Arc<Node> {
-        Arc::new(Node::open(dir.path(), Sandboxing::On, 0).await.unwrap())
+        let runtime_dir = dir.path().join("run");
+        Arc::new(
+            Node::open(dir.path(), &runtime_dir, Sandboxing::On, 0)
+                .await
+                .unwrap(),
+        )
     }
 
     pub(crate) fn connect(node: Arc<Node>) -> TestClient {

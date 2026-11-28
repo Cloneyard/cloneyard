@@ -27,7 +27,7 @@ pub struct NewHookEvent {
     /// The name of its file in the spool.
     pub file: String,
     pub payload: String,
-    /// The state that the hook gives a running clone.
+    /// The state that the hook gives a clone that is working, blocked or idle.
     pub state: Option<State>,
 }
 
@@ -41,7 +41,7 @@ pub enum Refused {
 }
 
 impl Store {
-    /// Adds a hook event of a clone in one transaction, with its session when that is new, and gives a running clone the event's state; a file the clone's events already have adds nothing.
+    /// Adds a hook event of a clone in one transaction, with its session when that is new, and gives the clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
     ///
     /// # Errors
     ///
@@ -106,7 +106,7 @@ impl Store {
             )?;
             let current = state_of(&current)?;
             if let Some(state) = state
-                && current.runs()
+                && (current.in_turn() || current == State::Idle)
                 && state != current
             {
                 changes.update(
@@ -343,7 +343,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_running_clone_takes_the_state_of_its_hooks_and_a_done_one_keeps_its_own() {
+    async fn a_clone_takes_the_state_of_its_hooks_unless_it_is_error_or_has_ended() {
         let dir = TempDir::new().unwrap();
         let (store, fixture, clone) = with_clone(&dir).await;
         let mut states = Vec::new();
@@ -363,25 +363,30 @@ mod tests {
                 .unwrap();
             states.push(shown.state);
         }
-        store
-            .set_clone_state(clone.id, State::Done, None)
-            .await
-            .unwrap();
-        let mut late = event(&clone, "first", "Stop", "5");
-        late.state = Some(State::Idle);
+        let mut kept = Vec::new();
+        for (file, state) in [
+            ("5", State::Error),
+            ("6", State::Done),
+            ("7", State::Stopped),
+        ] {
+            store.set_clone_state(clone.id, state, None).await.unwrap();
+            let mut late = event(&clone, "first", "Stop", file);
+            late.state = Some(State::Idle);
 
-        store.add_hook_event(late).await.unwrap().unwrap();
+            store.add_hook_event(late).await.unwrap().unwrap();
 
-        let shown = store
-            .clone_by_handle(fixture.node, clone.handle)
-            .await
-            .unwrap()
-            .unwrap();
+            let shown = store
+                .clone_by_handle(fixture.node, clone.handle)
+                .await
+                .unwrap()
+                .unwrap();
+            kept.push(shown.state);
+        }
         assert_eq!(
             states,
             [State::Blocked, State::Working, State::Working, State::Idle]
         );
-        assert_eq!(shown.state, State::Done);
+        assert_eq!(kept, [State::Error, State::Done, State::Stopped]);
     }
 
     #[tokio::test]

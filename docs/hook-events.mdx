@@ -13,17 +13,17 @@ Each event keeps its hook, tool, session and time, and the JSON without `tool_re
 
 ## States from hooks
 
-| Hook | State of a running clone |
+| Hook | State of the clone |
 | --- | --- |
 | `Notification` with `permission_prompt` | `blocked` |
 | `Stop` | `idle` |
 | `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure` | `working` |
 
-A hook never changes `done`, `error` or `stopped`. A headless clone is `idle` for a moment between its `Stop` and its result, and never `blocked`, since it denies every permission prompt.
+A hook never changes `error`, `stopped` or `done`, so a `Stop` that comes after a failed turn leaves the reason in place. A headless clone is never `blocked`, since it denies every permission prompt.
 
 ## While the daemon is down
 
-The events wait in the spool. At start the daemon marks the clones that were running `error`, then records what every spool holds, in order, and empties it.
+The events wait in the spool. At start the daemon records what every spool holds, in order, and empties it. Only then does it set the clones that are still in a turn to `error`, so a clone whose spool holds the `Stop` of its turn is `idle`.
 
 The daemon drops a file that isn't a hook's JSON, holds more than 16 MiB or names another clone's session, and logs `dropped a hook event` with the file and the reason.
 

@@ -59,6 +59,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "clone.run",
             "clone.list",
             "clone.show",
+            "clone.send",
             "clone.stop",
             "clone.events",
             "usage.tools"
@@ -76,6 +77,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "account.add",
             "clone.run",
             "clone.show",
+            "clone.send",
             "clone.stop",
             "clone.events",
             "usage.tools"
@@ -283,6 +285,22 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
     assert_eq!(
         errors("clone.show"),
         [(json!(1202), json!("No such clone"), json!(["handle"]))]
+    );
+    assert_eq!(
+        errors("clone.send"),
+        [
+            (json!(1202), json!("No such clone"), json!(["handle"])),
+            (
+                json!(1205),
+                json!("Clone is in a turn"),
+                json!(["handle", "state"])
+            ),
+            (
+                json!(1206),
+                json!("Clone has ended"),
+                json!(["handle", "state"])
+            ),
+        ]
     );
     assert_eq!(
         errors("clone.stop"),

@@ -9,9 +9,10 @@ use std::sync::Arc;
 use anyhow::{Context as _, bail};
 use cloneyard_api::clone::{
     Clone, EventsError, EventsParams, EventsResult, HandleParams, ListResult, Mode, RunError,
-    RunParams, ShowError, State, StopError,
+    RunParams, SendError, SendParams, ShowError, State, StopError,
 };
-use cloneyard_provider_claude::{self as provider, headless, telemetry};
+use cloneyard_provider_claude::headless::{self, Session};
+use cloneyard_provider_claude::{self as provider, telemetry};
 use cloneyard_store::NewClone;
 use tokio::process::Command;
 use ulid::Ulid;
@@ -64,6 +65,7 @@ pub(crate) async fn run(
         .as_deref()
         .with_context(|| format!("account {} has no directory on this node", account.name))?;
     let id = Ulid::generate();
+    let _exclusive = node.processes.exclusive(id).await;
     let checkout = node
         .data_dir
         .join("clones")
@@ -117,6 +119,7 @@ pub(crate) async fn run(
     }
 }
 
+/// Makes the checkout of a new clone and starts `claude` in it on a new session, with `prompt` as its first message.
 async fn start(
     node: &Arc<Node>,
     clone: &Clone,
@@ -125,15 +128,65 @@ async fn start(
     session_id: Uuid,
     prompt: String,
 ) -> Result<(), String> {
+    make_checkout(repo, Path::new(&clone.checkout), &clone.branch)
+        .await
+        .map_err(|error| format!("cannot create the checkout: {error:#}"))?;
+    spawn(
+        node,
+        clone,
+        account_dir,
+        Session::New(session_id),
+        prompt,
+        vec![session_id.to_string()],
+    )
+    .await
+}
+
+/// Starts `claude` for a clone the daemon runs no process for, on its last session, with `message` as its first one.
+async fn resume(node: &Arc<Node>, clone: &Clone, message: String) -> Result<(), String> {
+    let account_dir = node
+        .store
+        .accounts(node.id)
+        .await
+        .map_err(|error| format!("cannot read the accounts: {error:#}"))?
+        .into_iter()
+        .find(|account| account.name == clone.account)
+        .and_then(|account| account.dir)
+        .ok_or_else(|| format!("account {} has no directory on this node", clone.account))?;
+    let sessions: Vec<String> = clone
+        .sessions
+        .iter()
+        .map(|session| session.provider_id.clone())
+        .collect();
+    let last = sessions
+        .last()
+        .ok_or_else(|| "it has no session to resume".to_owned())?;
+    spawn(
+        node,
+        clone,
+        Path::new(&account_dir),
+        Session::Resume(last),
+        message,
+        sessions.clone(),
+    )
+    .await
+}
+
+/// Starts `claude` in the clone's checkout on `session`, in the sandbox unless the clone is unsandboxed, with `message` as its first one.
+async fn spawn(
+    node: &Arc<Node>,
+    clone: &Clone,
+    account_dir: &Path,
+    session: Session<'_>,
+    message: String,
+    sessions: Vec<String>,
+) -> Result<(), String> {
     let checkout = Path::new(&clone.checkout);
     let clone_dir = checkout
         .parent()
         .ok_or_else(|| format!("{} has no parent", checkout.display()))?;
-    make_checkout(repo, checkout, &clone.branch)
-        .await
-        .map_err(|error| format!("cannot create the checkout: {error:#}"))?;
     let settings = provider::settings(&node.program, !clone.unsandboxed);
-    let mut claude = headless::command(account_dir, session_id, &settings);
+    let mut claude = headless::command(account_dir, session, &settings);
     claude
         .current_dir(checkout)
         .env(spool::VARIABLE, spool::dir(clone_dir));
@@ -168,14 +221,7 @@ async fn start(
         }
     };
     tracing::info!(handle = %clone.handle, checkout = clone.checkout, "clone started");
-    process::watch(
-        node,
-        clone.id,
-        clone.handle,
-        child,
-        prompt,
-        vec![session_id.to_string()],
-    );
+    process::watch(node, clone.id, clone.handle, child, message, sessions);
     Ok(())
 }
 
@@ -269,7 +315,51 @@ pub(crate) async fn events(
     }))
 }
 
-/// Ends a running clone's processes and gives it back `stopped`.
+/// Starts a clone's next turn with a message, which goes to its process, or to a new one on its last session when the daemon runs none, and gives the clone as its turn starts.
+pub(crate) async fn send(
+    node: &Arc<Node>,
+    params: SendParams,
+) -> anyhow::Result<Result<Clone, SendError>> {
+    let SendParams { handle, message } = params;
+    let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
+        return Ok(Err(SendError::UnknownClone { handle }));
+    };
+    let _exclusive = node.processes.exclusive(clone.id).await;
+    if let Err(state) = node.store.start_turn(clone.id).await? {
+        return Ok(Err(if state.in_turn() {
+            SendError::Busy { handle, state }
+        } else {
+            SendError::Ended { handle, state }
+        }));
+    }
+    let mut started = Clone {
+        state: State::Working,
+        reason: None,
+        ..clone
+    };
+    if node.processes.send(started.id, &message, GRACE).await {
+        return Ok(Ok(started));
+    }
+    // A process that ended just now may have cut the turn.
+    if let Err(state) = node.store.start_turn(started.id).await?
+        && state != State::Working
+    {
+        started.state = state;
+        return Ok(Ok(started));
+    }
+    if let Err(reason) = resume(node, &started, message).await {
+        tracing::warn!(%handle, reason, "clone did not start again");
+        node.tokens.revoke(started.id);
+        node.store
+            .set_clone_state(started.id, State::Error, Some(reason.clone()))
+            .await?;
+        started.state = State::Error;
+        started.reason = Some(reason);
+    }
+    Ok(Ok(started))
+}
+
+/// Ends a clone for good and gives it back `stopped`: with its processes, when the daemon runs any for it.
 pub(crate) async fn stop(
     node: &Node,
     params: HandleParams,
@@ -278,17 +368,22 @@ pub(crate) async fn stop(
     let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
         return Ok(Err(StopError::UnknownClone { handle }));
     };
-    if !clone.state.runs() {
+    let _exclusive = node.processes.exclusive(clone.id).await;
+    let clone = node
+        .store
+        .clone_by_handle(node.id, handle)
+        .await?
+        .with_context(|| format!("no clone {handle}"))?;
+    if clone.state.ended() {
         return Ok(Err(StopError::NotRunning {
             handle,
             state: clone.state,
         }));
     }
     if !node.processes.stop(clone.id, GRACE).await {
-        bail!(
-            "clone {handle} is {}, but this daemon runs no process for it",
-            clone.state
-        );
+        node.store
+            .set_clone_state(clone.id, State::Stopped, None)
+            .await?;
     }
     node.store
         .clone_by_handle(node.id, handle)
@@ -307,8 +402,8 @@ mod tests {
 
     use cloneyard_api::account::Provider;
     use cloneyard_api::clone::{
-        Clone, Events, EventsError, EventsParams, Handle, HandleParams, List, Mode, Run, RunError,
-        RunParams, Show, ShowError, State, Stop, StopError,
+        self, Clone, Events, EventsError, EventsParams, Handle, HandleParams, List, Mode, Run,
+        RunError, RunParams, SendError, SendParams, Show, ShowError, State, Stop, StopError,
     };
     use cloneyard_rpc::ClientError;
     use cloneyard_store::{NewClone, NewHookEvent};
@@ -426,6 +521,7 @@ mod tests {
         let node = Arc::new(
             Node::open(
                 dir.path(),
+                &dir.path().join("run"),
                 Sandboxing::Unavailable {
                     config_file: PathBuf::from("/home/me/.config/cloneyard/node.toml"),
                 },
@@ -520,6 +616,88 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn send_refuses_a_clone_in_a_turn_or_one_that_has_ended_and_names_a_handle_it_does_not_know()
+     {
+        let mut errors = Vec::new();
+        for state in [State::Working, State::Blocked, State::Stopped, State::Done] {
+            let dir = TempDir::new().unwrap();
+            let node = open_node(&dir).await;
+            let clone = with_clone(&node, state).await;
+            let mut client = connect(Arc::clone(&node));
+            for handle in [clone.handle, Handle::new(2)] {
+                let params = SendParams {
+                    handle,
+                    message: "And again".to_owned(),
+                };
+                match client.request::<clone::Send>(params).await {
+                    Err(ClientError::Method(error)) => errors.push(error),
+                    other => panic!("expected an error of clone.send, got {other:?}"),
+                }
+            }
+            let kept = node.store.clones(node.id).await.unwrap();
+            assert_eq!(kept[0].state, state);
+        }
+
+        let handle = Handle::new(1);
+        let unknown = SendError::UnknownClone {
+            handle: Handle::new(2),
+        };
+        assert_eq!(
+            errors,
+            [
+                SendError::Busy {
+                    handle,
+                    state: State::Working
+                },
+                unknown.clone(),
+                SendError::Busy {
+                    handle,
+                    state: State::Blocked
+                },
+                unknown.clone(),
+                SendError::Ended {
+                    handle,
+                    state: State::Stopped
+                },
+                unknown.clone(),
+                SendError::Ended {
+                    handle,
+                    state: State::Done
+                },
+                unknown,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn send_gives_a_clone_that_does_not_start_again_as_error_with_the_reason() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let clone = with_clone(&node, State::Idle).await;
+        let mut client = connect(Arc::clone(&node));
+
+        let sent = client
+            .request::<clone::Send>(SendParams {
+                handle: clone.handle,
+                message: "And again".to_owned(),
+            })
+            .await
+            .unwrap();
+
+        let kept = node.store.clones(node.id).await.unwrap();
+        assert_eq!(sent.state, State::Error);
+        assert_eq!(
+            sent.reason.as_deref(),
+            Some(
+                "cannot sandbox the clone: cannot read \
+                 /data/clones/x/checkout/.git/objects/info/alternates: \
+                 No such file or directory (os error 2)"
+            )
+        );
+        assert_eq!(kept, [sent]);
+    }
+
+    #[tokio::test]
     async fn events_gives_a_clones_last_hook_events_and_names_a_handle_it_does_not_know() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
@@ -572,46 +750,78 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stop_takes_a_blocked_clone_for_a_running_one() {
-        let dir = TempDir::new().unwrap();
-        let node = open_node(&dir).await;
-        let blocked = with_clone(&node, State::Blocked).await;
-        let mut client = connect(node);
+    async fn stop_ends_a_clone_without_a_process_at_once_and_refuses_one_that_has_ended() {
+        let mut stopped = Vec::new();
+        for state in [State::Idle, State::Error, State::Stopped, State::Done] {
+            let dir = TempDir::new().unwrap();
+            let node = open_node(&dir).await;
+            let clone = with_clone(&node, state).await;
+            let mut client = connect(Arc::clone(&node));
+            let handle = clone.handle;
 
-        let result = client
-            .request::<Stop>(HandleParams {
-                handle: blocked.handle,
-            })
-            .await;
+            let result = client.request::<Stop>(HandleParams { handle }).await;
 
-        assert!(
-            matches!(
-                &result,
-                Err(ClientError::Rpc(error))
-                    if error.data == Some(serde_json::json!("clone CT-0001 is blocked, but this daemon runs no process for it"))
-            ),
-            "{result:?}"
+            let kept = node.store.clones(node.id).await.unwrap().remove(0);
+            stopped.push(match result {
+                Ok(clone) if clone == kept => Ok(clone.state),
+                Err(ClientError::Method(error)) => Err((error, kept.state)),
+                other => panic!("{other:?}"),
+            });
+        }
+
+        let handle = Handle::new(1);
+        assert_eq!(
+            stopped,
+            [
+                Ok(State::Stopped),
+                Ok(State::Stopped),
+                Err((
+                    StopError::NotRunning {
+                        handle,
+                        state: State::Stopped
+                    },
+                    State::Stopped
+                )),
+                Err((
+                    StopError::NotRunning {
+                        handle,
+                        state: State::Done
+                    },
+                    State::Done
+                )),
+            ]
         );
     }
 
     #[tokio::test]
-    async fn the_node_marks_the_clones_that_were_working_when_it_closed_as_lost() {
-        let dir = TempDir::new().unwrap();
-        let node = open_node(&dir).await;
-        let clone = with_clone(&node, State::Working).await;
-        drop(node);
+    async fn the_node_cuts_the_turn_of_a_clone_that_was_in_one_when_it_closed_and_keeps_an_idle_one()
+     {
+        let mut reopened = Vec::new();
+        for state in [State::Working, State::Blocked, State::Idle] {
+            let dir = TempDir::new().unwrap();
+            let node = open_node(&dir).await;
+            let clone = with_clone(&node, state).await;
+            drop(node);
 
-        let node = open_node(&dir).await;
+            let node = open_node(&dir).await;
 
-        let shown = node
-            .store
-            .clone_by_handle(node.id, clone.handle)
-            .await
-            .unwrap()
-            .unwrap();
+            let shown = node
+                .store
+                .clone_by_handle(node.id, clone.handle)
+                .await
+                .unwrap()
+                .unwrap();
+            reopened.push((shown.state, shown.reason));
+        }
+
+        let cut = Some("the daemon stopped during its turn".to_owned());
         assert_eq!(
-            (shown.state, shown.reason.as_deref()),
-            (State::Error, Some("lost while the daemon was down"))
+            reopened,
+            [
+                (State::Error, cut.clone()),
+                (State::Error, cut),
+                (State::Idle, None),
+            ]
         );
     }
 
