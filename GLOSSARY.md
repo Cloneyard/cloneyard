@@ -75,3 +75,7 @@ _Avoid_: consumption, spend, billing
 **Tool call**:
 A clone's request to run one of its provider's tools, such as a shell command or a file read, which the clone's permissions allow or deny; one that runs succeeds or fails.
 _Avoid_: tool use, invocation, action
+
+**Turn**:
+A clone's work on one message, from the message to the result its provider reports; a clone takes its next message only once its turn has ended.
+_Avoid_: step, run, request
