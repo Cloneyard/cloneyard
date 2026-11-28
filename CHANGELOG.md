@@ -26,5 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clones send Claude Code's OpenTelemetry to the daemon, which receives it on `127.0.0.1` with a token for each clone, and `cy clones` and `cy clone show` print the tokens and cost of each clone and session ([#33](https://github.com/Cloneyard/cloneyard/issues/33)).
 - `[telemetry] port` in `node.toml` sets the port of that receiver, 7318 by default ([#33](https://github.com/Cloneyard/cloneyard/issues/33)).
 - `cy usage tools` lists the tool calls of the clones per tool and command or file, with the average result in tokens, the errors, the retries after an error and the denials, over `--since` and for one `--project` ([#34](https://github.com/Cloneyard/cloneyard/issues/34)).
+- `cy clone send <handle> "<message>"` sends a headless clone its next message: the clone is `idle` after an answer and `error` after a failed turn, and takes messages until `cy clone stop` ends it for good ([#35](https://github.com/Cloneyard/cloneyard/issues/35)).
+- Clones outlive a restart of the daemon: an idle clone stays `idle` and starts again on its session at its next message, one in a turn is `error` with the reason, and the daemon ends the clone processes that a killed daemon left running ([#35](https://github.com/Cloneyard/cloneyard/issues/35)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
