@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io;
+use std::path::PathBuf;
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -15,17 +16,19 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use ulid::Ulid;
 
+use crate::leftover;
 use crate::node::Node;
 
 /// How long a clone's processes have after SIGTERM before they get SIGKILL.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
 
 /// The processes of the clones this daemon runs, by clone id.
-#[derive(Default)]
 pub(crate) struct Processes {
     running: Mutex<HashMap<Ulid, Running>>,
     /// A lock per clone that something starts, messages or stops right now.
     changing: Mutex<HashMap<Ulid, Arc<tokio::sync::Mutex<()>>>>,
+    /// Where each process is recorded while it runs, for the daemon that starts after a kill of this one.
+    records: PathBuf,
 }
 
 struct Running {
@@ -51,6 +54,15 @@ enum Ending {
 pub(crate) const CUT: &str = "the daemon stopped during its turn";
 
 impl Processes {
+    /// No processes yet, to be recorded in `records`.
+    pub(crate) fn new(records: PathBuf) -> Self {
+        Self {
+            running: Mutex::default(),
+            changing: Mutex::default(),
+            records,
+        }
+    }
+
     /// Waits for whoever starts, messages or stops clone `id`, so only one of them does at a time, until the guard drops.
     pub(crate) async fn exclusive(&self, id: Ulid) -> OwnedMutexGuard<()> {
         let lock = {
@@ -147,7 +159,7 @@ async fn finish((group, mut ended): (Pid, watch::Receiver<bool>), deadline: Inst
     }
 }
 
-fn signal(group: Pid, signal: Signal) {
+pub(crate) fn signal(group: Pid, signal: Signal) {
     match kill_process_group(group, signal) {
         Ok(()) | Err(Errno::SRCH) => {}
         Err(error) => {
@@ -167,6 +179,11 @@ pub(crate) fn watch(
 ) -> JoinHandle<()> {
     let (done, ended) = watch::channel(false);
     let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
+    if let Some(pid) = child.id()
+        && let Err(error) = leftover::record(&node.processes.records, id, pid)
+    {
+        tracing::warn!(%handle, error = format!("{error:#}"), "cannot record the process of a clone");
+    }
     if let Some(group) = child
         .id()
         .and_then(|pid| i32::try_from(pid).ok())
@@ -189,6 +206,7 @@ pub(crate) fn watch(
         }
         let stderr = follow(&node, id, handle, &mut child, &input, sessions).await;
         let status = child.wait().await;
+        leftover::forget(&node.processes.records, id);
         let ending = node
             .processes
             .lock()
@@ -532,6 +550,22 @@ mod tests {
                 Some("claude ended without a result (exit status: 3): Not logged in")
             )
         );
+    }
+
+    #[tokio::test]
+    async fn a_process_is_recorded_in_the_runtime_dir_while_it_runs() {
+        let dir = TempDir::new().unwrap();
+        let (node, clone, task) = start(&dir, &format!("{INIT}\n{RESULT}\nsleep 1000")).await;
+        let record = dir.path().join("run/processes").join(clone.id.to_string());
+        wait_for_state(&node, &clone, State::Idle).await;
+
+        let running = std::fs::read_to_string(&record).unwrap();
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+
+        ended(task).await;
+        let pid = running.split(' ').next().unwrap();
+        assert!(pid.parse::<u32>().is_ok(), "{running}");
+        assert!(!record.exists());
     }
 
     #[tokio::test]

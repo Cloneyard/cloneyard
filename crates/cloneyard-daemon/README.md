@@ -5,7 +5,7 @@ The `cloneyard daemon` process on a node: it reads the node's settings, holds th
 ## Scope
 
 - The settings in `$XDG_CONFIG_HOME/cloneyard/node.toml`, or `~/.config/cloneyard/node.toml`; a missing file means the defaults.
-- The runtime dir `$XDG_RUNTIME_DIR/cloneyard/`, mode 0700, with `daemon.sock` and `daemon.lock`.
+- The runtime dir `$XDG_RUNTIME_DIR/cloneyard/`, mode 0700, with `daemon.sock`, `daemon.lock` and `processes/`, a record per running clone process.
 - The data dir `$XDG_DATA_HOME/cloneyard/`, or `~/.local/share/cloneyard/`, mode 0700, with `cloneyard.db`, `cloneyard.lock`, `backups/`, `clones/<id>/`, each clone's own directory with its checkout and its spool, and `caches/`, which the clones share.
 - The `system.*`, `project.*`, `account.*`, `clone.*` and `usage.*` methods and `rpc.discover`, registered through their types in `cloneyard-api` on the node's id and database, which the handlers share; `system.ping` answers with the node id, and `rpc.discover` with the OpenRPC document.
 - `project.add` takes the repo at the top level that `git rev-parse --show-toplevel` finds for the path, with symlinks resolved, so it needs `git` on its `PATH`.
@@ -15,6 +15,7 @@ The `cloneyard daemon` process on a node: it reads the node's settings, holds th
 - `usage.tools` counts the tool calls of the node's clones since a point in time, of one project or all.
 - `clone.send` starts the next turn of a clone that is `idle` or `error`: it sets the clone `working` and writes the message to the stdin of the clone's process. When the daemon runs no process for the clone, it starts `claude -p --resume <session>` on the clone's last session, in the checkout and the sandbox, with the message as its first one; a clone that doesn't start is `error` with the reason. A clone in a turn refuses with `Busy`, one that is `stopped` or `done` with `Ended`.
 - `clone.stop` ends a clone for good, unless it is `stopped` or `done` already: it sends SIGTERM to the clone's process group and SIGKILL 5 s later, which leaves the clone `stopped`, and a clone the daemon runs no process for is `stopped` at once. `clone.run`, `clone.send` and `clone.stop` take a clone one at a time, so a stop never overlaps a start. On SIGTERM the daemon does the same to every clone's process, and a clone in a turn ends `error`, with `the daemon stopped during its turn`; at start it does that to the clones still `working` or `blocked`, which a kill of the daemon leaves. A clone that was `idle` stays `idle`, without a process until its next message.
+- Leftover processes: each clone process is recorded in `processes/<clone id>` with its pid and its start time, and the record goes when the process ends. A daemon that was killed leaves its clones running, so at start, before it reads the spools, the daemon sends SIGTERM, and SIGKILL 5 s later, to the group of each record whose pid still has that start time.
 - Logs through `tracing` to stderr, and a clean shutdown on SIGTERM and SIGINT.
 
 ```toml

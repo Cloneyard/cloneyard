@@ -521,6 +521,7 @@ mod tests {
         let node = Arc::new(
             Node::open(
                 dir.path(),
+                &dir.path().join("run"),
                 Sandboxing::Unavailable {
                     config_file: PathBuf::from("/home/me/.config/cloneyard/node.toml"),
                 },

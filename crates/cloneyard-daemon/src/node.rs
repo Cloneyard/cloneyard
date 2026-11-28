@@ -5,6 +5,7 @@ use anyhow::Context as _;
 use cloneyard_store::Store;
 use ulid::Ulid;
 
+use crate::leftover;
 use crate::otlp::Tokens;
 use crate::paths;
 use crate::process::{self, Processes};
@@ -27,9 +28,10 @@ pub(crate) struct Node {
 }
 
 impl Node {
-    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing, takes the hook events the clones' spools hold and then cuts the turns that are still open, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
+    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing, ends the clone processes that `runtime_dir` records as left behind, takes the hook events the clones' spools hold and then cuts the turns that are still open, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
     pub(crate) async fn open(
         data_dir: &Path,
+        runtime_dir: &Path,
         sandboxing: Sandboxing,
         telemetry_port: u16,
     ) -> anyhow::Result<Self> {
@@ -40,6 +42,14 @@ impl Node {
             .to_owned();
         let store = Store::open(&paths::database(data_dir)).await?;
         let id = store.node_id().await?;
+        let records = leftover::dir(runtime_dir);
+        let ended = leftover::end(&records, process::GRACE).await;
+        if ended > 0 {
+            tracing::warn!(
+                processes = ended,
+                "ended the clone processes that the daemon before left running"
+            );
+        }
         // The spools go first, as a `Stop` in one says that its clone's turn ended.
         spool::pass_all(&store, data_dir).await;
         let cut = store.cut_turns(id, process::CUT).await?;
@@ -56,7 +66,7 @@ impl Node {
             store,
             data_dir: data_dir.to_owned(),
             sandboxing,
-            processes: Processes::default(),
+            processes: Processes::new(records),
             program,
             spools,
             telemetry_port,

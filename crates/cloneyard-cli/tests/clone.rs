@@ -478,17 +478,27 @@ fn a_clone_in_a_turn_when_the_daemon_gets_sigterm_is_error_after_the_start_and_t
 }
 
 #[test]
-fn a_clone_in_a_turn_when_the_daemon_is_killed_is_error_once_the_daemon_starts_again() {
+fn the_process_of_a_clone_that_a_killed_daemon_left_is_gone_once_the_daemon_starts_and_the_clone_takes_a_message()
+ {
     let (node, _repo, mut daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{RECORD}\n{WAIT_FOR_GO}\n{ANSWER}"));
+    fake_headless(
+        &node,
+        &format!(
+            "{RECORD}\n[ -e \"$out/child\" ] || {{ sleep 1000 & echo $! > \"$out/child\"; }}\n\
+             {WAIT_FOR_GO}\n{ANSWER}"
+        ),
+    );
     stdout_of_success(&run(&node, "Say pong"));
     let session = field(&show(&node, "CT-0001"), "session");
     let pid = recorded(&node, &session, "pid");
+    let child = recorded(&node, &session, "child");
 
     daemon.0.kill().unwrap();
     daemon.0.wait().unwrap();
     let _daemon = start_daemon(&node);
 
+    assert!(!Path::new("/proc").join(pid.trim()).exists());
+    wait_for_gone(&child);
     assert_eq!(
         clones(&node),
         "CT-0001  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
@@ -498,7 +508,12 @@ fn a_clone_in_a_turn_when_the_daemon_is_killed_is_error_once_the_daemon_starts_a
         "the daemon stopped during its turn"
     );
     fs::write(node.home.path().join("go"), "").unwrap();
-    wait_for_gone(&pid);
+    stdout_of_success(&send(&node, "CT-0001", "Go on"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    assert_ne!(recorded(&node, &session, "pid"), pid);
 }
 
 #[test]

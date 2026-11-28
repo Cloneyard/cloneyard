@@ -119,7 +119,12 @@ pub(crate) mod tests {
     pub(crate) type TestClient = Client<ReadHalf<DuplexStream>, WriteHalf<DuplexStream>>;
 
     pub(crate) async fn open_node(dir: &TempDir) -> Arc<Node> {
-        Arc::new(Node::open(dir.path(), Sandboxing::On, 0).await.unwrap())
+        let runtime_dir = dir.path().join("run");
+        Arc::new(
+            Node::open(dir.path(), &runtime_dir, Sandboxing::On, 0)
+                .await
+                .unwrap(),
+        )
     }
 
     pub(crate) fn connect(node: Arc<Node>) -> TestClient {
