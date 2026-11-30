@@ -257,6 +257,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloneyard-holder"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "cloneyard-provider-claude"
 version = "0.0.1"
 dependencies = [
