@@ -19,6 +19,7 @@ anyhow.workspace = true
 clap = { version = "4.6.7", features = ["derive"] }
 cloneyard-api.workspace = true
 cloneyard-daemon.workspace = true
+cloneyard-holder.workspace = true
 cloneyard-provider-claude.workspace = true
 cloneyard-rpc.workspace = true
 cloneyard-sandbox.workspace = true

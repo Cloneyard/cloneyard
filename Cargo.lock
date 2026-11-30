@@ -224,6 +224,7 @@ dependencies = [
  "clap",
  "cloneyard-api",
  "cloneyard-daemon",
+ "cloneyard-holder",
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",

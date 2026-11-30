@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use cloneyard_api::clone::Handle;
+use cloneyard_holder::Size;
 
 use crate::usage::Period;
 
@@ -12,6 +13,7 @@ mod account;
 mod claude;
 mod clone;
 mod connection;
+mod holder;
 mod hook;
 mod output;
 mod ping;
@@ -45,6 +47,25 @@ enum Command {
     Clones,
     /// Run the daemon in the foreground
     Daemon,
+    /// Hold a program on a PTY of its own and serve it on a socket, as the daemon does for every interactive clone
+    #[command(hide = true)]
+    Holder {
+        /// The socket to serve the program on
+        #[arg(long)]
+        socket: PathBuf,
+        /// The clone's spool, which gets each state the program reports
+        #[arg(long)]
+        spool: PathBuf,
+        /// The width of the PTY
+        #[arg(long)]
+        cols: u16,
+        /// The height of the PTY
+        #[arg(long)]
+        rows: u16,
+        /// The program and its arguments
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
     /// Write the JSON on stdin into the clone's spool, as Claude Code does for each hook of a clone
     #[command(hide = true)]
     Hook {
@@ -178,6 +199,13 @@ pub fn run() -> ExitCode {
         } => clone::stop(handle),
         Command::Clones => clone::list(),
         Command::Daemon => cloneyard_daemon::run(),
+        Command::Holder {
+            socket,
+            spool,
+            cols,
+            rows,
+            command,
+        } => return holder::run(&socket, &spool, Size { cols, rows }, &command),
         Command::Hook { event } => return hook::run(&event),
         Command::Ping => ping::run(),
         Command::Project {

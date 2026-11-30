@@ -11,9 +11,10 @@ The `cloneyard` binary and its short alias `cy`: a thin client of the daemon, an
 - `cy project add <path> [--name <name>]` adds the git repo at the path as a project and prints its name and id; `cy projects` lists the projects with the paths of their repos.
 - `cy usage tools` lists the tool calls of the clones since `--since`, 7 days by default, of one `--project` or all: per tool and the start of a command or a path, the calls, the average result in tokens, the errors, the retries after an error and the denials.
 - `cy hook <event>`, hidden from `--help`, writes the JSON on stdin into the spool that `CLONEYARD_SPOOL` names; Claude Code runs it for each hook of a clone. It prints nothing on stdout and always exits 0, with the reason of a failure on stderr.
+- `cy holder --socket <path> --spool <dir> --cols <n> --rows <n> -- <program>`, hidden from `--help`, holds the program on a PTY of that size and serves it on the socket, as `cloneyard-holder` describes, and writes each state the program reports into the spool as `<time>-<pid>-TerminalState.json`. It prints `ready` once the socket listens, passes SIGTERM on to the program's process group and exits with the program's code; the daemon starts every interactive clone through it.
 - `cy sandbox <policy> -- <program>`, hidden from `--help`, enters a clone's sandbox and runs the program in it; the daemon starts every clone through it.
 - `cy rpc schema` prints the OpenRPC document that the daemon serves, in the format of `schema/cloneyard.openrpc.json`.
 
 ## Out of scope
 
-- Logic behind the commands: each one calls the daemon's API and prints the answer, or the method's own error with exit code 1. The exceptions are `cy hook`, which runs inside a clone's sandbox, away from the daemon's socket, and the Claude Code login of `cy account add`, which needs your terminal, as [ADR 0009](../../docs/adr/0009-account-login-in-the-cli.md) explains.
+- Logic behind the commands: each one calls the daemon's API and prints the answer, or the method's own error with exit code 1. The exceptions are `cy hook`, which runs inside a clone's sandbox, away from the daemon's socket, `cy holder`, which the daemon starts for each interactive clone, and the Claude Code login of `cy account add`, which needs your terminal, as [ADR 0009](../../docs/adr/0009-account-login-in-the-cli.md) explains.
