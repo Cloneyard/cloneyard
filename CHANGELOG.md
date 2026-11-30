@@ -28,5 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy usage tools` lists the tool calls of the clones per tool and command or file, with the average result in tokens, the errors, the retries after an error and the denials, over `--since` and for one `--project` ([#34](https://github.com/Cloneyard/cloneyard/issues/34)).
 - `cy clone send <handle> "<message>"` sends a headless clone its next message: the clone is `idle` after an answer and `error` after a failed turn, and takes messages until `cy clone stop` ends it for good ([#35](https://github.com/Cloneyard/cloneyard/issues/35)).
 - Clones outlive a restart of the daemon: an idle clone stays `idle` and starts again on its session at its next message, one in a turn is `error` with the reason, and the daemon ends the clone processes that a killed daemon left running ([#35](https://github.com/Cloneyard/cloneyard/issues/35)).
+- `cy clone run --interactive` runs Claude Code's own terminal interface in a holder of Cloneyard's own, in the clone's checkout and sandbox, with the prompt optional, and its state follows what Claude Code reports to the terminal ([#36](https://github.com/Cloneyard/cloneyard/issues/36)).
+- `cy attach <handle>` shows an interactive clone in your terminal, starting it again when it has no process, and Ctrl+] detaches; `cy clone send` pastes a message into it ([#36](https://github.com/Cloneyard/cloneyard/issues/36)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
