@@ -56,7 +56,7 @@ fn log_in_and_add(name: &str, dir: &Path, dir_name: String) -> anyhow::Result<Ac
     if !claude::log_in(dir)? {
         bail!("claude auth login did not log in, so account {name} was not added");
     }
-    claude::skip_onboarding(dir)?;
+    cloneyard_provider_claude::config::skip_onboarding(dir)?;
     let params = AddParams {
         name: name.to_owned(),
         provider: Provider::ClaudeCode,

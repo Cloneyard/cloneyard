@@ -6,10 +6,22 @@ use std::path::Path;
 
 use serde_json::json;
 use tokio::process::Command;
+use uuid::Uuid;
 
+pub mod config;
 pub mod headless;
 pub mod hook;
+pub mod interactive;
 pub mod telemetry;
+
+/// The session that `claude` works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Session<'a> {
+    /// A new one, with this id.
+    New(Uuid),
+    /// The one with this id, which goes on from its transcript.
+    Resume(&'a str),
+}
 
 /// `claude` with `dir` as its config directory, without the variables that would log it in some other way, tie it to a surrounding session or send its telemetry elsewhere.
 #[must_use]

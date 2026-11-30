@@ -1,11 +1,8 @@
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 
 use anyhow::Context as _;
 use cloneyard_provider_claude::command;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio::signal::unix::{SignalKind, signal};
 
 /// Runs `claude auth login` on this terminal with `dir` as its config directory, and tells whether `dir` holds a login afterwards.
@@ -35,27 +32,4 @@ pub(crate) fn log_in(dir: &Path) -> anyhow::Result<bool> {
         })?;
         Ok(status.get("loggedIn").and_then(Value::as_bool) == Some(true))
     })
-}
-
-/// Marks Claude Code's first-run screens, the theme picker and the welcome screen, as seen in `dir`.
-pub(crate) fn skip_onboarding(dir: &Path) -> anyhow::Result<()> {
-    let path = dir.join(".claude.json");
-    let mut config: Map<String, Value> = match fs::read(&path) {
-        Ok(json) => {
-            serde_json::from_slice(&json).with_context(|| format!("invalid {}", path.display()))?
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
-        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
-    };
-    config.insert("hasCompletedOnboarding".to_owned(), Value::Bool(true));
-    let json = serde_json::to_vec_pretty(&config)?;
-    let temporary = dir.join(".claude.json.cloneyard");
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(&json))
-        .with_context(|| format!("cannot write {}", temporary.display()))?;
-    fs::rename(&temporary, &path).with_context(|| format!("cannot write {}", path.display()))
 }

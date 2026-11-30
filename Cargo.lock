@@ -278,8 +278,10 @@ dependencies = [
 name = "cloneyard-provider-claude"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "uuid",

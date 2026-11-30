@@ -11,8 +11,8 @@ use cloneyard_api::clone::{
     Clone, EventsError, EventsParams, EventsResult, HandleParams, ListResult, Mode, RunError,
     RunParams, SendError, SendParams, ShowError, State, StopError,
 };
-use cloneyard_provider_claude::headless::{self, Session};
-use cloneyard_provider_claude::{self as provider, telemetry};
+use cloneyard_provider_claude::headless;
+use cloneyard_provider_claude::{self as provider, Session, telemetry};
 use cloneyard_store::NewClone;
 use tokio::process::Command;
 use ulid::Ulid;

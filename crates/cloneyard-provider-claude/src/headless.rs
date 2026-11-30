@@ -4,16 +4,8 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use tokio::process::Command;
-use uuid::Uuid;
 
-/// The session that a headless `claude` works on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Session<'a> {
-    /// A new one, with this id.
-    New(Uuid),
-    /// The one with this id, which goes on from its transcript.
-    Resume(&'a str),
-}
+use crate::Session;
 
 /// `claude -p` for the account in `dir`, on `session` with `settings`, which denies at once any tool that would ask for permission.
 #[must_use]
@@ -105,7 +97,8 @@ mod tests {
     use serde_json::{Value, json};
     use uuid::Uuid;
 
-    use super::{Event, Outcome, Session, command, parse, user_message};
+    use super::{Event, Outcome, command, parse, user_message};
+    use crate::Session;
 
     fn args(session: Session<'_>) -> Vec<String> {
         command(
