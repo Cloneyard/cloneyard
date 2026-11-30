@@ -1,7 +1,7 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::clone::{
-    Clone, EventsError, EventsResult, Handle, HandleParams, HookEvent, Mode, RunError, RunParams,
-    SendError, Session, State, StopError, Usage,
+    AttachError, Clone, EventsError, EventsResult, Handle, HandleParams, HookEvent, Mode,
+    ResizeError, RunError, RunParams, SendError, Session, State, StopError, Usage,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -97,6 +97,22 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
             state: State::Stopped,
         }
         .encode(),
+        AttachError::NotInteractive { handle }.encode(),
+        AttachError::Ended {
+            handle,
+            state: State::Done,
+        }
+        .encode(),
+        ResizeError::NotRunning {
+            handle,
+            state: State::Idle,
+        }
+        .encode(),
+        AttachError::NotStarted {
+            handle,
+            reason: "cannot start claude: No such file or directory (os error 2)".to_owned(),
+        }
+        .encode(),
     ]
     .into_iter()
     .map(|encoded| {
@@ -121,6 +137,16 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
             (1202, json!({"handle": "CT-0001"})),
             (1205, json!({"handle": "CT-0001", "state": "working"})),
             (1206, json!({"handle": "CT-0001", "state": "stopped"})),
+            (1208, json!({"handle": "CT-0001"})),
+            (1206, json!({"handle": "CT-0001", "state": "done"})),
+            (1203, json!({"handle": "CT-0001", "state": "idle"})),
+            (
+                1209,
+                json!({
+                    "handle": "CT-0001",
+                    "reason": "cannot start claude: No such file or directory (os error 2)"
+                })
+            ),
         ]
     );
 }
@@ -161,6 +187,22 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             state: State::Stopped,
         }
         .to_string(),
+        AttachError::NotInteractive { handle }.to_string(),
+        AttachError::Ended {
+            handle,
+            state: State::Done,
+        }
+        .to_string(),
+        ResizeError::NotRunning {
+            handle,
+            state: State::Idle,
+        }
+        .to_string(),
+        AttachError::NotStarted {
+            handle,
+            reason: "cannot start claude: No such file or directory (os error 2)".to_owned(),
+        }
+        .to_string(),
     ];
 
     assert_eq!(
@@ -175,6 +217,11 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             "clone CT-0007 is stopped, not running",
             "clone CT-0007 is blocked, so it takes a message only once its turn has ended",
             "clone CT-0007 is stopped, so it takes no more messages",
+            "clone CT-0007 is headless, so it has no terminal",
+            "clone CT-0007 is done, so it runs no more",
+            "clone CT-0007 has no terminal while it runs no process",
+            "clone CT-0007 did not start again: cannot start claude: \
+             No such file or directory (os error 2)",
         ]
     );
 }

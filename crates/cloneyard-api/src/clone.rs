@@ -101,6 +101,18 @@ const NO_PROMPT: ErrorCode = ErrorCode {
     message: "No prompt for a headless clone",
 };
 
+const NOT_INTERACTIVE: ErrorCode = ErrorCode {
+    variant: "NotInteractive",
+    code: 1208,
+    message: "Clone is not interactive",
+};
+
+const NOT_STARTED: ErrorCode = ErrorCode {
+    variant: "NotStarted",
+    code: 1209,
+    message: "Clone did not start again",
+};
+
 pub struct List;
 
 impl Method for List {
@@ -201,6 +213,81 @@ pub enum StopError {
 
 impl MethodError for StopError {
     const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE, NOT_RUNNING];
+}
+
+pub struct Attach;
+
+impl Method for Attach {
+    const NAME: &'static str = "clone.attach";
+    const SUMMARY: Option<&'static str> = Some(
+        "Attaches a terminal of the given size to an interactive clone, which starts again on its last session when it has no process",
+    );
+    const DESCRIPTION: Option<&'static str> = Some(
+        "After the response the connection carries the raw bytes of the clone's terminal both ways, until either side closes it.",
+    );
+    type Params = TerminalParams;
+    type Result = Clone;
+    type Error = AttachError;
+}
+
+/// A clone and the size of the terminal that shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalParams {
+    pub handle: Handle,
+    /// The width, in characters.
+    pub cols: u16,
+    /// The height, in lines.
+    pub rows: u16,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum AttachError {
+    #[error("no clone {handle}")]
+    UnknownClone { handle: Handle },
+    /// The clone is headless, so it has no terminal.
+    #[error("clone {handle} is headless, so it has no terminal")]
+    NotInteractive { handle: Handle },
+    /// The clone is `stopped` or `done`.
+    #[error("clone {handle} is {state}, so it runs no more")]
+    Ended { handle: Handle, state: State },
+    /// The clone had no process and didn't start again, so it is `error` with `reason`.
+    #[error("clone {handle} did not start again: {reason}")]
+    NotStarted { handle: Handle, reason: String },
+}
+
+impl MethodError for AttachError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE, NOT_INTERACTIVE, ENDED, NOT_STARTED];
+}
+
+pub struct Resize;
+
+impl Method for Resize {
+    const NAME: &'static str = "clone.resize";
+    const SUMMARY: Option<&'static str> = Some(
+        "Gives the terminal of an interactive clone a new size, as the size of an attached one changes",
+    );
+    type Params = TerminalParams;
+    type Result = ();
+    type Error = ResizeError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum ResizeError {
+    #[error("no clone {handle}")]
+    UnknownClone { handle: Handle },
+    /// The clone is headless, so it has no terminal.
+    #[error("clone {handle} is headless, so it has no terminal")]
+    NotInteractive { handle: Handle },
+    /// The clone is `stopped` or `done`.
+    #[error("clone {handle} is {state}, so it runs no more")]
+    Ended { handle: Handle, state: State },
+    /// The daemon runs no process for the clone, so it has no terminal until it starts again.
+    #[error("clone {handle} has no terminal while it runs no process")]
+    NotRunning { handle: Handle, state: State },
+}
+
+impl MethodError for ResizeError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE, NOT_INTERACTIVE, ENDED, NOT_RUNNING];
 }
 
 pub struct Events;

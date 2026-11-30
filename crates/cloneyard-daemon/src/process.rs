@@ -105,6 +105,16 @@ impl Processes {
         false
     }
 
+    /// The socket of the holder that the daemon runs for clone `id`, or `None` when it runs none.
+    pub(crate) fn socket(&self, id: Ulid) -> Option<PathBuf> {
+        self.lock()
+            .get(&id)
+            .and_then(|running| match &running.takes {
+                Takes::Paste(socket) => Some(socket.clone()),
+                Takes::Stdin(_) => None,
+            })
+    }
+
     /// Ends the process group of clone `id` with SIGTERM, and SIGKILL after `grace`, and waits until the clone is `stopped`; `false` when the daemon runs no process for it.
     pub(crate) async fn stop(&self, id: Ulid, grace: Duration) -> bool {
         let Some(ending) = self.begin_end(id, Ending::Stop) else {
