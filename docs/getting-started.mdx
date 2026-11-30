@@ -163,4 +163,13 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
     Don't run git or an IDE in a clone's checkout: its `.git`, with its config and hooks, belongs to the clone.
     </Aside>
 
+12. Run an interactive clone and attach to it:
+
+    ```bash
+    ./target/release/cy clone run --interactive --project cloneyard --account personal
+    ./target/release/cy attach CT-0002
+    ```
+
+    Claude Code opens in your terminal, in the clone's own checkout and sandbox, and Ctrl+] detaches. [Clones](/cloneyard/clones#interactive-clones) says what an interactive clone does differently.
+
 </Steps>

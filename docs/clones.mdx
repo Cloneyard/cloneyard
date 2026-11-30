@@ -1,9 +1,50 @@
 ---
 title: Clones
-description: The states of a clone, how cy clone send gives it its next message, how cy clone stop ends it, and what a restart of the daemon does to it.
+description: Headless and interactive clones, their states, cy attach, how cy clone send gives a clone its next message, cy clone stop, and daemon restarts.
 ---
 
-A headless clone lives for more than one turn: after an answer it waits for its next message, until you stop it.
+A clone lives for more than one turn: after an answer it waits for its next message, until you stop it. A headless clone runs `claude -p` from a prompt, and an interactive one runs Claude Code's own terminal interface, which you can attach to.
+
+## Interactive clones
+
+```bash
+cy clone run --interactive --project app --account personal
+```
+
+```text frame="terminal" title="cy clone run --interactive --project app --account personal"
+CT-0002
+```
+
+The prompt is optional: without one, Claude Code waits at its prompt until you attach and type. Cloneyard marks the checkout as trusted in the account's `.claude.json`, so Claude Code starts there without its trust dialog, and runs it in a holder of its own, on a terminal of 120 columns and 40 rows. The account's own permission mode applies, so a clone is `blocked` wherever the account asks for a permission.
+
+```text frame="terminal" title="cy clones"
+CT-0001  app  personal  headless     idle        3 in  12 out  27.9k cache  $0.0342
+CT-0002  app  personal  interactive  blocked  1.2k in  18 out  47.6k cache  $0.0045
+```
+
+## Attaching
+
+```bash
+cy attach CT-0002
+```
+
+Claude Code shows in your terminal, at your terminal's size, and takes what you type. Ctrl+] detaches and leaves the clone running:
+
+```text frame="terminal" title="cy attach CT-0002"
+detached from CT-0002
+```
+
+Attach again from any terminal, of any size, and the screen comes back whole, as Claude Code redraws it. Lines that scrolled off stay in the terminal that showed them; Claude Code's transcript view has them all. More than one terminal can attach at once, and the size of the last one to attach or resize wins.
+
+`cy attach` starts a clone again on its session when it has no process, after a restart of the daemon. `/exit` in Claude Code ends the clone `done`, and `cy attach` prints `clone CT-0002 ended`. A headless clone has no terminal:
+
+```text frame="terminal" title="cy attach CT-0001"
+error: clone CT-0001 is headless, so it has no terminal
+```
+
+<Aside type="caution">
+What an interactive clone prints reaches your terminal as it is, as with any program you run in it.
+</Aside>
 
 ## States
 
@@ -16,7 +57,9 @@ A headless clone lives for more than one turn: after an answer it waits for its 
 | `stopped` | was ended with `cy clone stop` |
 | `done` | ended without an error and takes no more messages |
 
-A clone that is `idle` or `error` takes a message, and one that is `stopped` or `done` never does. A headless clone doesn't end `done` by itself: it is `idle` after every answer.
+A clone that is `idle` or `error` takes a message, and one that is `stopped` or `done` never does. A headless clone doesn't end `done` by itself: it is `idle` after every answer. An interactive clone is `done` once you leave Claude Code with `/exit`.
+
+An interactive clone takes its state from what Claude Code reports to its terminal, so a turn you type in an attached terminal shows in `cy clones` too, and a new state clears `error` with its reason.
 
 ## Messages
 
@@ -28,7 +71,7 @@ cy clone send CT-0001 "And again"
 working CT-0001
 ```
 
-The message starts the clone's next turn in the same session. The command doesn't wait for the answer, which Claude Code keeps in the session's transcript.
+The message starts the clone's next turn in the same session. The command doesn't wait for the answer, which Claude Code keeps in the session's transcript. An interactive clone gets the message as a paste followed by Enter, whether a terminal is attached or not.
 
 A clone that is `working` or `blocked` refuses a message, as nothing queues it:
 
@@ -37,6 +80,10 @@ error: clone CT-0001 is working, so it takes a message only once its turn has en
 ```
 
 A turn that fails leaves the clone `error` with the reason, such as `max_turns: Reached maximum number of turns (1)`, and the next message starts a new turn.
+
+<Aside type="caution">
+A message sent to an interactive clone while one of Claude Code's dialogs is up, or while you type in an attached terminal, lands where the cursor is.
+</Aside>
 
 ## Stopping
 
@@ -48,9 +95,9 @@ error: clone CT-0001 is stopped, so it takes no more messages
 
 ## When the daemon restarts
 
-The daemon keeps the `claude` process of a clone between its turns and ends it when the daemon itself stops. After the next start:
+The daemon keeps the `claude` process of a clone between its turns and ends it when the daemon itself stops, the holder of an interactive clone included. After the next start:
 
-- A clone that was `idle` is still `idle`. Its next message starts `claude -p --resume` on its session, in its checkout and its [sandbox](/cloneyard/sandbox).
+- A clone that was `idle` is still `idle`. Its next message starts `claude -p --resume` on its session, in its checkout and its [sandbox](/cloneyard/sandbox), or `claude --resume` in a new holder for an interactive clone, which `cy attach` starts too.
 - A clone that was in a turn is `error` with `the daemon stopped during its turn`, and takes a message like any other clone in `error`.
 - A turn that ended while the daemon was down leaves the clone `idle`, as the `Stop` in its [spool](/cloneyard/hook-events#while-the-daemon-is-down) says.
 
