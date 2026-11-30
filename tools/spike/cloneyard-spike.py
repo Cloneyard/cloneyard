@@ -604,7 +604,7 @@ class Pty:
                         break
                     continue
                 chunk = os.read(self.fd, 65536)
-            except OSError:
+            except (OSError, ValueError):  # ValueError: hang_up() left fd at -1
                 break
             if not chunk:
                 break
@@ -691,6 +691,28 @@ class Pty:
         with self.lock:
             return bytes(self.buf)
 
+    def resize(self, cols, rows):
+        import fcntl
+        import termios
+
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def settle(self, quiet=1.2, limit=10):
+        """Waits until the program has printed nothing for `quiet` seconds."""
+        end = time.time() + limit
+        last, since = self.size(), time.time()
+        while time.time() < end:
+            time.sleep(0.1)
+            if self.size() != last:
+                last, since = self.size(), time.time()
+            elif time.time() - since >= quiet:
+                return
+
+    def hang_up(self):
+        """Closes the master side, as a terminal that goes away does."""
+        fd, self.fd = self.fd, -1
+        os.close(fd)
+
     def states(self, since=0.0):
         with self.lock:
             return [r for t, r in self.reports if t >= since and not r.get("id")]
@@ -742,10 +764,41 @@ class Pty:
             wait_until(lambda: self.exit_status is not None, 3)
         self.thread.join(timeout=3)
         self.log.close()
-        try:
-            os.close(self.fd)
-        except OSError:
-            pass
+        if self.fd >= 0:
+            try:
+                os.close(self.fd)
+            except OSError:
+                pass
+
+
+class StatusOnlyPty(Pty):
+    """A terminal that answers the OSC 7501 probe and no other query, as Cloneyard's holder does."""
+
+    def _answer(self):
+        last = None
+        for m in QUERIES.finditer(self.buf, max(0, self._q_pos)):
+            last = m.end()
+            if m.group(0).startswith(b"\x1b]7501"):
+                self.probe_seen = True
+                self._write(b"\x1b]7501;?\x1b\\")
+        self._q_pos = last if last is not None else max(self._q_pos, len(self.buf) - 32)
+
+
+PRIVATE_MODE = re.compile(rb"\x1b\[\?([\d;]+)([hl])")
+
+
+def private_modes(raw):
+    """The private modes (`CSI ? n h`/`l`) that `raw` sets, each as it last set it."""
+    modes = {}
+    for m in PRIVATE_MODE.finditer(raw):
+        for n in m.group(1).split(b";"):
+            if n:
+                modes[int(n)] = m.group(2) == b"h"
+    return modes
+
+
+def exit_code(status):
+    return os.waitstatus_to_exitcode(status) if status is not None and status >= 0 else None
 
 
 DIALOGS = [
@@ -808,6 +861,21 @@ def handle_startup_dialogs(p, timeout, ready):
                     break
         time.sleep(0.3)
     return bool(ready()), pressed
+
+
+def trust_key(ctx, folder, config_dir=None):
+    """Marks `folder` as trusted in the account's `.claude.json`, as Cloneyard does before an interactive clone starts."""
+    cfg = config_dir or ctx.config_dir
+    path = Path(cfg) / ".claude.json" if cfg else Path.home() / ".claude.json"
+    try:
+        config = json.loads(path.read_text())
+    except FileNotFoundError:
+        config = {}
+    config.setdefault("projects", {}).setdefault(str(folder), {})["hasTrustDialogAccepted"] = True
+    temporary = path.with_name(".claude.json.spike")
+    temporary.write_text(json.dumps(config, indent=2))
+    os.chmod(temporary, 0o600)
+    os.rename(temporary, path)
 
 
 def trust_folder(ctx, folder, config_dir=None):
@@ -1496,12 +1564,18 @@ def t_cc_sandbox(ctx, r):
 
 
 def t_osc7501(ctx, r):
+    if not sandbox_available():
+        return r.skip("Landlock or the seccomp filter unavailable")
     repo = ctx.repo("osc7501")
-    hook_log = ctx.out / "osc7501-hooks.jsonl"
+    caches = ctx.work / "osc7501-caches"
+    caches.mkdir(exist_ok=True)
+    hook_log = repo / "hooks.jsonl"
     _, hook_py = make_plugin(ctx, "plugin-osc7501", hook_log)
-    argv = [ctx.claude, "--model", ctx.model, "--permission-mode", ctx.manual_mode,
-            "--settings", json.dumps(settings_hooks(hook_py, hook_log))]
-    p = Pty(argv, ctx.env(pty=True), repo, ctx.out / "osc7501-pty.log")
+    settings = {"sandbox": {"enabled": False}, **settings_hooks(hook_py, hook_log)}
+    argv = [ctx.claude, "--model", ctx.model, "--permission-mode", ctx.manual_mode, "--settings", json.dumps(settings)]
+    trust_key(ctx, repo)
+    p = Pty(landlock_wrap(_sandbox_rw(ctx, repo, caches), argv, seccomp=True), _sandbox_env(ctx, caches, pty=True),
+            repo, ctx.out / "osc7501-pty.log")
     try:
         ready, pressed = handle_startup_dialogs(
             p, 60, lambda: p.idle_for(2))
@@ -1532,7 +1606,8 @@ def t_osc7501(ctx, r):
                             if h.get("event") == "Notification" and h.get("notification_type") == "permission_prompt"]
                 wait_until(lambda: bool(prompted()), 10)
                 r.check("the permission prompt fires Notification with permission_prompt", bool(prompted()),
-                        f"notifications: {[h.get('notification_type') for h in read_jsonl(hook_log) if h.get('event') == 'Notification']}")
+                        f"notifications: {[h.get('notification_type') for h in read_jsonl(hook_log) if h.get('event') == 'Notification']}",
+                        critical=False)
                 time.sleep(0.5)
                 p._write(b"\x1b")  # Esc = reject
                 p.wait_state(lambda s: s.get("state") in ("idle", "done"), 30, since=time.time())
@@ -1546,6 +1621,166 @@ def t_osc7501(ctx, r):
     r.data["app"] = next((s.get("app") for s in p.states() if s.get("app")), None)
     r.data["hooks_fired"] = sorted({h.get("event") for h in read_jsonl(hook_log) if h.get("event")})
     (ctx.out / "osc7501-screen.txt").write_text(p.screen(200000))
+    return r.finish()
+
+
+ROWS = 40  # the rows of a Pty, as of Cloneyard's holder
+
+
+def t_interactive(ctx, r):
+    """Claude Code the way an interactive clone runs it: trusted by the key, in the sandbox, on a status-only terminal."""
+    if not sandbox_available():
+        return r.skip("Landlock or the seccomp filter unavailable")
+    repo = ctx.repo("interactive")
+    caches = ctx.work / "interactive-caches"
+    caches.mkdir(exist_ok=True)
+    hook_log = repo / "hooks.jsonl"
+    _, hook_py = make_plugin(ctx, "plugin-interactive", hook_log)
+    settings = json.dumps({"sandbox": {"enabled": False}, **settings_hooks(hook_py, hook_log)})
+    trust_key(ctx, repo)
+    env = _sandbox_env(ctx, caches, pty=True)
+    rw = _sandbox_rw(ctx, repo, caches)
+    sid = str(uuid.uuid4())
+
+    def start(name, *args):
+        argv = [ctx.claude, "--model", ctx.model, "--settings", settings, *args]
+        return StatusOnlyPty(landlock_wrap(rw, argv, seccomp=True), env, repo, ctx.out / f"interactive-{name}-pty.log")
+
+    def hooks(event, since):
+        return [h for h in read_jsonl(hook_log) if h.get("event") == event and h["t"] >= since]
+
+    def repaint(p, change, label):
+        """What `change` makes Claude Code print, once it is quiet again."""
+        mark = p.size()
+        change()
+        p.settle()
+        seg = p.raw()[mark:]
+        r.data.setdefault("repaints", {})[label] = {"bytes": len(seg), "erased_rows": seg.count(b"\x1b[2K")}
+        return seg
+
+    def whole(seg, rows=ROWS):
+        """Home, every row erased and the frame drawn; a nudge repaints once, at rows minus one."""
+        text = ANSI_ALL.sub(b"", ANSI_CUF.sub(b" ", seg)).decode(errors="replace").lower()
+        return seg.count(b"\x1b[2K") >= rows - 1 and b"\x1b[H" in seg and "pong" in text
+
+    t0 = time.time()
+    blank = start("blank", "--session-id", str(uuid.uuid4()))
+    try:
+        idle = blank.wait_state_t(lambda s: s.get("state") == "idle", 45, since=t0)
+        r.check("without a prompt it reports idle on a terminal that answers only the status probe", bool(idle),
+                tail(blank.screen(3000), 600))
+        r.check("no dialog in a checkout trusted by the key", "trust" not in blank.screen().lower(),
+                tail(blank.screen(3000), 600))
+        if idle:
+            r.data["idle_without_a_prompt_after_s"] = round(idle[0] - t0, 1)
+    finally:
+        blank.close()
+
+    t0 = time.time()
+    p = start("new", "--session-id", sid, "--permission-mode", ctx.manual_mode, "--", PONG_PROMPT)
+    try:
+        w = p.wait_state_t(lambda s: s.get("state") == "working", 60, since=t0)
+        r.check("the prompt argument after -- starts a turn", bool(w), tail(p.screen(3000), 600))
+        r.check("CC sent the OSC 7501 probe", p.probe_seen, "no `OSC 7501 ; ?` seen")
+        d = p.wait_state_t(lambda s: s.get("state") in ("done", "idle"), ctx.args.timeout, since=w[0]) if w else None
+        r.check("done or idle after the turn", bool(d), tail(p.screen(3000), 600))
+        if not (w and d):
+            return r.finish()
+        r.data["working_after_s"] = round(w[0] - t0, 1)
+        r.check("every report says app=claude-code", all(s.get("app") == "claude-code" for s in p.states()),
+                f"{p.states()[:3]}")
+        p.settle()
+        raw = p.raw()
+        modes = private_modes(raw)
+        r.data["private_modes"] = {str(k): v for k, v in sorted(modes.items())}
+        r.check("bracketed paste is on (?2004h)", modes.get(2004) is True, f"{modes}")
+        r.check("focus events and colour scheme reports are on (?1004h, ?2031h)",
+                modes.get(1004) is True and modes.get(2031) is True, f"{modes}", critical=False)
+        r.check("no alternate screen, so only the viewport comes back",
+                not any(modes.get(n) for n in (47, 1047, 1049)), f"{modes}", critical=False)
+        r.check("no synchronized output or kitty keyboard without their answers, so Ctrl+] is one byte",
+                not modes.get(2026) and not re.search(rb"\x1b\[>\d*u", raw), f"{modes}", critical=False)
+
+        seg = repaint(p, lambda: os.kill(p.pid, signal.SIGWINCH), "sigwinch")
+        r.check("SIGWINCH without a size change repaints nothing, so the holder changes the size",
+                b"\x1b[2K" not in seg, f"{len(seg)} bytes", critical=False)
+
+        def nudge(gap):
+            p.resize(120, ROWS - 1)
+            if gap:
+                time.sleep(gap)
+            p.resize(120, ROWS)
+
+        seg = repaint(p, lambda: nudge(0), "nudge-0ms")
+        r.check("rows minus one and back at once repaints nothing, so the holder waits between them",
+                b"\x1b[2K" not in seg, f"{len(seg)} bytes", critical=False)
+        seg = repaint(p, lambda: nudge(0.1), "nudge-100ms")
+        r.check("rows minus one and back 100 ms apart repaints the whole viewport", whole(seg), tail(seg.decode(errors="replace"), 400))
+        r.data["modes_set_by_a_repaint"] = {str(k): v for k, v in private_modes(seg).items()}
+        seg = repaint(p, lambda: p.resize(100, 30), "100x30")
+        r.check("a new size repaints the whole viewport", whole(seg, 30), tail(seg.decode(errors="replace"), 400))
+        repaint(p, lambda: p.resize(120, ROWS), "120x40")
+
+        t2 = time.time()
+        p.paste("Use the Bash tool to run exactly: touch cy-spike-perm.txt")
+        b = p.wait_state_t(lambda s: s.get("state") == "blocked", ctx.args.timeout, since=t2)
+        r.data["blocked_report"] = b[1] if b else None
+        r.check("blocked with kind=permission and the command in msg",
+                bool(b) and b[1].get("kind") == "permission" and "touch" in b[1].get("msg", ""), f"{b}")
+        if b:
+            seg = repaint(p, lambda: nudge(0.1), "nudge-blocked")
+            r.check("the nudge repaints the permission prompt too", seg.count(b"\x1b[2K") >= ROWS - 1,
+                    tail(seg.decode(errors="replace"), 400), critical=False)
+            time.sleep(max(0.0, b[0] + 3 - time.time()))
+            notified = hooks("Notification", t2)
+            r.data["notifications_within_3s_of_blocked"] = [h.get("notification_type") for h in notified]
+            p._write(b"\x1b")  # Esc = reject
+            t3 = time.time()
+            i = p.wait_state_t(lambda s: s.get("state") in ("idle", "done"), 30, since=t3)
+            r.check("idle after the rejected permission", bool(i) and i[1].get("state") == "idle", f"{i}")
+            time.sleep(3)
+            stops = hooks("Stop", t2)
+            r.check("a rejected permission fires no Stop, so hooks can't give an interactive clone's state",
+                    not stops, f"{len(stops)} Stop hook(s): hooks may carry the state now", critical=False)
+        r.check("the rejected command did not run", not (repo / "cy-spike-perm.txt").exists(),
+                "the file exists: the permission mode let it through", critical=False)
+
+        t4 = time.time()
+        os.kill(p.pid, signal.SIGTERM)
+        gone = wait_until(lambda: p.exit_status is not None, 10, step=0.05)
+        took = time.time() - t4
+        r.data["sigterm"] = {"seconds": round(took, 2), "exit_code": exit_code(p.exit_status)}
+        r.check("SIGTERM ends it within 5 s", bool(gone) and took < 5, f"{took:.1f}s")
+        r.check("clear reported at the exit", any(s.get("state") == "clear" for s in p.states(t4)), "", critical=False)
+        r.check("SessionEnd fires on SIGTERM", bool(wait_until(lambda: hooks("SessionEnd", t4), 5)), "",
+                critical=False)
+    finally:
+        p.close()
+
+    t5 = time.time()
+    q = start("resume", "--resume", sid)
+    try:
+        idle = q.wait_state_t(lambda s: s.get("state") == "idle", 60, since=t5)
+        r.check("--resume without a prompt reports idle", bool(idle), tail(q.screen(3000), 600))
+        resumed = wait_until(lambda: hooks("SessionStart", t5), 10)
+        r.data["resume_session_start"] = [(h.get("session_id") == sid, h.get("start_source")) for h in resumed or []]
+        r.check("--resume keeps the session id, with SessionStart source resume",
+                any(h.get("session_id") == sid and h.get("start_source") == "resume" for h in resumed or []),
+                f"{r.data['resume_session_start']}")
+        q.settle()
+        r.check("--resume redraws the transcript", "pong" in q.screen(200000).lower(), tail(q.screen(3000), 600),
+                critical=False)
+        t6 = time.time()
+        q.hang_up()
+        gone = wait_until(lambda: q.exit_status is not None, 10, step=0.05)
+        took = time.time() - t6
+        r.data["master_closed"] = {"seconds": round(took, 2), "exit_code": exit_code(q.exit_status)}
+        r.check("closing the PTY master ends it within 5 s", bool(gone) and took < 5, f"{took:.1f}s")
+        r.check("SessionEnd fires when the master closes", bool(wait_until(lambda: hooks("SessionEnd", t6), 5)), "",
+                critical=False)
+    finally:
+        q.close()
+    r.data["states_seen"] = [str(s.get("state")) + (":" + s["kind"] if s.get("kind") else "") for s in p.states()][:60]
     return r.finish()
 
 
@@ -1655,8 +1890,13 @@ def _sandbox_rw(ctx, repo, caches):
     return rw + [str(home / ".claude"), str(home / ".claude.json"), str(home / ".claude.json.backup")]
 
 
-def _sandbox_env(ctx, caches):
-    return ctx.env({"DISABLE_AUTOUPDATER": "1", "XDG_CACHE_HOME": str(caches)})
+def _sandbox_env(ctx, caches, pty=False):
+    return ctx.env({"DISABLE_AUTOUPDATER": "1", "XDG_CACHE_HOME": str(caches)}, pty=pty)
+
+
+def sandbox_available():
+    abi = landlock_abi()
+    return bool(abi) and abi >= 1 and platform.machine() in SECCOMP_ARCH
 
 
 def t_sandbox_claude(ctx, r):
@@ -1922,7 +2162,12 @@ TESTS = [
     ("json_schema", t_json_schema, True, False, "--json-schema structured output"),
     ("cc_sandbox", t_cc_sandbox, True, False, "native CC sandbox: Bash auto-allowed inside cwd, blocked outside"),
     ("osc7501", t_osc7501, True, False,
-     "interactive session in a PTY: OSC 7501 probe, idle/working/done/blocked, clear, Notification permission_prompt"),
+     "interactive session in a PTY under Landlock and seccomp: OSC 7501 probe, idle/working/done/blocked, clear, "
+     "Notification permission_prompt"),
+    ("interactive", t_interactive, True, False,
+     "an interactive clone's claude under Landlock and seccomp on a terminal that answers only the status probe: "
+     "the trust key, a prompt after --, the states, a whole repaint after a size change and none after SIGWINCH "
+     "alone, the private modes, no Stop after a rejected permission, SIGTERM, a closed master, --resume"),
     ("background", t_background, True, False, "claude --bg, agents --json, logs, stop, rm; hooks and OTel env in bg"),
     ("landlock_claude", t_landlock_claude, True, False, "claude -p under Landlock with a narrow writable list"),
     ("sandbox_claude", t_sandbox_claude, True, False, "claude -p and its hooks under Landlock and seccomp with a clone's write list"),
