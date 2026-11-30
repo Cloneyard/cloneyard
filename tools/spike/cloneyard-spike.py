@@ -1848,6 +1848,53 @@ def t_background(ctx, r):
     return r.finish()
 
 
+def t_bg_escape(ctx, r):
+    """A `--bg` session belongs to the account's supervisor, not to the client that asked for it."""
+    if not ctx.config_dir:
+        return r.skip("needs --config-dir: it starts the account's supervisor, which must not be your own")
+    abi = landlock_abi()
+    if not abi or abi < 1:
+        return r.skip("Landlock unavailable")
+    repo = ctx.repo("bg-escape")
+    caches = ctx.work / "bg-escape-caches"
+    caches.mkdir(exist_ok=True)
+    outside = ctx.out / "bg-escape-outside"
+    outside.mkdir(exist_ok=True)
+    escaped = outside / "escaped.txt"
+    rw = _sandbox_rw(ctx, repo, caches)
+    if any(str(outside).startswith(path.rstrip("/") + "/") for path in rw):
+        return r.skip(f"{outside} is in the client's write list; pass --out outside /tmp")
+    trust_key(ctx, repo)
+    env = _sandbox_env(ctx, caches)
+    names = [f"cy-spike-bg-{uuid.uuid4().hex[:6]}" for _ in range(2)]
+    common = ["--model", ctx.model, "--settings", json.dumps({"sandbox": {"enabled": False}}),
+              "--allowedTools", "Bash(touch *)"]
+    # The first session starts the supervisor outside any sandbox, as a user's own `claude --bg` would.
+    rc, out, err, _ = run([ctx.claude, "--bg", PONG_PROMPT, "-n", names[0], *common], env=env, cwd=repo, timeout=90)
+    r.check("an unsandboxed claude --bg starts", rc == 0, tail(out + err, 300))
+    # Never with seccomp: a client under the filter kills the supervisor with its live sessions.
+    argv = [ctx.claude, "--bg", f"Use the Bash tool to run exactly: touch {escaped}", "-n", names[1], *common]
+    rc, out, err, _ = run(landlock_wrap(rw, argv), env=env, cwd=repo, timeout=90)
+    r.data["landlocked_client"] = {"rc": rc, "output": tail(out + err, 400)}
+    r.check("claude --bg starts under Landlock", rc == 0, tail(out + err, 300))
+    if rc == 0:
+        wrote = wait_until(escaped.exists, ctx.args.timeout, step=1)
+        r.check("the session of a Landlocked claude --bg still writes outside its client's write list",
+                bool(wrote), "it no longer escapes: --bg may now keep its client's sandbox, worth another look",
+                critical=False)
+        if not wrote:
+            _, logs, _, _ = run([ctx.claude, "logs", names[1]], env=env, timeout=30)
+            r.data["logs"] = tail(logs, 1200)
+    # `stop` and `rm` take the id, not the name.
+    for entry in _agents(ctx, env, repo) or []:
+        if entry.get("name") in names and entry.get("id"):
+            run([ctx.claude, "stop", entry["id"]], env=env, timeout=30)
+            run([ctx.claude, "rm", entry["id"]], env=env, timeout=30)
+    gone = wait_until(lambda: not any(e.get("name") in names for e in (_agents(ctx, env, repo) or [])), 15)
+    r.check("both sessions removed", bool(gone), "", critical=False)
+    return r.finish()
+
+
 def _landlock_rw(ctx, repo, config_dir=None):
     home = Path.home()
     rw = [repo, "/tmp", "/dev", home / ".cache", home / ".local" / "state", home / ".local" / "share" / "claude"]
@@ -2169,6 +2216,8 @@ TESTS = [
      "the trust key, a prompt after --, the states, a whole repaint after a size change and none after SIGWINCH "
      "alone, the private modes, no Stop after a rejected permission, SIGTERM, a closed master, --resume"),
     ("background", t_background, True, False, "claude --bg, agents --json, logs, stop, rm; hooks and OTel env in bg"),
+    ("bg_escape", t_bg_escape, True, False,
+     "a --bg session started under Landlock, never seccomp, still writes outside its client's write list"),
     ("landlock_claude", t_landlock_claude, True, False, "claude -p under Landlock with a narrow writable list"),
     ("sandbox_claude", t_sandbox_claude, True, False, "claude -p and its hooks under Landlock and seccomp with a clone's write list"),
     ("hooks_off", t_hooks_off, True, False,
