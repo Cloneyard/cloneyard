@@ -267,6 +267,17 @@ fn every_state_goes_on_the_wire_as_it_prints() {
 }
 
 #[test]
+fn every_mode_goes_on_the_wire_as_it_prints() {
+    for mode in [Mode::Headless, Mode::Interactive] {
+        let json = serde_json::to_value(mode).unwrap();
+
+        assert_eq!(json, json!(mode.to_string()));
+        assert_eq!(serde_json::from_value::<Mode>(json).unwrap(), mode);
+    }
+    assert_eq!(Mode::Interactive.to_string(), "interactive");
+}
+
+#[test]
 fn hook_events_go_on_the_wire_with_their_time_session_hook_and_tool() {
     let id = Ulid::generate();
     let result = EventsResult {

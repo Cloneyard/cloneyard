@@ -842,6 +842,11 @@
             "const": "headless",
             "description": "Runs without a terminal, from a prompt, and reports its state through its output.",
             "type": "string"
+          },
+          {
+            "const": "interactive",
+            "description": "Runs in a terminal of its own, which you can attach to, and reports its state through it.",
+            "type": "string"
           }
         ]
       },

@@ -314,13 +314,16 @@ impl std::iter::Sum for Usage {
 pub enum Mode {
     /// Runs without a terminal, from a prompt, and reports its state through its output.
     Headless,
+    /// Runs in a terminal of its own, which you can attach to, and reports its state through it.
+    Interactive,
 }
 
 impl fmt::Display for Mode {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Headless => f.pad("headless"),
-        }
+        f.pad(match self {
+            Self::Headless => "headless",
+            Self::Interactive => "interactive",
+        })
     }
 }
 

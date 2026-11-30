@@ -8,9 +8,6 @@ use cloneyard_daemon::spool;
 use cloneyard_holder::{Holder, Report, Size, exit_code};
 use tokio::signal::unix::{SignalKind, signal};
 
-/// The event name of a terminal state in the spool.
-const TERMINAL_STATE: &str = "TerminalState";
-
 /// Holds `command` on a PTY of `size`, serves it on `socket` and writes each state it reports into `spool`; prints `ready` once the socket listens, and exits with the program's code.
 pub(crate) fn run(socket: &Path, spool: &Path, size: Size, command: &[OsString]) -> ExitCode {
     match hold(socket, spool, size, command) {
@@ -41,7 +38,7 @@ fn hold(socket: &Path, spool: &Path, size: Size, command: &[OsString]) -> anyhow
         let sink = move |report: &Report| {
             let written = serde_json::to_vec(report)
                 .map_err(anyhow::Error::from)
-                .and_then(|payload| spool::write(&spool, TERMINAL_STATE, &payload));
+                .and_then(|payload| spool::write(&spool, spool::TERMINAL_STATE, &payload));
             if let Err(error) = written {
                 eprintln!("cannot write a terminal state: {error:#}");
             }

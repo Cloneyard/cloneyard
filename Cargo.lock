@@ -241,6 +241,7 @@ dependencies = [
  "anyhow",
  "axum",
  "cloneyard-api",
+ "cloneyard-holder",
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
