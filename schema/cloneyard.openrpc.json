@@ -265,7 +265,7 @@
     },
     {
       "name": "clone.run",
-      "summary": "Starts a headless clone on an account, in a checkout of a project's repo",
+      "summary": "Starts a clone on an account, in a checkout of a project's repo",
       "params": [
         {
           "name": "account",
@@ -273,6 +273,13 @@
           "schema": {
             "description": "The name of the account the clone runs on.",
             "type": "string"
+          }
+        },
+        {
+          "name": "mode",
+          "schema": {
+            "$ref": "#/components/schemas/Mode",
+            "default": "headless"
           }
         },
         {
@@ -285,10 +292,12 @@
         },
         {
           "name": "prompt",
-          "required": true,
           "schema": {
-            "description": "The first message to the clone.",
-            "type": "string"
+            "description": "The first message to the clone, which a headless one needs.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ],
@@ -341,6 +350,21 @@
             },
             "required": [
               "config"
+            ]
+          }
+        },
+        {
+          "code": 1207,
+          "message": "No prompt for a headless clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "$ref": "#/components/schemas/Mode"
+              }
+            },
+            "required": [
+              "mode"
             ]
           }
         }

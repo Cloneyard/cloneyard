@@ -1,27 +1,41 @@
 use std::env;
 use std::ffi::OsStr;
-use std::fs::DirBuilder;
+use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
 use cloneyard_api::clone::{
     Clone, EventsError, EventsParams, EventsResult, HandleParams, ListResult, Mode, RunError,
     RunParams, SendError, SendParams, ShowError, State, StopError,
 };
-use cloneyard_provider_claude::headless;
-use cloneyard_provider_claude::{self as provider, Session, telemetry};
+use cloneyard_holder::Size;
+use cloneyard_provider_claude::{
+    self as provider, Session, config, headless, interactive, telemetry,
+};
 use cloneyard_store::NewClone;
-use tokio::process::Command;
+use rustix::process::{Pid, Signal};
+use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, BufReader};
+use tokio::process::{Child, Command};
 use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::sandbox::{self, Sandboxing};
-use crate::spool;
+use crate::{paths, spool};
+
+/// The size of an interactive clone's terminal until a terminal attaches to it.
+const TERMINAL: Size = Size {
+    cols: 120,
+    rows: 40,
+};
+
+/// How long a holder has to listen on its socket.
+const HOLDER_START: Duration = Duration::from_secs(10);
 
 /// Records a `working` clone, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
 pub(crate) async fn run(
@@ -31,8 +45,12 @@ pub(crate) async fn run(
     let RunParams {
         project,
         account,
+        mode,
         prompt,
     } = params;
+    if mode == Mode::Headless && prompt.is_none() {
+        return Ok(Err(RunError::NoPrompt { mode }));
+    }
     let Some(project) = node
         .store
         .projects(node.id)
@@ -85,7 +103,7 @@ pub(crate) async fn run(
                 project_id: project.id,
                 repo_id: repo.id,
                 account_id: account.id,
-                mode: Mode::Headless,
+                mode,
                 checkout,
                 session: session_id.to_string(),
                 unsandboxed: node.sandboxing == Sandboxing::Off,
@@ -119,31 +137,31 @@ pub(crate) async fn run(
     }
 }
 
-/// Makes the checkout of a new clone and starts `claude` in it on a new session, with `prompt` as its first message.
+/// Makes the checkout of a new clone and starts `claude` in it on a new session, with `prompt`, when there is one, as its first message.
 async fn start(
     node: &Arc<Node>,
     clone: &Clone,
     repo: &Path,
     account_dir: &Path,
     session_id: Uuid,
-    prompt: String,
+    prompt: Option<String>,
 ) -> Result<(), String> {
     make_checkout(repo, Path::new(&clone.checkout), &clone.branch)
         .await
         .map_err(|error| format!("cannot create the checkout: {error:#}"))?;
-    spawn(
-        node,
-        clone,
-        account_dir,
-        Session::New(session_id),
-        prompt,
-        vec![session_id.to_string()],
-    )
-    .await
+    let session = Session::New(session_id);
+    match clone.mode {
+        Mode::Headless => {
+            let sessions = vec![session_id.to_string()];
+            let prompt = prompt.unwrap_or_default();
+            spawn(node, clone, account_dir, session, prompt, sessions).await
+        }
+        Mode::Interactive => hold(node, clone, account_dir, session, prompt.as_deref()).await,
+    }
 }
 
-/// Starts `claude` for a clone the daemon runs no process for, on its last session, with `message` as its first one.
-async fn resume(node: &Arc<Node>, clone: &Clone, message: String) -> Result<(), String> {
+/// Starts `claude` for a clone the daemon runs no process for, on its last session, with `message`, when there is one, as its first one.
+async fn resume(node: &Arc<Node>, clone: &Clone, message: Option<String>) -> Result<(), String> {
     let account_dir = node
         .store
         .accounts(node.id)
@@ -161,18 +179,48 @@ async fn resume(node: &Arc<Node>, clone: &Clone, message: String) -> Result<(), 
     let last = sessions
         .last()
         .ok_or_else(|| "it has no session to resume".to_owned())?;
-    spawn(
-        node,
-        clone,
-        Path::new(&account_dir),
-        Session::Resume(last),
-        message,
-        sessions.clone(),
-    )
-    .await
+    let account_dir = Path::new(&account_dir);
+    let session = Session::Resume(last);
+    match clone.mode {
+        Mode::Headless => {
+            let message = message.unwrap_or_default();
+            spawn(node, clone, account_dir, session, message, sessions.clone()).await
+        }
+        Mode::Interactive => hold(node, clone, account_dir, session, message.as_deref()).await,
+    }
 }
 
-/// Starts `claude` in the clone's checkout on `session`, in the sandbox unless the clone is unsandboxed, with `message` as its first one.
+/// `claude` in the clone's checkout, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, and the clone's directory.
+async fn prepare<'a>(
+    node: &Node,
+    clone: &'a Clone,
+    account_dir: &Path,
+    mut claude: Command,
+) -> Result<(Command, &'a Path), String> {
+    let checkout = Path::new(&clone.checkout);
+    let clone_dir = checkout
+        .parent()
+        .ok_or_else(|| format!("{} has no parent", checkout.display()))?;
+    claude
+        .current_dir(checkout)
+        .env(spool::VARIABLE, spool::dir(clone_dir));
+    let token = node.tokens.issue(clone.id);
+    telemetry::send_events(&mut claude, node.telemetry_port, &token);
+    if clone.unsandboxed {
+        return Ok((claude, clone_dir));
+    }
+    let policy = sandbox::policy(node, env::home_dir().as_deref(), clone_dir, account_dir)
+        .await
+        .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
+    provider::inside_sandbox(&mut claude);
+    sandbox::use_caches(&mut claude, &node.data_dir);
+    let command = cloneyard_sandbox::command(Path::new(sandbox::ENTER), &policy, claude.as_std())
+        .map(Command::from)
+        .map_err(|error| format!("cannot start claude: {error}"))?;
+    Ok((command, clone_dir))
+}
+
+/// Starts a headless `claude` on `session`, with `message` as its first one.
 async fn spawn(
     node: &Arc<Node>,
     clone: &Clone,
@@ -181,29 +229,9 @@ async fn spawn(
     message: String,
     sessions: Vec<String>,
 ) -> Result<(), String> {
-    let checkout = Path::new(&clone.checkout);
-    let clone_dir = checkout
-        .parent()
-        .ok_or_else(|| format!("{} has no parent", checkout.display()))?;
     let settings = provider::settings(&node.program, !clone.unsandboxed);
-    let mut claude = headless::command(account_dir, session, &settings);
-    claude
-        .current_dir(checkout)
-        .env(spool::VARIABLE, spool::dir(clone_dir));
-    let token = node.tokens.issue(clone.id);
-    telemetry::send_events(&mut claude, node.telemetry_port, &token);
-    let mut command = if clone.unsandboxed {
-        claude
-    } else {
-        let policy = sandbox::policy(node, env::home_dir().as_deref(), clone_dir, account_dir)
-            .await
-            .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
-        provider::inside_sandbox(&mut claude);
-        sandbox::use_caches(&mut claude, &node.data_dir);
-        cloneyard_sandbox::command(Path::new(sandbox::ENTER), &policy, claude.as_std())
-            .map(Command::from)
-            .map_err(|error| format!("cannot start claude: {error}"))?
-    };
+    let claude = headless::command(account_dir, session, &settings);
+    let (mut command, clone_dir) = prepare(node, clone, account_dir, claude).await?;
     node.spools
         .watch(clone.id, clone_dir)
         .map_err(|error| format!("cannot set up the spool: {error:#}"))?;
@@ -223,6 +251,99 @@ async fn spawn(
     tracing::info!(handle = %clone.handle, checkout = clone.checkout, "clone started");
     process::watch(node, clone.id, clone.handle, child, message, sessions);
     Ok(())
+}
+
+/// Marks the checkout as trusted and starts an interactive `claude` on `session` in a holder, with `prompt`, when there is one, as its first message, once the holder listens on its socket.
+async fn hold(
+    node: &Arc<Node>,
+    clone: &Clone,
+    account_dir: &Path,
+    session: Session<'_>,
+    prompt: Option<&str>,
+) -> Result<(), String> {
+    // Claude Code knows a folder by its path without symlinks, as `getcwd` gives it.
+    let folder = fs::canonicalize(&clone.checkout)
+        .map_err(|error| format!("cannot resolve {}: {error}", clone.checkout))?;
+    config::trust(account_dir, &folder.to_string_lossy())
+        .map_err(|error| format!("cannot trust the checkout: {error:#}"))?;
+    let holders = paths::holders(&node.runtime_dir);
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&holders)
+        .map_err(|error| format!("cannot create {}: {error}", holders.display()))?;
+    let settings = provider::settings(&node.program, !clone.unsandboxed);
+    let claude = interactive::command(account_dir, session, &settings, prompt);
+    let (claude, clone_dir) = prepare(node, clone, account_dir, claude).await?;
+    let socket = paths::holder(&node.runtime_dir, clone.handle);
+    let mut holder = Command::from(cloneyard_holder::command(
+        Path::new(sandbox::ENTER),
+        &socket,
+        &spool::dir(clone_dir),
+        TERMINAL,
+        claude.as_std(),
+    ));
+    node.spools
+        .watch(clone.id, clone_dir)
+        .map_err(|error| format!("cannot set up the spool: {error:#}"))?;
+    let started = match holder
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+    {
+        Ok(mut child) => match listening(&mut child).await {
+            Ok(()) => Ok(child),
+            Err(reason) => Err(reason),
+        },
+        Err(error) => Err(format!("cannot start the holder: {error}")),
+    };
+    let child = match started {
+        Ok(child) => child,
+        Err(reason) => {
+            node.spools.unwatch(&node.store, clone.id).await;
+            return Err(reason);
+        }
+    };
+    tracing::info!(handle = %clone.handle, checkout = clone.checkout, socket = %socket.display(), "clone started");
+    process::watch_holder(node, clone.id, clone.handle, child);
+    Ok(())
+}
+
+/// Waits until the holder says that it listens on its socket, or ends it and gives why it didn't start.
+async fn listening(holder: &mut Child) -> Result<(), String> {
+    let mut line = String::new();
+    if let Some(stdout) = holder.stdout.take() {
+        let mut stdout = BufReader::new(stdout);
+        let _ = tokio::time::timeout(HOLDER_START, stdout.read_line(&mut line)).await;
+    }
+    if line == "ready\n" {
+        return Ok(());
+    }
+    if let Some(group) = holder
+        .id()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .and_then(Pid::from_raw)
+    {
+        process::signal(group, Signal::KILL);
+    }
+    let _ = holder.wait().await;
+    let mut stderr = String::new();
+    if let Some(mut pipe) = holder.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr).await;
+    }
+    let last = stderr.lines().rev().find(|line| !line.trim().is_empty());
+    Err(match last {
+        Some(line) => format!(
+            "cannot start the holder: {}",
+            line.trim().trim_start_matches("error: ")
+        ),
+        None => format!(
+            "the holder did not listen within {} s",
+            HOLDER_START.as_secs()
+        ),
+    })
 }
 
 /// A `git clone --shared` of `repo` at `checkout`, on a new branch `branch`; git runs there only before the agent does.
@@ -347,7 +468,7 @@ pub(crate) async fn send(
         started.state = state;
         return Ok(Ok(started));
     }
-    if let Err(reason) = resume(node, &started, message).await {
+    if let Err(reason) = resume(node, &started, Some(message)).await {
         tracing::warn!(%handle, reason, "clone did not start again");
         node.tokens.revoke(started.id);
         node.store
@@ -479,8 +600,34 @@ mod tests {
         RunParams {
             project: project.to_owned(),
             account: account.to_owned(),
-            prompt: "Say pong".to_owned(),
+            mode: Mode::Headless,
+            prompt: Some("Say pong".to_owned()),
         }
+    }
+
+    #[tokio::test]
+    async fn run_refuses_a_headless_clone_without_a_prompt_and_records_none() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let mut client = connect(Arc::clone(&node));
+
+        let result = client
+            .request::<Run>(RunParams {
+                prompt: None,
+                ..params("app", "personal")
+            })
+            .await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ClientError::Method(RunError::NoPrompt {
+                    mode: Mode::Headless
+                }))
+            ),
+            "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
     }
 
     #[tokio::test]

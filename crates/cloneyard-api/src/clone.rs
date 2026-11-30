@@ -13,7 +13,7 @@ pub struct Run;
 impl Method for Run {
     const NAME: &'static str = "clone.run";
     const SUMMARY: Option<&'static str> =
-        Some("Starts a headless clone on an account, in a checkout of a project's repo");
+        Some("Starts a clone on an account, in a checkout of a project's repo");
     type Params = RunParams;
     type Result = Clone;
     type Error = RunError;
@@ -25,8 +25,10 @@ pub struct RunParams {
     pub project: String,
     /// The name of the account the clone runs on.
     pub account: String,
-    /// The first message to the clone.
-    pub prompt: String,
+    #[serde(default)]
+    pub mode: Mode,
+    /// The first message to the clone, which a headless one needs.
+    pub prompt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
@@ -41,11 +43,14 @@ pub enum RunError {
          set unsandboxed = true in {config} to run them without it"
     )]
     NoSandbox { config: String },
+    /// A headless clone starts from its prompt, so it can't do without one.
+    #[error("a {mode} clone needs a prompt")]
+    NoPrompt { mode: Mode },
 }
 
 impl MethodError for RunError {
     // clone.* has the codes 1200 to 1299.
-    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT, UNKNOWN_ACCOUNT, NO_SANDBOX];
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT, UNKNOWN_ACCOUNT, NO_SANDBOX, NO_PROMPT];
 }
 
 const UNKNOWN_PROJECT: ErrorCode = ErrorCode {
@@ -88,6 +93,12 @@ const ENDED: ErrorCode = ErrorCode {
     variant: "Ended",
     code: 1206,
     message: "Clone has ended",
+};
+
+const NO_PROMPT: ErrorCode = ErrorCode {
+    variant: "NoPrompt",
+    code: 1207,
+    message: "No prompt for a headless clone",
 };
 
 pub struct List;
@@ -309,10 +320,11 @@ impl std::iter::Sum for Usage {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum Mode {
     /// Runs without a terminal, from a prompt, and reports its state through its output.
+    #[default]
     Headless,
     /// Runs in a terminal of its own, which you can attach to, and reports its state through it.
     Interactive,

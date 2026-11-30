@@ -246,8 +246,9 @@ fn describes_the_params_of_clone_run_by_name() {
         params,
         [
             (&json!("account"), &json!(true)),
+            (&json!("mode"), &Value::Null),
             (&json!("project"), &json!(true)),
-            (&json!("prompt"), &json!(true)),
+            (&json!("prompt"), &Value::Null),
         ]
     );
 }
@@ -279,6 +280,11 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!(1204),
                 json!("No sandbox for clones on this node"),
                 json!(["config"])
+            ),
+            (
+                json!(1207),
+                json!("No prompt for a headless clone"),
+                json!(["mode"])
             ),
         ]
     );

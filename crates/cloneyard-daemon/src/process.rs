@@ -177,8 +177,62 @@ pub(crate) fn watch(
     prompt: String,
     sessions: Vec<String>,
 ) -> JoinHandle<()> {
-    let (done, ended) = watch::channel(false);
     let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
+    let done = register(node, id, handle, &child, Arc::clone(&input));
+    let node = Arc::clone(node);
+    tokio::spawn(async move {
+        if !write(&input, &prompt).await {
+            tracing::debug!(%handle, "cannot send the prompt");
+        }
+        let stderr = follow(&node, id, handle, &mut child, &input, sessions).await;
+        let status = child.wait().await;
+        let left = Left::Cut(cut_short(status, stderr.as_deref()));
+        ended(node, id, handle, left, done).await;
+    })
+}
+
+/// Watches `child`, the holder of interactive clone `id`, until it ends, and then records how: `done` after exit code 0, which `/exit` gives.
+pub(crate) fn watch_holder(
+    node: &Arc<Node>,
+    id: Ulid,
+    handle: Handle,
+    mut child: Child,
+) -> JoinHandle<()> {
+    let done = register(
+        node,
+        id,
+        handle,
+        &child,
+        Arc::new(tokio::sync::Mutex::new(None)),
+    );
+    let node = Arc::clone(node);
+    tokio::spawn(async move {
+        let stderr = child
+            .stderr
+            .take()
+            .map(|stderr| tokio::spawn(log(handle, stderr)));
+        let status = child.wait().await;
+        let stderr = match stderr {
+            Some(stderr) => stderr.await.ok().flatten(),
+            None => None,
+        };
+        let left = match status {
+            Ok(status) if status.success() => Left::Done,
+            status => Left::Cut(ended_with(status, stderr.as_deref())),
+        };
+        ended(node, id, handle, left, done).await;
+    })
+}
+
+/// Records `child`, the process of clone `id`, in the runtime dir and among the running ones, and gives what tells that it has ended.
+fn register(
+    node: &Node,
+    id: Ulid,
+    handle: Handle,
+    child: &Child,
+    input: Input,
+) -> watch::Sender<bool> {
+    let (done, ended) = watch::channel(false);
     if let Some(pid) = child.id()
         && let Err(error) = leftover::record(&node.processes.records, id, pid)
     {
@@ -193,38 +247,43 @@ pub(crate) fn watch(
             id,
             Running {
                 group,
-                input: Arc::clone(&input),
+                input,
                 ending: None,
                 ended,
             },
         );
     }
-    let node = Arc::clone(node);
-    tokio::spawn(async move {
-        if !write(&input, &prompt).await {
-            tracing::debug!(%handle, "cannot send the prompt");
-        }
-        let stderr = follow(&node, id, handle, &mut child, &input, sessions).await;
-        let status = child.wait().await;
-        leftover::forget(&node.processes.records, id);
-        let ending = node
-            .processes
-            .lock()
-            .get_mut(&id)
-            .and_then(|running| running.ending.take());
-        node.tokens.revoke(id);
-        // The spool goes first, as a `Stop` in it says that the turn ended.
-        node.spools.unwatch(&node.store, id).await;
-        match ending {
-            Some(Ending::Stop) => record(&node, id, handle, State::Stopped, None).await,
-            Some(Ending::Shutdown) => cut(&node, id, handle, CUT.to_owned()).await,
-            None => cut(&node, id, handle, cut_short(status, stderr.as_deref())).await,
-        }
-        node.processes.lock().remove(&id);
-        // The node goes first, so the daemon can close the database once every clone has ended.
-        drop(node);
-        let _ = done.send(true);
-    })
+    done
+}
+
+/// What the end of a clone's process leaves the clone in when the daemon didn't end it.
+enum Left {
+    /// `error` with this reason when the clone was in a turn.
+    Cut(String),
+    Done,
+}
+
+/// Records how the process of clone `id` ended, once the spool has given what it holds, and tells so through `done`.
+async fn ended(node: Arc<Node>, id: Ulid, handle: Handle, left: Left, done: watch::Sender<bool>) {
+    leftover::forget(&node.processes.records, id);
+    let ending = node
+        .processes
+        .lock()
+        .get_mut(&id)
+        .and_then(|running| running.ending.take());
+    node.tokens.revoke(id);
+    // The spool goes first, as a `Stop` in it says that the turn ended.
+    node.spools.unwatch(&node.store, id).await;
+    match (ending, left) {
+        (Some(Ending::Stop), _) => record(&node, id, handle, State::Stopped, None).await,
+        (Some(Ending::Shutdown), _) => cut(&node, id, handle, CUT.to_owned()).await,
+        (None, Left::Done) => record(&node, id, handle, State::Done, None).await,
+        (None, Left::Cut(reason)) => cut(&node, id, handle, reason).await,
+    }
+    node.processes.lock().remove(&id);
+    // The node goes first, so the daemon can close the database once every clone has ended.
+    drop(node);
+    let _ = done.send(true);
 }
 
 /// Reads the clone's output until it closes, then closes `input`, and gives the last line of its stderr.
@@ -299,6 +358,18 @@ fn cut_short(status: io::Result<ExitStatus>, stderr: Option<&str>) -> String {
     let ended = match status {
         Ok(status) => format!("claude ended without a result ({status})"),
         Err(error) => format!("cannot wait for claude: {error}"),
+    };
+    match stderr {
+        Some(line) => format!("{ended}: {line}"),
+        None => ended,
+    }
+}
+
+/// Why the holder of an interactive clone ended, which ends with its `claude`.
+fn ended_with(status: io::Result<ExitStatus>, stderr: Option<&str>) -> String {
+    let ended = match status {
+        Ok(status) => format!("claude ended ({status})"),
+        Err(error) => format!("cannot wait for the holder: {error}"),
     };
     match stderr {
         Some(line) => format!("{ended}: {line}"),

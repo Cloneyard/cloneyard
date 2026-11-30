@@ -113,7 +113,7 @@ enum AccountCommand {
 
 #[derive(Debug, Subcommand)]
 enum CloneCommand {
-    /// Start a headless clone on an account, in a checkout of a project's repo, and print its handle
+    /// Start a clone on an account, in a checkout of a project's repo, and print its handle
     Run {
         /// The project whose repo the clone gets a checkout of
         #[arg(long)]
@@ -121,8 +121,11 @@ enum CloneCommand {
         /// The account the clone runs on
         #[arg(long)]
         account: String,
-        /// The first message to the clone
-        prompt: String,
+        /// Run Claude Code's own terminal interface, which `cy attach` shows, instead of a headless clone
+        #[arg(long)]
+        interactive: bool,
+        /// The first message to the clone, which a headless one needs
+        prompt: Option<String>,
     },
     /// Send a clone its next message, once its turn has ended
     Send {
@@ -185,9 +188,10 @@ pub fn run() -> ExitCode {
                 CloneCommand::Run {
                     project,
                     account,
+                    interactive,
                     prompt,
                 },
-        } => clone::run(project, account, prompt),
+        } => clone::run(project, account, interactive, prompt),
         Command::Clone {
             command: CloneCommand::Send { handle, message },
         } => clone::send(handle, message),
