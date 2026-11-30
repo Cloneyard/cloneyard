@@ -10,6 +10,7 @@ use cloneyard_holder::Size;
 use crate::usage::Period;
 
 mod account;
+mod attach;
 mod claude;
 mod clone;
 mod connection;
@@ -38,6 +39,11 @@ enum Command {
     },
     /// List the accounts with their providers and directories
     Accounts,
+    /// Show an interactive clone in this terminal and type into it, starting it again when it has no process; Ctrl+] detaches
+    Attach {
+        /// The clone's handle, such as CT-0042 or ct-42
+        handle: Handle,
+    },
     /// Run, message, show or stop a clone
     Clone {
         #[command(subcommand)]
@@ -183,6 +189,7 @@ pub fn run() -> ExitCode {
             command: AccountCommand::Add { name },
         } => account::add(&name),
         Command::Accounts => account::list(),
+        Command::Attach { handle } => attach::run(handle),
         Command::Clone {
             command:
                 CloneCommand::Run {

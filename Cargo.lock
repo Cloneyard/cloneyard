@@ -228,6 +228,8 @@ dependencies = [
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
+ "pty-process",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",

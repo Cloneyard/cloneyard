@@ -4,7 +4,11 @@ use std::io::{Read as _, Write as _};
 use std::net::TcpStream;
 use std::os::unix::fs::{PermissionsExt as _, symlink};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+
+use rustix::termios::LocalModes;
 
 use common::{
     Daemon, LOG_IN, NODE_TOML, Node, account_add, bin_path, claude_dir, fake_claude, project_add,
@@ -1518,5 +1522,217 @@ fn exit_in_an_interactive_clone_leaves_it_done() {
     assert_eq!(
         stderr_of_failure(&send(&node, "CT-0001", "Hi")),
         "error: clone CT-0001 is done, so it takes no more messages\n"
+    );
+}
+
+/// `cy attach` on a PTY of its own, with all it printed so far.
+struct Terminal {
+    pty: Arc<pty_process::blocking::Pty>,
+    /// Kept open, so the settings of the terminal outlive `cy attach`.
+    pts: pty_process::blocking::Pts,
+    child: Child,
+    printed: Arc<Mutex<Vec<u8>>>,
+}
+
+impl Terminal {
+    fn attach(node: &Node, handle: &str, cols: u16, rows: u16) -> Self {
+        let (pty, pts) = pty_process::blocking::open().unwrap();
+        pty.resize(pty_process::Size::new(rows, cols)).unwrap();
+        let mut cy = node.cy("attach");
+        cy.arg(handle);
+        let child = pty_process::blocking::Command::from(cy)
+            .spawn_borrowed(&pts)
+            .unwrap();
+        let pty = Arc::new(pty);
+        let printed = Arc::new(Mutex::new(Vec::new()));
+        thread::spawn({
+            let pty = Arc::clone(&pty);
+            let printed = Arc::clone(&printed);
+            move || {
+                let mut buffer = [0; 4096];
+                while let Ok(read @ 1..) = (&*pty).read(&mut buffer) {
+                    printed.lock().unwrap().extend_from_slice(&buffer[..read]);
+                }
+            }
+        });
+        Self {
+            pty,
+            pts,
+            child,
+            printed,
+        }
+    }
+
+    fn printed(&self) -> String {
+        String::from_utf8_lossy(&self.printed.lock().unwrap()).into_owned()
+    }
+
+    fn wait_for(&self, text: &str) {
+        wait_until(&format!("{text:?} in {:?}", self.printed()), || {
+            self.printed().contains(text)
+        });
+    }
+
+    fn type_keys(&self, keys: &[u8]) {
+        (&*self.pty).write_all(keys).unwrap();
+    }
+
+    fn resize(&self, cols: u16, rows: u16) {
+        self.pty.resize(pty_process::Size::new(rows, cols)).unwrap();
+    }
+
+    /// How `cy attach` exited, all it printed, and whether the terminal is back in its cooked mode with echo.
+    fn ended(mut self) -> (ExitStatus, String, bool) {
+        let mut status = None;
+        wait_until("cy attach to exit", || {
+            status = self.child.try_wait().unwrap();
+            status.is_some()
+        });
+        wait_until("the last line of cy attach", || {
+            self.printed().ends_with('\n')
+        });
+        let modes = rustix::termios::tcgetattr(&self.pts).unwrap().local_modes;
+        let cooked = modes.contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG);
+        (status.unwrap(), self.printed(), cooked)
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+fn cy_attach_shows_the_clone_takes_keys_and_detaches_on_ctrl_close_bracket_with_the_terminal_restored()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let holder = recorded(&node, &session, "holder");
+
+    let terminal = Terminal::attach(&node, "ct-1", 80, 24);
+    terminal.wait_for(&format!("fake claude {session}"));
+    terminal.wait_for("24 80");
+    terminal.type_keys(b"hello\r");
+    terminal.wait_for("answered hello");
+    terminal.type_keys(b"\x1d");
+    let (status, printed, cooked) = terminal.ended();
+
+    assert!(status.success(), "{status:?}: {printed:?}");
+    assert!(printed.starts_with("\x1b[H\x1b[2J"), "{printed:?}");
+    assert!(
+        printed.ends_with("\x1b[?2004l\x1b[0m\x1b[?25h\r\ndetached from CT-0001\r\n"),
+        "{printed:?}"
+    );
+    assert!(cooked);
+    assert_eq!(recorded(&node, &session, "messages"), "hello\n");
+    wait_for_state(&node, &interactive("idle"));
+    assert!(Path::new("/proc").join(holder.trim()).exists());
+}
+
+#[test]
+fn a_second_cy_attach_of_another_size_gets_the_modes_and_the_whole_screen_and_follows_its_size() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, Some("Say pong")));
+    wait_until("the answer", || {
+        events(&node, "CT-0001").ends_with(&["Stop".to_owned()])
+    });
+    let session = field(&show(&node, "CT-0001"), "session");
+    let first = Terminal::attach(&node, "CT-0001", 80, 24);
+    first.wait_for("24 80");
+    first.type_keys(b"\x1d");
+    first.ended();
+
+    let second = Terminal::attach(&node, "CT-0001", 100, 30);
+    second.wait_for("30 100");
+    second.resize(110, 35);
+    second.wait_for("35 110");
+    second.type_keys(b"\x1d");
+    let (status, printed, _) = second.ended();
+
+    assert!(status.success(), "{status:?}: {printed:?}");
+    assert!(
+        printed.starts_with("\x1b[H\x1b[2J\x1b[?2004h\x1b[?25l"),
+        "{printed:?}"
+    );
+    let screen = printed.rsplit("\x1b[H\x1b[2J").next().unwrap();
+    assert!(
+        screen.contains(&format!("fake claude {session}")) && screen.contains("answered Say pong"),
+        "{screen:?}"
+    );
+}
+
+#[test]
+fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_ends() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let first = recorded(&node, &session, "pids");
+    assert!(daemon.terminate().success());
+    wait_for_gone(&first);
+    let _daemon = start_daemon(&node);
+
+    let terminal = Terminal::attach(&node, "CT-0001", 80, 24);
+    terminal.wait_for(&format!("fake claude {session}"));
+    terminal.type_keys(b"/exit\r");
+    let (status, printed, cooked) = terminal.ended();
+
+    let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
+    assert!(status.success(), "{status:?}: {printed:?}");
+    assert!(printed.ends_with("clone CT-0001 ended\r\n"), "{printed:?}");
+    assert!(cooked);
+    assert_eq!(
+        recorded(&node, &session, "args"),
+        format!(
+            "--resume\n{session}\n--settings\n{}\n",
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true)
+        )
+    );
+    wait_for_state(&node, &interactive("done"));
+}
+
+#[test]
+fn cy_attach_refuses_a_headless_or_a_stopped_clone_and_a_stdin_that_is_no_terminal() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+    stdout_of_success(&run(&node, "Say pong"));
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    stdout_of_success(&node.cy("clone").args(["stop", "CT-0002"]).output().unwrap());
+
+    let ended: Vec<(Option<i32>, String, bool)> = ["CT-0001", "CT-0002"]
+        .map(|handle| {
+            let (status, printed, cooked) = Terminal::attach(&node, handle, 80, 24).ended();
+            (status.code(), printed, cooked)
+        })
+        .into();
+    let without = node.cy("attach").arg("CT-0002").output().unwrap();
+
+    let restored = "\x1b[H\x1b[2J\x1b[0m\x1b[?25h\r\n";
+    assert_eq!(
+        ended,
+        [
+            (
+                Some(1),
+                format!("{restored}error: clone CT-0001 is headless, so it has no terminal\r\n"),
+                true
+            ),
+            (
+                Some(1),
+                format!("{restored}error: clone CT-0002 is stopped, so it runs no more\r\n"),
+                true
+            ),
+        ]
+    );
+    assert_eq!(
+        stderr_of_failure(&without),
+        "error: cy attach needs a terminal on stdin\n"
     );
 }
