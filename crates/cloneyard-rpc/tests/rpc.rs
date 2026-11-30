@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use cloneyard_api::{ErrorCode, Method, MethodError, NoError};
-use cloneyard_rpc::{Client, ClientError, Error, HandlerError, Router, serve};
+use cloneyard_rpc::{Client, ClientError, Connection, Error, HandlerError, Router, Upgrade, serve};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -42,8 +42,61 @@ impl MethodError for DivideError {
     }];
 }
 
+struct Tunnel;
+
+impl Method for Tunnel {
+    const NAME: &'static str = "test.tunnel";
+    type Params = TunnelParams;
+    type Result = String;
+    type Error = TunnelError;
+}
+
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
+struct TunnelParams {
+    open: bool,
+}
+
+#[derive(Debug, PartialEq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+enum TunnelError {
+    #[error("the tunnel {name} is closed")]
+    Closed { name: String },
+}
+
+impl MethodError for TunnelError {
+    const ERRORS: &'static [ErrorCode] = &[ErrorCode {
+        variant: "Closed",
+        code: 1001,
+        message: "Tunnel is closed",
+    }];
+}
+
+/// After its response, writes back `echo:` and every byte that comes after the request.
+fn echo() -> Upgrade {
+    Upgrade::new(
+        |Connection {
+             mut reader,
+             mut writer,
+         }| async move {
+            let mut rest = Vec::new();
+            reader.read_to_end(&mut rest).await.unwrap();
+            writer.write_all(b"echo:").await.unwrap();
+            writer.write_all(&rest).await.unwrap();
+            writer.shutdown().await.unwrap();
+        },
+    )
+}
+
 fn router() -> Router {
     Router::new()
+        .upgrade::<Tunnel>(|TunnelParams { open }| async move {
+            if open {
+                Ok(("open".to_owned(), echo()))
+            } else {
+                Err(HandlerError::Method(TunnelError::Closed {
+                    name: "a".to_owned(),
+                }))
+            }
+        })
         .handle::<Sum>(|(a, b)| async move { Ok(a + b) })
         .handle::<Divide>(|(a, b)| async move {
             if b == 0 {
@@ -64,6 +117,14 @@ fn router() -> Router {
 }
 
 async fn exchange(input: impl AsRef<[u8]>) -> Vec<Value> {
+    exchange_raw(input)
+        .await
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+async fn exchange_raw(input: impl AsRef<[u8]>) -> String {
     let (client, server) = duplex(64 * 1024);
     let serving = tokio::spawn(async move {
         let (reader, writer) = split(server);
@@ -80,9 +141,6 @@ async fn exchange(input: impl AsRef<[u8]>) -> Vec<Value> {
     received.unwrap();
     serving.await.unwrap().unwrap();
     output
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect()
 }
 
 fn connect_to_router() -> Client<ReadHalf<DuplexStream>, WriteHalf<DuplexStream>> {
@@ -429,4 +487,84 @@ async fn client_reports_a_closed_connection() {
         matches!(result, Err(ClientError::Closed | ClientError::Io(_))),
         "{result:?}"
     );
+}
+
+#[tokio::test]
+async fn a_method_that_upgrades_gets_the_bytes_after_its_request_and_no_line_after_it_is_a_request()
+{
+    let next = "{\"jsonrpc\":\"2.0\",\"method\":\"add\",\"params\":[1,2],\"id\":2}\n";
+
+    let output = exchange_raw(format!(
+        "{{\"jsonrpc\":\"2.0\",\"method\":\"test.tunnel\",\"params\":{{\"open\":true}},\"id\":1}}\n{next}raw"
+    ))
+    .await;
+
+    let (response, rest) = output.split_once('\n').unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(response).unwrap(),
+        json!({"jsonrpc": "2.0", "result": "open", "id": 1})
+    );
+    assert_eq!(rest, format!("echo:{next}raw"));
+}
+
+#[tokio::test]
+async fn a_method_that_fails_to_upgrade_leaves_the_connection_serving() {
+    let responses = exchange(concat!(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"test.tunnel\",\"params\":{\"open\":false},\"id\":1}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"add\",\"params\":[1,2],\"id\":2}\n",
+    ))
+    .await;
+
+    assert_eq!(
+        responses,
+        [
+            json!({
+                "jsonrpc": "2.0",
+                "error": {"code": 1001, "message": "Tunnel is closed", "data": {"name": "a"}},
+                "id": 1
+            }),
+            json!({"jsonrpc": "2.0", "result": 3, "id": 2}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn an_upgrade_by_a_notification_is_dropped_and_the_connection_serves_on() {
+    let responses = exchange(concat!(
+        "{\"jsonrpc\":\"2.0\",\"method\":\"test.tunnel\",\"params\":{\"open\":true}}\n",
+        "{\"jsonrpc\":\"2.0\",\"method\":\"add\",\"params\":[1,2],\"id\":2}\n",
+    ))
+    .await;
+
+    assert_eq!(responses, [json!({"jsonrpc": "2.0", "result": 3, "id": 2})]);
+}
+
+#[tokio::test]
+async fn client_gives_back_the_bytes_it_read_past_the_response_with_its_writer() {
+    let (client, server) = duplex(1024);
+    let serving = tokio::spawn(async move {
+        let (reader, mut writer) = split(server);
+        let mut reader = BufReader::new(reader);
+        reader.read_line(&mut String::new()).await.unwrap();
+        writer
+            .write_all(b"{\"jsonrpc\":\"2.0\",\"result\":\"open\",\"id\":1}\nbuffered")
+            .await
+            .unwrap();
+        let mut sent = String::new();
+        reader.read_to_string(&mut sent).await.unwrap();
+        sent
+    });
+    let (reader, writer) = split(client);
+    let mut client = Client::new(reader, writer);
+
+    let opened = client.request::<Tunnel>(TunnelParams { open: true }).await;
+    let (mut reader, mut writer) = client.into_parts();
+    writer.write_all(b"after").await.unwrap();
+    writer.shutdown().await.unwrap();
+    let mut received = String::new();
+    reader.read_to_string(&mut received).await.unwrap();
+
+    assert_eq!(opened.unwrap(), "open");
+    assert_eq!(received, "buffered");
+    assert_eq!(serving.await.unwrap(), "after");
 }

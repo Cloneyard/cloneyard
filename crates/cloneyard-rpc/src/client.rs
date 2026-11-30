@@ -47,6 +47,11 @@ where
         }
     }
 
+    /// The reader, with whatever it buffered past the last response, and the writer, for a connection that a method took over.
+    pub fn into_parts(self) -> (BufReader<R>, W) {
+        (self.reader, self.writer)
+    }
+
     /// Calls `M` with its params and gives its result.
     ///
     /// # Errors
