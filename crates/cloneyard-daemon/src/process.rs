@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
@@ -33,14 +33,25 @@ pub(crate) struct Processes {
 
 struct Running {
     group: Pid,
-    /// The process's stdin, until it breaks or the process closes its output.
-    input: Input,
+    takes: Takes,
     /// Why the daemon ends the process, once it does.
     ending: Option<Ending>,
     ended: watch::Receiver<bool>,
 }
 
+/// How a clone's process takes its next message.
+#[derive(Clone)]
+enum Takes {
+    /// On the stdin of a headless `claude`, until it breaks or the process closes its output.
+    Stdin(Input),
+    /// As a paste into the terminal of the holder that listens on this socket.
+    Paste(PathBuf),
+}
+
 type Input = Arc<tokio::sync::Mutex<Option<ChildStdin>>>;
+
+/// How long a holder has to take a paste, which waits 400 ms before its Enter.
+const PASTE: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy)]
 enum Ending {
@@ -75,17 +86,18 @@ impl Processes {
 
     /// Writes `message` to the process of clone `id` as its next message; `false` when the daemon runs no process for it that takes one, which it tells only once that process has ended.
     pub(crate) async fn send(&self, id: Ulid, message: &str, grace: Duration) -> bool {
-        let found = self.lock().get(&id).map(|running| {
-            (
-                Arc::clone(&running.input),
-                running.group,
-                running.ended.clone(),
-            )
-        });
-        let Some((input, group, ended)) = found else {
+        let found = self
+            .lock()
+            .get(&id)
+            .map(|running| (running.takes.clone(), running.group, running.ended.clone()));
+        let Some((takes, group, ended)) = found else {
             return false;
         };
-        if write(&input, message).await {
+        let sent = match takes {
+            Takes::Stdin(input) => write(&input, message).await,
+            Takes::Paste(socket) => paste(&socket, message).await,
+        };
+        if sent {
             return true;
         }
         signal(group, Signal::TERM);
@@ -148,6 +160,25 @@ async fn write(input: &Input, message: &str) -> bool {
     written.is_ok()
 }
 
+/// Pastes `message` into the terminal of the holder at `socket` and presses Enter; `false` when the holder doesn't take it.
+async fn paste(socket: &Path, message: &str) -> bool {
+    let pasted = tokio::time::timeout(PASTE, async {
+        cloneyard_holder::connect(socket)
+            .await?
+            .paste(message)
+            .await
+    })
+    .await;
+    match pasted {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            tracing::debug!(error = format!("{error:#}"), "cannot paste into a holder");
+            false
+        }
+        Err(_) => false,
+    }
+}
+
 /// Waits until the clone has ended, sending SIGKILL to its group at `deadline`.
 async fn finish((group, mut ended): (Pid, watch::Receiver<bool>), deadline: Instant) {
     if tokio::time::timeout_at(deadline, ended.wait_for(|ended| *ended))
@@ -178,7 +209,7 @@ pub(crate) fn watch(
     sessions: Vec<String>,
 ) -> JoinHandle<()> {
     let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
-    let done = register(node, id, handle, &child, Arc::clone(&input));
+    let done = register(node, id, handle, &child, Takes::Stdin(Arc::clone(&input)));
     let node = Arc::clone(node);
     tokio::spawn(async move {
         if !write(&input, &prompt).await {
@@ -191,20 +222,15 @@ pub(crate) fn watch(
     })
 }
 
-/// Watches `child`, the holder of interactive clone `id`, until it ends, and then records how: `done` after exit code 0, which `/exit` gives.
+/// Watches `child`, the holder of interactive clone `id`, which listens on `socket`, until it ends, and then records how: `done` after exit code 0, which `/exit` gives.
 pub(crate) fn watch_holder(
     node: &Arc<Node>,
     id: Ulid,
     handle: Handle,
     mut child: Child,
+    socket: PathBuf,
 ) -> JoinHandle<()> {
-    let done = register(
-        node,
-        id,
-        handle,
-        &child,
-        Arc::new(tokio::sync::Mutex::new(None)),
-    );
+    let done = register(node, id, handle, &child, Takes::Paste(socket));
     let node = Arc::clone(node);
     tokio::spawn(async move {
         let stderr = child
@@ -230,7 +256,7 @@ fn register(
     id: Ulid,
     handle: Handle,
     child: &Child,
-    input: Input,
+    takes: Takes,
 ) -> watch::Sender<bool> {
     let (done, ended) = watch::channel(false);
     if let Some(pid) = child.id()
@@ -247,7 +273,7 @@ fn register(
             id,
             Running {
                 group,
-                input,
+                takes,
                 ending: None,
                 ended,
             },

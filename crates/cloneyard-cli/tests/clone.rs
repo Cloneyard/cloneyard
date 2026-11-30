@@ -1218,6 +1218,7 @@ turn() {
     hook Stop
 }
 take() {
+    printf '%s\n' "$1" >> "$out/lines"
     line=$(printf '%s' "$1" | sed 's/\x1b\[20[01]~//g')
     case "$line" in
     /exit) report clear; exit 0 ;;
@@ -1429,4 +1430,93 @@ fn clone_run_without_a_prompt_needs_interactive() {
         "error: a headless clone needs a prompt\n"
     );
     assert_eq!(clones(&node), "");
+}
+
+#[test]
+fn clone_send_pastes_a_message_into_an_interactive_clone_and_presses_enter() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+
+    let sent = stdout_of_success(&send(&node, "CT-0001", "Say pong"));
+
+    assert_eq!(sent, "working CT-0001\n");
+    wait_until("the answer", || {
+        events(&node, "CT-0001").ends_with(&["Stop".to_owned()])
+    });
+    wait_for_state(&node, &interactive("idle"));
+    assert_eq!(
+        recorded(&node, &session, "lines"),
+        "\x1b[200~Say pong\x1b[201~\n"
+    );
+    assert_eq!(recorded(&node, &session, "pids").lines().count(), 1);
+}
+
+#[test]
+fn clone_send_refuses_an_interactive_clone_in_a_turn() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    fs::write(node.home.path().join("hold"), "").unwrap();
+    stdout_of_success(&run_interactive(&node, Some("Work")));
+
+    let refused = stderr_of_failure(&send(&node, "CT-0001", "And more"));
+
+    assert_eq!(
+        refused,
+        "error: clone CT-0001 is working, so it takes a message only once its turn has ended\n"
+    );
+}
+
+#[test]
+fn clone_send_to_an_interactive_clone_after_a_daemon_restart_resumes_its_session_with_the_message()
+{
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let first = recorded(&node, &session, "pids");
+    assert!(daemon.terminate().success());
+    wait_for_gone(&first);
+    let _daemon = start_daemon(&node);
+
+    let sent = stdout_of_success(&send(&node, "CT-0001", "Again"));
+
+    assert_eq!(sent, "working CT-0001\n");
+    wait_until("the second claude", || {
+        recorded(&node, &session, "pids").lines().count() == 2
+    });
+    wait_until("the answer", || {
+        recorded(&node, &session, "messages") == "Again\n"
+    });
+    wait_for_state(&node, &interactive("idle"));
+    let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
+    assert_eq!(
+        recorded(&node, &session, "args"),
+        format!(
+            "--resume\n{session}\n--settings\n{}\n--\nAgain\n",
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true)
+        )
+    );
+}
+
+#[test]
+fn exit_in_an_interactive_clone_leaves_it_done() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let holder = recorded(&node, &session, "holder");
+
+    stdout_of_success(&send(&node, "CT-0001", "/exit"));
+
+    wait_for_state(&node, &interactive("done"));
+    wait_for_gone(&holder);
+    assert_eq!(
+        stderr_of_failure(&send(&node, "CT-0001", "Hi")),
+        "error: clone CT-0001 is done, so it takes no more messages\n"
+    );
 }

@@ -307,7 +307,7 @@ async fn hold(
         }
     };
     tracing::info!(handle = %clone.handle, checkout = clone.checkout, socket = %socket.display(), "clone started");
-    process::watch_holder(node, clone.id, clone.handle, child);
+    process::watch_holder(node, clone.id, clone.handle, child, socket);
     Ok(())
 }
 
@@ -436,7 +436,7 @@ pub(crate) async fn events(
     }))
 }
 
-/// Starts a clone's next turn with a message, which goes to its process, or to a new one on its last session when the daemon runs none, and gives the clone as its turn starts.
+/// Starts a clone's next turn with a message, which goes to its process, as a paste into the terminal of an interactive one, or to a new one on its last session when the daemon runs none, and gives the clone as its turn starts.
 pub(crate) async fn send(
     node: &Arc<Node>,
     params: SendParams,
