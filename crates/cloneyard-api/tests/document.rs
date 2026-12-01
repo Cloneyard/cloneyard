@@ -61,6 +61,8 @@ fn lists_every_method_and_which_of_them_take_params() {
             "clone.show",
             "clone.send",
             "clone.stop",
+            "clone.attach",
+            "clone.resize",
             "clone.events",
             "usage.tools"
         ]
@@ -79,6 +81,8 @@ fn lists_every_method_and_which_of_them_take_params() {
             "clone.show",
             "clone.send",
             "clone.stop",
+            "clone.attach",
+            "clone.resize",
             "clone.events",
             "usage.tools"
         ]
@@ -246,8 +250,9 @@ fn describes_the_params_of_clone_run_by_name() {
         params,
         [
             (&json!("account"), &json!(true)),
+            (&json!("mode"), &Value::Null),
             (&json!("project"), &json!(true)),
-            (&json!("prompt"), &json!(true)),
+            (&json!("prompt"), &Value::Null),
         ]
     );
 }
@@ -255,20 +260,7 @@ fn describes_the_params_of_clone_run_by_name() {
 #[test]
 fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
     let document = document();
-    let errors = |name: &str| -> Vec<(Value, Value, Value)> {
-        method(&document, name)["errors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|error| {
-                (
-                    error["code"].clone(),
-                    error["message"].clone(),
-                    error["data"]["required"].clone(),
-                )
-            })
-            .collect()
-    };
+    let errors = |name: &str| errors(&document, name);
 
     assert_eq!(
         errors("clone.run"),
@@ -279,6 +271,11 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!(1204),
                 json!("No sandbox for clones on this node"),
                 json!(["config"])
+            ),
+            (
+                json!(1207),
+                json!("No prompt for a headless clone"),
+                json!(["mode"])
             ),
         ]
     );
@@ -316,6 +313,65 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
     assert_eq!(
         errors("clone.events"),
         [(json!(1202), json!("No such clone"), json!(["handle"]))]
+    );
+}
+
+/// The code, message and required fields of each error of method `name`.
+fn errors(document: &Value, name: &str) -> Vec<(Value, Value, Value)> {
+    method(document, name)["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| {
+            (
+                error["code"].clone(),
+                error["message"].clone(),
+                error["data"]["required"].clone(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn lists_the_errors_of_clone_attach_and_clone_resize_with_their_codes_and_fields() {
+    let document = document();
+    let errors = |name: &str| errors(&document, name);
+
+    let not_interactive = (
+        json!(1208),
+        json!("Clone is not interactive"),
+        json!(["handle"]),
+    );
+    let ended = (
+        json!(1206),
+        json!("Clone has ended"),
+        json!(["handle", "state"]),
+    );
+    assert_eq!(
+        errors("clone.attach"),
+        [
+            (json!(1202), json!("No such clone"), json!(["handle"])),
+            not_interactive.clone(),
+            ended.clone(),
+            (
+                json!(1209),
+                json!("Clone did not start again"),
+                json!(["handle", "reason"])
+            ),
+        ]
+    );
+    assert_eq!(
+        errors("clone.resize"),
+        [
+            (json!(1202), json!("No such clone"), json!(["handle"])),
+            not_interactive,
+            ended,
+            (
+                json!(1203),
+                json!("Clone is not running"),
+                json!(["handle", "state"])
+            ),
+        ]
     );
 }
 

@@ -2,6 +2,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use cloneyard_api::clone::Handle;
 
 /// `$XDG_CONFIG_HOME/cloneyard/node.toml`, or `~/.config/cloneyard/node.toml`.
 ///
@@ -48,6 +49,16 @@ pub fn runtime_dir() -> anyhow::Result<PathBuf> {
 #[must_use]
 pub fn socket(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("daemon.sock")
+}
+
+/// Where the holders of interactive clones listen, a directory the clones can't write.
+pub(crate) fn holders(runtime_dir: &Path) -> PathBuf {
+    runtime_dir.join("holders")
+}
+
+/// The socket of the holder of the clone with `handle`, named by the handle, as a ULID would make the path too long for a socket under a deep runtime dir.
+pub(crate) fn holder(runtime_dir: &Path, handle: Handle) -> PathBuf {
+    holders(runtime_dir).join(format!("{handle}.sock"))
 }
 
 pub(crate) fn lock(runtime_dir: &Path) -> PathBuf {

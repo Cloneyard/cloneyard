@@ -1,7 +1,7 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::clone::{
-    Clone, EventsError, EventsResult, Handle, HandleParams, HookEvent, Mode, RunError, SendError,
-    Session, State, StopError, Usage,
+    AttachError, Clone, EventsError, EventsResult, Handle, HandleParams, HookEvent, Mode,
+    ResizeError, RunError, RunParams, SendError, Session, State, StopError, Usage,
 };
 use regex::Regex;
 use serde_json::{Value, json};
@@ -75,6 +75,10 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
             config: "/home/me/.config/cloneyard/node.toml".to_owned(),
         }
         .encode(),
+        RunError::NoPrompt {
+            mode: Mode::Headless,
+        }
+        .encode(),
         StopError::UnknownClone { handle }.encode(),
         StopError::NotRunning {
             handle,
@@ -91,6 +95,22 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
         SendError::Ended {
             handle,
             state: State::Stopped,
+        }
+        .encode(),
+        AttachError::NotInteractive { handle }.encode(),
+        AttachError::Ended {
+            handle,
+            state: State::Done,
+        }
+        .encode(),
+        ResizeError::NotRunning {
+            handle,
+            state: State::Idle,
+        }
+        .encode(),
+        AttachError::NotStarted {
+            handle,
+            reason: "cannot start claude: No such file or directory (os error 2)".to_owned(),
         }
         .encode(),
     ]
@@ -110,12 +130,23 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
                 1204,
                 json!({"config": "/home/me/.config/cloneyard/node.toml"})
             ),
+            (1207, json!({"mode": "headless"})),
             (1202, json!({"handle": "CT-0001"})),
             (1203, json!({"handle": "CT-0001", "state": "done"})),
             (1202, json!({"handle": "CT-0001"})),
             (1202, json!({"handle": "CT-0001"})),
             (1205, json!({"handle": "CT-0001", "state": "working"})),
             (1206, json!({"handle": "CT-0001", "state": "stopped"})),
+            (1208, json!({"handle": "CT-0001"})),
+            (1206, json!({"handle": "CT-0001", "state": "done"})),
+            (1203, json!({"handle": "CT-0001", "state": "idle"})),
+            (
+                1209,
+                json!({
+                    "handle": "CT-0001",
+                    "reason": "cannot start claude: No such file or directory (os error 2)"
+                })
+            ),
         ]
     );
 }
@@ -136,6 +167,10 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             config: "/home/me/.config/cloneyard/node.toml".to_owned(),
         }
         .to_string(),
+        RunError::NoPrompt {
+            mode: Mode::Headless,
+        }
+        .to_string(),
         StopError::UnknownClone { handle }.to_string(),
         StopError::NotRunning {
             handle,
@@ -152,6 +187,22 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             state: State::Stopped,
         }
         .to_string(),
+        AttachError::NotInteractive { handle }.to_string(),
+        AttachError::Ended {
+            handle,
+            state: State::Done,
+        }
+        .to_string(),
+        ResizeError::NotRunning {
+            handle,
+            state: State::Idle,
+        }
+        .to_string(),
+        AttachError::NotStarted {
+            handle,
+            reason: "cannot start claude: No such file or directory (os error 2)".to_owned(),
+        }
+        .to_string(),
     ];
 
     assert_eq!(
@@ -161,10 +212,16 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             "no account personal",
             "this kernel has no Landlock, so clones can't run in the sandbox; \
              set unsandboxed = true in /home/me/.config/cloneyard/node.toml to run them without it",
+            "a headless clone needs a prompt",
             "no clone CT-0007",
             "clone CT-0007 is stopped, not running",
             "clone CT-0007 is blocked, so it takes a message only once its turn has ended",
             "clone CT-0007 is stopped, so it takes no more messages",
+            "clone CT-0007 is headless, so it has no terminal",
+            "clone CT-0007 is done, so it runs no more",
+            "clone CT-0007 has no terminal while it runs no process",
+            "clone CT-0007 did not start again: cannot start claude: \
+             No such file or directory (os error 2)",
         ]
     );
 }
@@ -264,6 +321,37 @@ fn every_state_goes_on_the_wire_as_it_prints() {
         assert_eq!(json, json!(state.to_string()));
         assert_eq!(serde_json::from_value::<State>(json).unwrap(), state);
     }
+}
+
+#[test]
+fn run_params_take_a_headless_clone_without_a_mode_and_an_interactive_one_without_a_prompt() {
+    let headless: RunParams =
+        serde_json::from_value(json!({"project": "app", "account": "personal", "prompt": "Hi"}))
+            .unwrap();
+    let interactive: RunParams = serde_json::from_value(
+        json!({"project": "app", "account": "personal", "mode": "interactive"}),
+    )
+    .unwrap();
+
+    assert_eq!(
+        (headless.mode, headless.prompt.as_deref()),
+        (Mode::Headless, Some("Hi"))
+    );
+    assert_eq!(
+        (interactive.mode, interactive.prompt),
+        (Mode::Interactive, None)
+    );
+}
+
+#[test]
+fn every_mode_goes_on_the_wire_as_it_prints() {
+    for mode in [Mode::Headless, Mode::Interactive] {
+        let json = serde_json::to_value(mode).unwrap();
+
+        assert_eq!(json, json!(mode.to_string()));
+        assert_eq!(serde_json::from_value::<Mode>(json).unwrap(), mode);
+    }
+    assert_eq!(Mode::Interactive.to_string(), "interactive");
 }
 
 #[test]

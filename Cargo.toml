@@ -12,6 +12,7 @@ repository = "https://github.com/Cloneyard/cloneyard"
 anyhow = "1.0.104"
 cloneyard-api = { path = "crates/cloneyard-api" }
 cloneyard-daemon = { path = "crates/cloneyard-daemon" }
+cloneyard-holder = { path = "crates/cloneyard-holder" }
 cloneyard-provider-claude = { path = "crates/cloneyard-provider-claude" }
 cloneyard-rpc = { path = "crates/cloneyard-rpc" }
 cloneyard-sandbox = { path = "crates/cloneyard-sandbox" }

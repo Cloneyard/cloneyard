@@ -17,6 +17,8 @@ pub(crate) struct Node {
     pub(crate) id: Ulid,
     pub(crate) store: Store,
     pub(crate) data_dir: PathBuf,
+    /// The daemon's runtime dir, with the sockets of the holders of interactive clones in `holders/`.
+    pub(crate) runtime_dir: PathBuf,
     pub(crate) sandboxing: Sandboxing,
     pub(crate) processes: Processes,
     /// The daemon's own binary, as `cy hook` writes a clone's hook events.
@@ -65,6 +67,7 @@ impl Node {
             id,
             store,
             data_dir: data_dir.to_owned(),
+            runtime_dir: runtime_dir.to_owned(),
             sandboxing,
             processes: Processes::new(records),
             program,

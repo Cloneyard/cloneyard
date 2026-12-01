@@ -5,13 +5,16 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use cloneyard_api::clone::Handle;
+use cloneyard_holder::Size;
 
 use crate::usage::Period;
 
 mod account;
+mod attach;
 mod claude;
 mod clone;
 mod connection;
+mod holder;
 mod hook;
 mod output;
 mod ping;
@@ -36,6 +39,11 @@ enum Command {
     },
     /// List the accounts with their providers and directories
     Accounts,
+    /// Show an interactive clone in this terminal and type into it, starting it again when it has no process; Ctrl+] detaches
+    Attach {
+        /// The clone's handle, such as CT-0042 or ct-42
+        handle: Handle,
+    },
     /// Run, message, show or stop a clone
     Clone {
         #[command(subcommand)]
@@ -45,6 +53,25 @@ enum Command {
     Clones,
     /// Run the daemon in the foreground
     Daemon,
+    /// Hold a program on a PTY of its own and serve it on a socket, as the daemon does for every interactive clone
+    #[command(hide = true)]
+    Holder {
+        /// The socket to serve the program on
+        #[arg(long)]
+        socket: PathBuf,
+        /// The clone's spool, which gets each state the program reports
+        #[arg(long)]
+        spool: PathBuf,
+        /// The width of the PTY
+        #[arg(long)]
+        cols: u16,
+        /// The height of the PTY
+        #[arg(long)]
+        rows: u16,
+        /// The program and its arguments
+        #[arg(last = true, required = true)]
+        command: Vec<OsString>,
+    },
     /// Write the JSON on stdin into the clone's spool, as Claude Code does for each hook of a clone
     #[command(hide = true)]
     Hook {
@@ -92,7 +119,7 @@ enum AccountCommand {
 
 #[derive(Debug, Subcommand)]
 enum CloneCommand {
-    /// Start a headless clone on an account, in a checkout of a project's repo, and print its handle
+    /// Start a clone on an account, in a checkout of a project's repo, and print its handle
     Run {
         /// The project whose repo the clone gets a checkout of
         #[arg(long)]
@@ -100,8 +127,11 @@ enum CloneCommand {
         /// The account the clone runs on
         #[arg(long)]
         account: String,
-        /// The first message to the clone
-        prompt: String,
+        /// Run Claude Code's own terminal interface, which `cy attach` shows, instead of a headless clone
+        #[arg(long)]
+        interactive: bool,
+        /// The first message to the clone, which a headless one needs
+        prompt: Option<String>,
     },
     /// Send a clone its next message, once its turn has ended
     Send {
@@ -159,14 +189,16 @@ pub fn run() -> ExitCode {
             command: AccountCommand::Add { name },
         } => account::add(&name),
         Command::Accounts => account::list(),
+        Command::Attach { handle } => attach::run(handle),
         Command::Clone {
             command:
                 CloneCommand::Run {
                     project,
                     account,
+                    interactive,
                     prompt,
                 },
-        } => clone::run(project, account, prompt),
+        } => clone::run(project, account, interactive, prompt),
         Command::Clone {
             command: CloneCommand::Send { handle, message },
         } => clone::send(handle, message),
@@ -178,6 +210,13 @@ pub fn run() -> ExitCode {
         } => clone::stop(handle),
         Command::Clones => clone::list(),
         Command::Daemon => cloneyard_daemon::run(),
+        Command::Holder {
+            socket,
+            spool,
+            cols,
+            rows,
+            command,
+        } => return holder::run(&socket, &spool, Size { cols, rows }, &command),
         Command::Hook { event } => return hook::run(&event),
         Command::Ping => ping::run(),
         Command::Project {

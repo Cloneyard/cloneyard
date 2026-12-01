@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension as _, Params};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
+use crate::hook::Refused;
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
 
@@ -134,6 +135,44 @@ impl Store {
         })
         .await
         .with_context(|| format!("cannot start a turn of clone {id}"))
+    }
+
+    /// Gives clone `id` a state that its terminal reported, without a reason, over `error` too, unless it has ended.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written.
+    pub async fn set_terminal_state(
+        &self,
+        id: Ulid,
+        state: State,
+    ) -> anyhow::Result<Result<(), Refused>> {
+        self.write(move |changes| {
+            let current: Option<(String, Option<String>)> = changes
+                .query_row(
+                    "SELECT state, reason FROM clone WHERE id = ?1",
+                    [id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((current, reason)) = current else {
+                return Ok(Err(Refused::UnknownClone(id)));
+            };
+            let current = state_of(&current)?;
+            if !current.ended() && (current != state || reason.is_some()) {
+                changes.update(
+                    Entity::Clone,
+                    &[
+                        ("id", json!(id)),
+                        ("state", json!(state)),
+                        ("reason", Value::Null),
+                    ],
+                )?;
+            }
+            Ok(Ok(()))
+        })
+        .await
+        .with_context(|| format!("cannot set the state of clone {id}"))
     }
 
     /// Sets clone `id` to `error` with `reason` when it is in a turn, `working` or `blocked`, and tells whether it was.
@@ -387,7 +426,7 @@ fn usage(sums: [i64; 5]) -> anyhow::Result<Usage> {
     })
 }
 
-fn mode_of(text: &str) -> anyhow::Result<Mode> {
+pub(crate) fn mode_of(text: &str) -> anyhow::Result<Mode> {
     serde_json::from_value(Value::String(text.to_owned()))
         .with_context(|| format!("invalid mode {text:?}"))
 }
@@ -405,6 +444,7 @@ pub(crate) mod tests {
 
     use super::NewClone;
     use crate::Store;
+    use crate::hook::Refused;
     use crate::store::tests::{Logged, NOW, change_log, open, open_at, sql};
 
     pub(crate) struct Fixture {
@@ -435,13 +475,22 @@ pub(crate) mod tests {
     }
 
     pub(crate) async fn add(store: &Store, fixture: &Fixture, session: &str) -> Clone {
+        add_in(store, fixture, session, Mode::Headless).await
+    }
+
+    pub(crate) async fn add_in(
+        store: &Store,
+        fixture: &Fixture,
+        session: &str,
+        mode: Mode,
+    ) -> Clone {
         let id = Ulid::generate();
         let clone = NewClone {
             id,
             project_id: fixture.project,
             repo_id: fixture.repo,
             account_id: fixture.account,
-            mode: Mode::Headless,
+            mode,
             checkout: format!("/data/clones/{id}/checkout"),
             session: session.to_owned(),
             unsandboxed: false,
@@ -902,5 +951,80 @@ pub(crate) mod tests {
             "cannot list the clones: invalid state \"paused\": unknown variant `paused`, \
              expected one of `working`, `blocked`, `idle`, `done`, `error`, `stopped`"
         );
+    }
+
+    #[tokio::test]
+    async fn a_terminal_state_holds_over_any_state_and_clears_the_reason_but_never_over_an_end() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let mut taken = Vec::new();
+        for (session, state, reason) in [
+            ("a", State::Working, None),
+            ("b", State::Blocked, None),
+            ("c", State::Idle, None),
+            (
+                "d",
+                State::Error,
+                Some("the daemon stopped during its turn"),
+            ),
+            ("e", State::Stopped, None),
+            ("f", State::Done, None),
+        ] {
+            let clone = add_in(&store, &fixture, session, Mode::Interactive).await;
+            store
+                .set_clone_state(clone.id, state, reason.map(str::to_owned))
+                .await
+                .unwrap();
+            for reported in [State::Blocked, State::Working] {
+                store
+                    .set_terminal_state(clone.id, reported)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+            let shown = store
+                .clone_by_handle(fixture.node, clone.handle)
+                .await
+                .unwrap()
+                .unwrap();
+            taken.push((shown.state, shown.reason));
+        }
+        let unknown = Ulid::generate();
+
+        let refused = store
+            .set_terminal_state(unknown, State::Idle)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            taken,
+            [
+                (State::Working, None),
+                (State::Working, None),
+                (State::Working, None),
+                (State::Working, None),
+                (State::Stopped, None),
+                (State::Done, None),
+            ]
+        );
+        assert_eq!(refused, Err(Refused::UnknownClone(unknown)));
+    }
+
+    #[tokio::test]
+    async fn a_terminal_state_the_clone_is_in_logs_nothing() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let clone = add_in(&store, &fixture, "2f6c", Mode::Interactive).await;
+        let logged = change_log(&dir).len();
+
+        store
+            .set_terminal_state(clone.id, State::Working)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(change_log(&dir).len(), logged);
     }
 }

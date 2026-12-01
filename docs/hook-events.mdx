@@ -1,6 +1,6 @@
 ---
 title: Hook events
-description: What a clone's Claude Code hooks tell Cloneyard, how they reach the daemon through the clone's spool, and the states they give a clone.
+description: What a clone's Claude Code hooks tell Cloneyard, how they reach the daemon through the clone's spool, and the states they give a headless clone.
 ---
 
 Each hook of a clone runs `cy hook`, which writes the hook's JSON as a file into the clone's spool, `clones/<id>/spool` in the data directory. The daemon records each event in order and deletes its file. The hooks come through `--settings`, so your own Claude Code settings stay as they are, and `disableAllHooks` in the repo's `.claude/settings.json` doesn't turn them off.
@@ -21,12 +21,14 @@ Each event keeps its hook, tool, session and time, and the JSON without `tool_re
 
 A hook never changes `error`, `stopped` or `done`, so a `Stop` that comes after a failed turn leaves the reason in place. A headless clone is never `blocked`, since it denies every permission prompt.
 
+An [interactive clone](/cloneyard/clones#interactive-clones) records its hooks but takes no state from them, as a rejected permission fires no `Stop` and `Notification` comes seconds after the prompt. Its holder writes each state that Claude Code reports to the terminal into the same spool instead, as a `TerminalState` file: `working`, `blocked`, and `idle` for `idle` and `done`.
+
 ## While the daemon is down
 
 The events wait in the spool. At start the daemon records what every spool holds, in order, and empties it. Only then does it set the clones that are still in a turn to `error`, so a clone whose spool holds the `Stop` of its turn is `idle`.
 
-The daemon drops a file that isn't a hook's JSON, holds more than 16 MiB or names another clone's session, and logs `dropped a hook event` with the file and the reason.
+The daemon drops a file that isn't a hook's JSON or a terminal state, holds more than 16 MiB or names another clone's session, and logs `dropped a file of the spool` with the file and the reason.
 
 <Aside type="caution">
-A clone can write, change and delete the files in its own spool, so its events are what it chose to report. In the sandbox it can't reach another clone's spool; without the sandbox it can.
+A clone can write, change and delete the files in its own spool, so its events and terminal states are what it chose to report. In the sandbox it can't reach another clone's spool; without the sandbox it can.
 </Aside>

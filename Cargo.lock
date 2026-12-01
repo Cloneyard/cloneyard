@@ -224,9 +224,12 @@ dependencies = [
  "clap",
  "cloneyard-api",
  "cloneyard-daemon",
+ "cloneyard-holder",
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
+ "pty-process",
+ "rustix",
  "serde_json",
  "tempfile",
  "tokio",
@@ -240,6 +243,7 @@ dependencies = [
  "anyhow",
  "axum",
  "cloneyard-api",
+ "cloneyard-holder",
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
@@ -257,11 +261,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloneyard-holder"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "cloneyard-api",
+ "cloneyard-rpc",
+ "close_fds",
+ "pty-process",
+ "rustix",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "cloneyard-provider-claude"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "uuid",
@@ -730,6 +753,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "pty-process"
+version = "0.5.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5f0cff49b5194f464ce14bfaef7d6dba180889934e9bfa37ca5f2528ea515c0b"
+dependencies = [
+ "rustix",
+ "tokio",
 ]
 
 [[package]]

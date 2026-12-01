@@ -9,5 +9,5 @@ mod server;
 
 pub use client::{Client, ClientError};
 pub use error::Error;
-pub use router::{Handler, HandlerError, Router};
+pub use router::{Connection, Handler, HandlerError, Router, Upgrade};
 pub use server::serve;

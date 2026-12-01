@@ -81,6 +81,20 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
                 async move { reply(crate::clone::stop(&node, params).await) }
             }
         })
+        .upgrade::<clone::Attach>({
+            let node = Arc::clone(&node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::clone::attach(&node, params).await) }
+            }
+        })
+        .handle::<clone::Resize>({
+            let node = Arc::clone(&node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::clone::resize(&node, params).await) }
+            }
+        })
         .handle::<clone::Events>({
             let node = Arc::clone(&node);
             move |params| {

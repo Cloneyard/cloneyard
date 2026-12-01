@@ -56,6 +56,14 @@ _Avoid_: worktree, working copy, clone
 The mode of a clone that runs from a prompt without a terminal and reports its state through its output; the other mode is interactive.
 _Avoid_: background, batch, job
 
+**Interactive**:
+The mode of a clone that runs its provider's own terminal interface, which you can attach to and type into, and that reports its state through that terminal; the other mode is headless.
+_Avoid_: foreground, live, TUI
+
+**Holder**:
+The process on a node that keeps an interactive clone's terminal, outside its sandbox, while terminals attach to it and detach.
+_Avoid_: multiplexer, supervisor, PTY
+
 **Sandbox**:
 The boundary a clone runs in, which limits what it reads, writes and reaches on its node; a clone outside it is unsandboxed.
 _Avoid_: jail, container, isolation
@@ -65,7 +73,7 @@ What one hook of a clone's provider reports, such as a tool call, a permission p
 _Avoid_: hook, callback, notification
 
 **Spool**:
-The directory in a clone's own one where its hook events wait for the daemon, a file each, until the daemon records them.
+The directory in a clone's own one where its hook events, and the states an interactive clone's terminal reports, wait for the daemon, a file each, until the daemon records them.
 _Avoid_: queue, inbox, outbox
 
 **Usage**:

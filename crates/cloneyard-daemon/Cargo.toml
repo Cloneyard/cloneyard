@@ -10,6 +10,7 @@ repository.workspace = true
 anyhow.workspace = true
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }
 cloneyard-api.workspace = true
+cloneyard-holder.workspace = true
 cloneyard-provider-claude.workspace = true
 cloneyard-rpc.workspace = true
 cloneyard-sandbox.workspace = true

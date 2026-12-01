@@ -2,8 +2,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::bail;
 use cloneyard_api::clone::{
-    self, Events, EventsParams, Handle, HandleParams, HookEvent, List, Run, RunParams, SendParams,
-    Show, State, Stop, Usage,
+    self, Events, EventsParams, Handle, HandleParams, HookEvent, List, Mode, Run, RunParams,
+    SendParams, Show, State, Stop, Usage,
 };
 
 use crate::connection;
@@ -21,11 +21,21 @@ const SEND_TIMEOUT: Duration = STOP_TIMEOUT;
 /// How many of a clone's last events `cy clone show` prints.
 const LAST_EVENTS: u32 = 10;
 
-/// Starts a headless clone and prints its handle; a clone that could not start fails with its reason.
-pub(crate) fn run(project: String, account: String, prompt: String) -> anyhow::Result<()> {
+/// Starts a clone and prints its handle; a clone that could not start fails with its reason.
+pub(crate) fn run(
+    project: String,
+    account: String,
+    interactive: bool,
+    prompt: Option<String>,
+) -> anyhow::Result<()> {
     let params = RunParams {
         project,
         account,
+        mode: if interactive {
+            Mode::Interactive
+        } else {
+            Mode::Headless
+        },
         prompt,
     };
     let clone = connection::with_client_within(RUN_TIMEOUT, async |client| {

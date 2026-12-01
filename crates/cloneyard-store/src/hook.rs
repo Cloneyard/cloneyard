@@ -1,10 +1,10 @@
 use anyhow::Context as _;
-use cloneyard_api::clone::{HookEvent, State};
+use cloneyard_api::clone::{HookEvent, Mode, State};
 use rusqlite::OptionalExtension as _;
 use serde_json::json;
 use ulid::Ulid;
 
-use crate::clone::{session, state_of};
+use crate::clone::{mode_of, session, state_of};
 use crate::store::{Store, ulid};
 use crate::write::Entity;
 
@@ -41,7 +41,7 @@ pub enum Refused {
 }
 
 impl Store {
-    /// Adds a hook event of a clone in one transaction, with its session when that is new, and gives the clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
+    /// Adds a hook event of a clone in one transaction, with its session when that is new, and gives a headless clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
     ///
     /// # Errors
     ///
@@ -61,14 +61,14 @@ impl Store {
             state,
         } = event;
         self.write(move |changes| {
-            let current: Option<String> = changes
+            let current: Option<(String, String)> = changes
                 .query_row(
-                    "SELECT state FROM clone WHERE id = ?1",
+                    "SELECT state, mode FROM clone WHERE id = ?1",
                     [clone_id.to_string()],
-                    |row| row.get(0),
+                    |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
-            let Some(current) = current else {
+            let Some((current, mode)) = current else {
                 return Ok(Err(Refused::UnknownClone(clone_id)));
             };
             let taken: bool = changes.query_row(
@@ -105,7 +105,9 @@ impl Store {
                 ],
             )?;
             let current = state_of(&current)?;
+            // An interactive clone's terminal gives its state, as a rejected permission fires no `Stop`.
             if let Some(state) = state
+                && mode_of(&mode)? == Mode::Headless
                 && (current.in_turn() || current == State::Idle)
                 && state != current
             {
@@ -164,14 +166,14 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::clone::{Clone, HookEvent, State};
+    use cloneyard_api::clone::{Clone, HookEvent, Mode, State};
     use serde_json::{Value, json};
     use tempfile::TempDir;
     use ulid::Ulid;
 
     use super::{NewHookEvent, Refused};
     use crate::Store;
-    use crate::clone::tests::{Fixture, add, fixture};
+    use crate::clone::tests::{Fixture, add, add_in, fixture};
     use crate::store::tests::{change_log, open, sql};
 
     fn event(clone: &Clone, session: &str, hook: &str, file: &str) -> NewHookEvent {
@@ -387,6 +389,28 @@ mod tests {
             [State::Blocked, State::Working, State::Working, State::Idle]
         );
         assert_eq!(kept, [State::Error, State::Done, State::Stopped]);
+    }
+
+    #[tokio::test]
+    async fn a_hook_of_an_interactive_clone_is_recorded_and_leaves_its_state() {
+        let dir = TempDir::new().unwrap();
+        let (store, fixture, _) = with_clone(&dir).await;
+        let clone = add_in(&store, &fixture, "terminal", Mode::Interactive).await;
+        let mut stop = event(&clone, "terminal", "Stop", "1");
+        stop.state = Some(State::Idle);
+
+        store.add_hook_event(stop).await.unwrap().unwrap();
+
+        let shown = store
+            .clone_by_handle(fixture.node, clone.handle)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.state, State::Working);
+        assert_eq!(
+            hooks(&store.hook_events(clone.id, 10).await.unwrap()),
+            [("Stop", "terminal")]
+        );
     }
 
     #[tokio::test]

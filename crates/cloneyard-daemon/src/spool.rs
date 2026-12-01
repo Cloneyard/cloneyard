@@ -1,4 +1,4 @@
-//! A clone's spool: the directory in the clone's own one that its hooks write their events into, a file each, which the daemon reads in name order.
+//! A clone's spool: the directory in the clone's own one that its hooks write their events into, and the holder of an interactive clone its terminal states, a file each, which the daemon reads in name order.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -16,6 +16,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, bail};
 use cloneyard_api::clone::State;
+use cloneyard_holder::Report;
 use cloneyard_provider_claude::hook::{self, Hook, Target};
 use cloneyard_store::{NewHookEvent, Store};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
@@ -25,6 +26,9 @@ use ulid::Ulid;
 
 /// The variable that tells `cy hook` the spool of its clone.
 pub const VARIABLE: &str = "CLONEYARD_SPOOL";
+
+/// The event of a file that holds a state the terminal of an interactive clone reported, rather than a hook's JSON.
+pub const TERMINAL_STATE: &str = "TerminalState";
 
 /// Writes `payload`, the JSON that hook `event` got, into the spool at `dir`, as a file whose name holds the time, the pid and the event, so it sorts after the files of earlier events.
 ///
@@ -231,7 +235,7 @@ async fn pass(store: &Store, clone: Ulid, spool: &Path) {
         match take(store, clone, &name, &path).await {
             Ok(None) => {}
             Ok(Some(reason)) => {
-                tracing::warn!(%clone, file = %path.display(), reason, "dropped a hook event");
+                tracing::warn!(%clone, file = %path.display(), reason, "dropped a file of the spool");
             }
             Err(error) => {
                 tracing::error!(%clone, file = %path.display(), error = format!("{error:#}"), "cannot record a hook event");
@@ -284,6 +288,9 @@ async fn take(
         Ok(payload) => payload,
         Err(error) => return Ok(Some(format!("cannot read it: {error}"))),
     };
+    if event == TERMINAL_STATE {
+        return terminal_state(store, clone, &payload).await;
+    }
     let Hook {
         session_id,
         tool,
@@ -322,6 +329,26 @@ async fn take(
     Ok(added.err().map(|refused| refused.to_string()))
 }
 
+/// Gives the clone the state in an OSC 7501 report of its terminal; `clear` and a state Cloneyard doesn't know change nothing.
+async fn terminal_state(
+    store: &Store,
+    clone: Ulid,
+    payload: &[u8],
+) -> anyhow::Result<Option<String>> {
+    let report: Report = match serde_json::from_slice(payload) {
+        Ok(report) => report,
+        Err(error) => return Ok(Some(format!("invalid terminal state: {error}"))),
+    };
+    let state = match report.state() {
+        Some("working") => State::Working,
+        Some("blocked") => State::Blocked,
+        Some("idle" | "done") => State::Idle,
+        _ => return Ok(None),
+    };
+    let set = store.set_terminal_state(clone, state).await?;
+    Ok(set.err().map(|refused| refused.to_string()))
+}
+
 /// The time in milliseconds and the event in a name that `write` gave.
 fn parse_name(name: &str) -> Option<(i64, &str)> {
     let mut parts = name.strip_suffix(".json")?.splitn(3, '-');
@@ -353,6 +380,15 @@ pub(crate) mod tests {
 
     /// A working clone whose directory is `clones/<id>` in the node's data dir, on session `session`.
     pub(crate) async fn add_clone(node: &Node, data_dir: &Path, session: &str) -> (Clone, PathBuf) {
+        add_clone_in(node, data_dir, session, Mode::Headless).await
+    }
+
+    pub(crate) async fn add_clone_in(
+        node: &Node,
+        data_dir: &Path,
+        session: &str,
+        mode: Mode,
+    ) -> (Clone, PathBuf) {
         let projects = node.store.projects(node.id).await.unwrap();
         let project = match projects.into_iter().next() {
             Some(project) => project,
@@ -385,7 +421,7 @@ pub(crate) mod tests {
                     project_id: project.id,
                     repo_id: project.repos[0].id,
                     account_id: account.id,
-                    mode: Mode::Headless,
+                    mode,
                     checkout: clone_dir.join("checkout").to_str().unwrap().to_owned(),
                     session: session.to_owned(),
                     unsandboxed: false,
@@ -592,5 +628,76 @@ pub(crate) mod tests {
         for spool in spools {
             assert_eq!(names(&spool), Vec::<String>::new());
         }
+    }
+
+    #[tokio::test]
+    async fn a_pass_takes_the_terminal_states_in_name_order_with_the_hooks_and_drops_a_broken_one()
+    {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone_in(&node, dir.path(), "s1", Mode::Interactive).await;
+        node.store
+            .set_clone_state(clone.id, State::Error, Some("cut".to_owned()))
+            .await
+            .unwrap();
+        let spool = spool(&clone_dir);
+        for (name, payload) in [
+            ("00000000000000000001-1-PreToolUse.json", payload("s1")),
+            (
+                "00000000000000000002-1-TerminalState.json",
+                br#"{"state":"blocked","kind":"permission"}"#.to_vec(),
+            ),
+            (
+                "00000000000000000003-1-TerminalState.json",
+                b"not json".to_vec(),
+            ),
+            ("00000000000000000004-1-Stop.json", payload("s1")),
+            (
+                "00000000000000000005-1-TerminalState.json",
+                br#"{"state":"done","app":"claude-code"}"#.to_vec(),
+            ),
+            (
+                "00000000000000000006-1-TerminalState.json",
+                br#"{"state":"clear"}"#.to_vec(),
+            ),
+        ] {
+            fs::write(spool.join(name), payload).unwrap();
+        }
+
+        pass(&node.store, clone.id, &spool).await;
+
+        let shown = node
+            .store
+            .clone_by_handle(node.id, clone.handle)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((shown.state, shown.reason), (State::Idle, None));
+        assert_eq!(hooks(&node, &clone).await, ["PreToolUse", "Stop"]);
+        assert_eq!(names(&spool), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_terminal_state_written_through_write_blocks_a_clone_until_the_next_one() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone_in(&node, dir.path(), "s1", Mode::Interactive).await;
+        let spool = spool(&clone_dir);
+        let mut states = Vec::new();
+
+        for report in [r#"{"state":"blocked"}"#, r#"{"state":"idle"}"#] {
+            write(&spool, super::TERMINAL_STATE, report.as_bytes()).unwrap();
+            pass(&node.store, clone.id, &spool).await;
+            states.push(
+                node.store
+                    .clone_by_handle(node.id, clone.handle)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .state,
+            );
+        }
+
+        assert_eq!(states, [State::Blocked, State::Idle]);
     }
 }

@@ -32,7 +32,7 @@ A repo inside `/tmp` can't be hidden from a clone, so a clone of it ends `error`
 
 ## What a clone reaches
 
-- No Unix stream or seqpacket socket: creating one fails with `EACCES`, so a clone reaches neither Docker, systemd, tmux, D-Bus, an SSH agent nor the daemon. Datagram sockets and socket pairs work.
+- No Unix stream or seqpacket socket: creating one fails with `EACCES`, so a clone reaches neither Docker, systemd, tmux, D-Bus, an SSH agent, the daemon nor the holder of an interactive clone. Datagram sockets and socket pairs work.
 - No io_uring, which fails with `EPERM`, since it opens sockets without the syscall.
 - TCP and UDP, localhost included.
 - Signals to your other processes, on a kernel older than 6.12; a newer Landlock keeps a clone's signals inside its sandbox.
@@ -42,6 +42,8 @@ A repo inside `/tmp` can't be hidden from a clone, so a clone of it ends `error`
 - its account's Claude Code login, which Claude Code needs
 - the daemon's environment, except `ANTHROPIC_*`, `CLAUDE*` and `OTEL_*`
 - the files other processes keep in `/tmp`
+
+An interactive clone's `claude` runs in the sandbox on a terminal that its holder keeps outside it. The holder's socket lies in `holders/` in the daemon's runtime directory, which no clone can write.
 
 Claude Code's own sandbox is off in clones, since its `bwrap` needs to mount, which Landlock forbids. A clone runs `claude` with `--settings '{"sandbox":{"enabled":false}}'` and `DISABLE_AUTOUPDATER=1`.
 

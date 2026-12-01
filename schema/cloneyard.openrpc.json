@@ -265,7 +265,7 @@
     },
     {
       "name": "clone.run",
-      "summary": "Starts a headless clone on an account, in a checkout of a project's repo",
+      "summary": "Starts a clone on an account, in a checkout of a project's repo",
       "params": [
         {
           "name": "account",
@@ -273,6 +273,13 @@
           "schema": {
             "description": "The name of the account the clone runs on.",
             "type": "string"
+          }
+        },
+        {
+          "name": "mode",
+          "schema": {
+            "$ref": "#/components/schemas/Mode",
+            "default": "headless"
           }
         },
         {
@@ -285,10 +292,12 @@
         },
         {
           "name": "prompt",
-          "required": true,
           "schema": {
-            "description": "The first message to the clone.",
-            "type": "string"
+            "description": "The first message to the clone, which a headless one needs.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ],
@@ -341,6 +350,21 @@
             },
             "required": [
               "config"
+            ]
+          }
+        },
+        {
+          "code": 1207,
+          "message": "No prompt for a headless clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "mode": {
+                "$ref": "#/components/schemas/Mode"
+              }
+            },
+            "required": [
+              "mode"
             ]
           }
         }
@@ -509,6 +533,231 @@
             },
             "required": [
               "handle"
+            ]
+          }
+        },
+        {
+          "code": 1203,
+          "message": "Clone is not running",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "state": {
+                "$ref": "#/components/schemas/State"
+              }
+            },
+            "required": [
+              "handle",
+              "state"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "clone.attach",
+      "summary": "Attaches a terminal of the given size to an interactive clone, which starts again on its last session when it has no process",
+      "description": "After the response the connection carries the raw bytes of the clone's terminal both ways, until either side closes it.",
+      "params": [
+        {
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The width, in characters.",
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        {
+          "name": "handle",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Handle"
+          }
+        },
+        {
+          "name": "rows",
+          "required": true,
+          "schema": {
+            "description": "The height, in lines.",
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        }
+      ],
+      "result": {
+        "name": "Clone",
+        "schema": {
+          "$ref": "#/components/schemas/Clone"
+        }
+      },
+      "errors": [
+        {
+          "code": 1202,
+          "message": "No such clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1208,
+          "message": "Clone is not interactive",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1206,
+          "message": "Clone has ended",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "state": {
+                "$ref": "#/components/schemas/State"
+              }
+            },
+            "required": [
+              "handle",
+              "state"
+            ]
+          }
+        },
+        {
+          "code": 1209,
+          "message": "Clone did not start again",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "handle",
+              "reason"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "clone.resize",
+      "summary": "Gives the terminal of an interactive clone a new size, as the size of an attached one changes",
+      "params": [
+        {
+          "name": "cols",
+          "required": true,
+          "schema": {
+            "description": "The width, in characters.",
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        },
+        {
+          "name": "handle",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Handle"
+          }
+        },
+        {
+          "name": "rows",
+          "required": true,
+          "schema": {
+            "description": "The height, in lines.",
+            "type": "integer",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0
+          }
+        }
+      ],
+      "result": {
+        "name": "null",
+        "schema": {
+          "type": "null"
+        }
+      },
+      "errors": [
+        {
+          "code": 1202,
+          "message": "No such clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1208,
+          "message": "Clone is not interactive",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1206,
+          "message": "Clone has ended",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "state": {
+                "$ref": "#/components/schemas/State"
+              }
+            },
+            "required": [
+              "handle",
+              "state"
             ]
           }
         },
@@ -841,6 +1090,11 @@
           {
             "const": "headless",
             "description": "Runs without a terminal, from a prompt, and reports its state through its output.",
+            "type": "string"
+          },
+          {
+            "const": "interactive",
+            "description": "Runs in a terminal of its own, which you can attach to, and reports its state through it.",
             "type": "string"
           }
         ]
