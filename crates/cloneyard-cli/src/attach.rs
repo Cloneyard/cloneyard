@@ -1,20 +1,25 @@
 use std::io::{self, IsTerminal as _, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+use std::pin::pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
 use anyhow::{Context as _, bail};
-use cloneyard_api::clone::{Attach, Handle, Resize, TerminalParams};
+use cloneyard_api::clone::{Attach, AttachError, Handle, Resize, TerminalParams};
+use cloneyard_api::system::Ping;
 use cloneyard_holder::Scanner;
+use cloneyard_rpc::ClientError;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::termios::{OptionalActions, QueueSelector, Termios, tcflush, tcgetattr, tcgetwinsize};
-use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _, BufReader, Stdout};
+use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
-use crate::connection;
+use crate::connection::{self, DaemonClient};
 
 /// Ctrl+], as a terminal sends it, which detaches.
 const DETACH: u8 = 0x1d;
@@ -32,11 +37,11 @@ const KEY_POLL: Timespec = Timespec {
 enum End {
     /// Ctrl+], or a signal to `cy attach`.
     Detached,
-    /// The daemon closed the stream, as the clone's `claude` ended.
+    /// The daemon closed the stream while it still answers, as the clone's `claude` ended.
     Ended,
 }
 
-/// Attaches this terminal to an interactive clone, in raw mode and at its size, until Ctrl+] or the clone's end, and then gives the terminal back as it found it.
+/// Attaches this terminal to an interactive clone, in raw mode and at its size, until Ctrl+] or the clone's end, attaching again once a daemon that went away is back, and then gives the terminal back as it found it.
 pub(crate) fn run(handle: Handle) -> anyhow::Result<()> {
     if !io::stdin().is_terminal() {
         bail!("cy attach needs a terminal on stdin");
@@ -63,20 +68,15 @@ pub(crate) fn run(handle: Handle) -> anyhow::Result<()> {
 
 async fn attach(socket: &Path, handle: Handle, scanner: &mut Scanner) -> anyhow::Result<End> {
     let mut stdout = tokio::io::stdout();
-    stdout
-        .write_all(b"\x1b[H\x1b[2J")
-        .await
-        .context("cannot write to the terminal")?;
-    stdout
-        .flush()
-        .await
-        .context("cannot write to the terminal")?;
-    let mut client = connection::connect(socket).await?;
-    let (cols, rows) = size();
-    client
-        .request::<Attach>(TerminalParams { handle, cols, rows })
-        .await?;
-    let (mut from_clone, mut to_clone) = client.into_parts();
+    show(&mut stdout, CLEAR).await?;
+    let Attached {
+        mut from_clone,
+        mut to_clone,
+        mut control,
+    } = match open(socket, handle).await? {
+        Opened::Attached(attached) => attached,
+        Opened::NotYet(error) | Opened::Failed(error) => return Err(error),
+    };
     let mut window = signal(SignalKind::window_change()).context("cannot handle SIGWINCH")?;
     let mut terminate = signal(SignalKind::terminate()).context("cannot handle SIGTERM")?;
     let mut hangup = signal(SignalKind::hangup()).context("cannot handle SIGHUP")?;
@@ -90,15 +90,28 @@ async fn attach(socket: &Path, handle: Handle, scanner: &mut Scanner) -> anyhow:
     let end = loop {
         tokio::select! {
             read = from_clone.read(&mut buffer) => match read {
-                Ok(0) | Err(_) => break Ok(End::Ended),
+                Ok(0) | Err(_) => {
+                    if answers(&control).await {
+                        break Ok(End::Ended);
+                    }
+                    let waited = tokio::select! {
+                        waited = wait(socket, handle, &mut stdout, &mut typed) => waited,
+                        _ = terminate.recv() => Ok(Waited::Detached),
+                        _ = hangup.recv() => Ok(Waited::Detached),
+                    };
+                    match waited {
+                        Ok(Waited::Back(attached)) => {
+                            Attached { from_clone, to_clone, control } = attached;
+                        }
+                        Ok(Waited::Ended) => break Ok(End::Ended),
+                        Ok(Waited::Detached) => break Ok(End::Detached),
+                        Err(error) => break Err(error),
+                    }
+                }
                 Ok(read) => {
                     scanner.scan(&buffer[..read]);
-                    let written = match stdout.write_all(&buffer[..read]).await {
-                        Ok(()) => stdout.flush().await,
-                        Err(error) => Err(error),
-                    };
-                    if let Err(error) = written {
-                        break Err(anyhow::Error::from(error).context("cannot write to the terminal"));
+                    if let Err(error) = show(&mut stdout, &buffer[..read]).await {
+                        break Err(error);
                     }
                 }
             },
@@ -107,17 +120,14 @@ async fn attach(socket: &Path, handle: Handle, scanner: &mut Scanner) -> anyhow:
                     break Ok(End::Detached);
                 };
                 let detach = detach_at(&keys);
-                let sent = to_clone.write_all(&keys[..detach.unwrap_or(keys.len())]).await;
+                // A stream that no longer takes keys shows its end at the next read, which tells an ended clone from a daemon that went away.
+                let _ = to_clone.write_all(&keys[..detach.unwrap_or(keys.len())]).await;
                 if detach.is_some() {
                     break Ok(End::Detached);
                 }
-                if sent.is_err() {
-                    break Ok(End::Ended);
-                }
             },
             _ = window.recv() => {
-                let socket = socket.to_owned();
-                tokio::spawn(resize(socket, handle));
+                tokio::spawn(resize(Arc::clone(&control), handle));
             },
             _ = terminate.recv() => break Ok(End::Detached),
             _ = hangup.recv() => break Ok(End::Detached),
@@ -129,14 +139,144 @@ async fn attach(socket: &Path, handle: Handle, scanner: &mut Scanner) -> anyhow:
     end
 }
 
-/// Sends the clone the terminal's new size, on a connection of its own, as the first one carries raw bytes.
-async fn resize(socket: PathBuf, handle: Handle) {
+/// What clears the terminal and puts the cursor at its top left.
+const CLEAR: &[u8] = b"\x1b[H\x1b[2J";
+
+/// What `cy attach` prints while the daemon is away.
+const WAITING: &[u8] = b"\r\nthe daemon is gone; waiting for it, Ctrl+] detaches\r\n";
+
+/// How often `cy attach` tries to attach again while the daemon is away.
+const RETRY: Duration = Duration::from_millis(250);
+
+/// How long the daemon has to answer a ping before `cy attach` takes it as gone.
+const PING: Duration = Duration::from_secs(2);
+
+/// How long an attempt to attach again may take before `cy attach` tries anew, longer than a holder has to start.
+const ATTEMPT: Duration = Duration::from_secs(15);
+
+/// The second connection to the daemon, which a resize holds only while the daemon answers it.
+type Control = Arc<tokio::sync::Mutex<DaemonClient>>;
+
+/// A terminal attached to a clone: the stream of its terminal, and a second connection to the daemon for resizes and to tell that the daemon is there.
+struct Attached {
+    from_clone: BufReader<OwnedReadHalf>,
+    to_clone: OwnedWriteHalf,
+    control: Control,
+}
+
+/// How an attempt to attach went.
+enum Opened {
+    Attached(Attached),
+    /// The daemon isn't there, or closed a connection before it answered.
+    NotYet(anyhow::Error),
+    /// The daemon refused or failed the attach.
+    Failed(anyhow::Error),
+}
+
+/// Attaches to clone `handle` through the daemon at `socket`, at the size of this terminal.
+async fn open(socket: &Path, handle: Handle) -> anyhow::Result<Opened> {
+    let (control, mut client) =
+        match tokio::try_join!(connection::connect(socket), connection::connect(socket)) {
+            Ok(connected) => connected,
+            Err(error) => return Ok(Opened::NotYet(error)),
+        };
     let (cols, rows) = size();
-    if let Ok(mut client) = connection::connect(&socket).await {
-        let _ = client
-            .request::<Resize>(TerminalParams { handle, cols, rows })
-            .await;
+    match client
+        .request::<Attach>(TerminalParams { handle, cols, rows })
+        .await
+    {
+        Ok(_) => {}
+        Err(error @ (ClientError::Io(_) | ClientError::Closed)) => {
+            return Ok(Opened::NotYet(error.into()));
+        }
+        Err(error) => return Ok(Opened::Failed(error.into())),
     }
+    let control = Arc::new(tokio::sync::Mutex::new(control));
+    if !answers(&control).await {
+        return Ok(Opened::NotYet(anyhow::anyhow!("the daemon went away")));
+    }
+    let (from_clone, to_clone) = client.into_parts();
+    Ok(Opened::Attached(Attached {
+        from_clone,
+        to_clone,
+        control,
+    }))
+}
+
+/// Whether the daemon answers a ping on `control`.
+async fn answers(control: &Control) -> bool {
+    tokio::time::timeout(PING, async {
+        control.lock().await.request::<Ping>(()).await
+    })
+    .await
+    .is_ok_and(|answered| answered.is_ok())
+}
+
+/// Sends the clone the terminal's new size on `control`.
+async fn resize(control: Control, handle: Handle) {
+    let (cols, rows) = size();
+    let _ = control
+        .lock()
+        .await
+        .request::<Resize>(TerminalParams { handle, cols, rows })
+        .await;
+}
+
+/// How a wait for the daemon ended.
+enum Waited {
+    Back(Attached),
+    /// The clone has ended meanwhile.
+    Ended,
+    Detached,
+}
+
+/// Says that the daemon is gone and tries to attach again until it answers, dropping what is typed meanwhile, or until Ctrl+].
+async fn wait(
+    socket: &Path,
+    handle: Handle,
+    stdout: &mut Stdout,
+    typed: &mut mpsc::Receiver<Vec<u8>>,
+) -> anyhow::Result<Waited> {
+    show(stdout, WAITING).await?;
+    let mut attempt = pin!(retry(socket, handle, Duration::ZERO));
+    loop {
+        tokio::select! {
+            opened = &mut attempt => match opened? {
+                Opened::Attached(attached) => {
+                    show(stdout, CLEAR).await?;
+                    return Ok(Waited::Back(attached));
+                }
+                Opened::NotYet(_) => attempt.set(retry(socket, handle, RETRY)),
+                Opened::Failed(error) => {
+                    return match error.downcast_ref::<ClientError<AttachError>>() {
+                        Some(ClientError::Method(AttachError::Ended { .. })) => Ok(Waited::Ended),
+                        _ => Err(error),
+                    };
+                }
+            },
+            keys = typed.recv() => match keys {
+                Some(keys) if detach_at(&keys).is_none() => {}
+                _ => return Ok(Waited::Detached),
+            },
+        }
+    }
+}
+
+/// An attempt to attach after `delay`, which takes a daemon that doesn't answer within [`ATTEMPT`] as not there yet.
+async fn retry(socket: &Path, handle: Handle, delay: Duration) -> anyhow::Result<Opened> {
+    tokio::time::sleep(delay).await;
+    tokio::time::timeout(ATTEMPT, open(socket, handle))
+        .await
+        .unwrap_or_else(|_| Ok(Opened::NotYet(anyhow::anyhow!("the daemon did not answer"))))
+}
+
+/// Writes `bytes` to the terminal at once.
+async fn show(stdout: &mut Stdout, bytes: &[u8]) -> anyhow::Result<()> {
+    stdout
+        .write_all(bytes)
+        .await
+        .context("cannot write to the terminal")?;
+    stdout.flush().await.context("cannot write to the terminal")
 }
 
 /// The size of the terminal on stdin, as columns and rows, or 80x24 when it tells none.

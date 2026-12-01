@@ -3,11 +3,12 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
-use std::os::unix::net::UnixStream;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use rustix::termios::LocalModes;
 
@@ -1961,6 +1962,7 @@ fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_en
     let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
     assert!(status.success(), "{status:?}: {printed:?}");
     assert!(printed.ends_with("clone CT-0001 ended\r\n"), "{printed:?}");
+    assert!(!printed.contains("the daemon is gone"), "{printed:?}");
     assert!(cooked);
     assert_eq!(
         recorded(&node, &session, "args"),
@@ -1970,6 +1972,138 @@ fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_en
         )
     );
     wait_for_state(&node, &interactive("done"));
+}
+
+/// What the daemon's absence makes `cy attach` print.
+const WAITING: &str = "the daemon is gone; waiting for it, Ctrl+] detaches";
+
+#[test]
+fn cy_attach_waits_for_a_daemon_that_restarts_and_gets_back_to_the_same_claude() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let terminal = Terminal::attach(&node, "CT-0001", 80, 24);
+    terminal.wait_for(&format!("fake claude {session}"));
+
+    assert!(daemon.terminate().success());
+    terminal.wait_for(WAITING);
+    let _daemon = start_daemon(&node);
+    wait_until("the screen after the wait", || {
+        terminal
+            .printed()
+            .rsplit(WAITING)
+            .next()
+            .is_some_and(|after| after.contains(&format!("fake claude {session}")))
+    });
+    terminal.type_keys(b"hello\r");
+    terminal.wait_for("answered hello");
+    terminal.type_keys(b"\x1d");
+    let (status, printed, cooked) = terminal.ended();
+
+    assert!(status.success(), "{status:?}: {printed:?}");
+    let after = printed.rsplit(WAITING).next().unwrap();
+    assert!(after.starts_with("\r\n\x1b[H\x1b[2J"), "{after:?}");
+    assert!(
+        printed.ends_with("detached from CT-0001\r\n"),
+        "{printed:?}"
+    );
+    assert!(cooked);
+    assert_eq!(recorded(&node, &session, "messages"), "hello\n");
+    assert_eq!(recorded(&node, &session, "pids").lines().count(), 1);
+}
+
+#[test]
+fn ctrl_close_bracket_detaches_cy_attach_while_it_waits_for_the_daemon() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let terminal = Terminal::attach(&node, "CT-0001", 80, 24);
+    terminal.wait_for(&format!("fake claude {session}"));
+    kill(daemon);
+    terminal.wait_for(WAITING);
+
+    terminal.type_keys(b"lost\x1d");
+    let (status, printed, cooked) = terminal.ended();
+
+    assert!(status.success(), "{status:?}: {printed:?}");
+    assert!(
+        printed.ends_with(&format!(
+            "{WAITING}\r\n\x1b[?2004l\x1b[0m\x1b[?25h\r\ndetached from CT-0001\r\n"
+        )),
+        "{printed:?}"
+    );
+    assert!(cooked);
+}
+
+#[test]
+fn ctrl_close_bracket_detaches_cy_attach_at_once_while_a_daemon_that_never_answers_holds_its_attempt()
+ {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let terminal = Terminal::attach(&node, "CT-0001", 80, 24);
+    terminal.wait_for(&format!("fake claude {session}"));
+    kill(daemon);
+    terminal.wait_for(WAITING);
+    fs::remove_file(node.socket()).unwrap();
+    let silent = UnixListener::bind(node.socket()).unwrap();
+    let accepted = Arc::new(Mutex::new(Vec::new()));
+    thread::spawn({
+        let accepted = Arc::clone(&accepted);
+        move || {
+            for stream in silent.incoming() {
+                accepted.lock().unwrap().push(stream);
+            }
+        }
+    });
+    wait_until("an attempt to attach", || {
+        accepted.lock().unwrap().len() >= 2
+    });
+
+    let typed = Instant::now();
+    terminal.type_keys(b"\x1d");
+    let (status, printed, cooked) = terminal.ended();
+
+    assert!(
+        typed.elapsed() < Duration::from_secs(1),
+        "{:?}",
+        typed.elapsed()
+    );
+    assert!(status.success(), "{status:?}: {printed:?}");
+    assert!(
+        printed.ends_with("detached from CT-0001\r\n"),
+        "{printed:?}"
+    );
+    assert!(cooked);
+}
+
+#[test]
+fn cy_attach_that_waits_for_the_daemon_says_when_the_clone_ended_meanwhile() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let holder = recorded(&node, &session, "holder");
+    let terminal = Terminal::attach(&node, "CT-0001", 80, 24);
+    terminal.wait_for(&format!("fake claude {session}"));
+    kill(daemon);
+    terminal.wait_for(WAITING);
+
+    paste_into_holder(&node, "CT-0001", "/exit");
+    wait_for_gone(&holder);
+    let _daemon = start_daemon(&node);
+    let (status, printed, cooked) = terminal.ended();
+
+    assert!(status.success(), "{status:?}: {printed:?}");
+    assert!(printed.ends_with("clone CT-0001 ended\r\n"), "{printed:?}");
+    assert!(cooked);
 }
 
 #[test]
