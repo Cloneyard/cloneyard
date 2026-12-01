@@ -225,12 +225,21 @@ fn wait_for_state(node: &Node, line: &str) {
     wait_until(line, || clones(node).lines().any(|shown| shown == line));
 }
 
-fn recorded(node: &Node, session: &str, name: &str) -> String {
-    let path = claude_dir(node, "personal")
+/// Where the fake `claude` of `session` records `name`.
+fn record(node: &Node, session: &str, name: &str) -> PathBuf {
+    claude_dir(node, "personal")
         .join("clones")
         .join(session)
-        .join(name);
-    wait_until(&format!("{}", path.display()), || path.exists());
+        .join(name)
+}
+
+/// What the fake `claude` of `session` recorded as `name`, once it has written something there.
+fn recorded(node: &Node, session: &str, name: &str) -> String {
+    let path = record(node, session, name);
+    // The fake creates a file before it writes to it.
+    wait_until(&format!("{}", path.display()), || {
+        fs::metadata(&path).is_ok_and(|metadata| metadata.len() > 0)
+    });
     fs::read_to_string(path).unwrap()
 }
 
@@ -788,7 +797,10 @@ git log -1 --format=%s > "$out/commit"
     let session = field(&show(&node, "CT-0001"), "session");
     assert_eq!(recorded(&node, &session, "commit"), "build\n");
     for (read, error) in [("env", "env-error"), ("key", "key-error")] {
-        assert_eq!(recorded(&node, &session, read), "");
+        assert_eq!(
+            fs::read_to_string(record(&node, &session, read)).unwrap(),
+            ""
+        );
         let error = recorded(&node, &session, error);
         assert!(error.contains("Permission denied"), "{error}");
     }
