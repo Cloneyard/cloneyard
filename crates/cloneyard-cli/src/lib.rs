@@ -62,6 +62,9 @@ enum Command {
         /// The clone's spool, which gets each state the program reports
         #[arg(long)]
         spool: PathBuf,
+        /// The file that gets the program's exit code once it has ended, before the socket goes
+        #[arg(long)]
+        exit: Option<PathBuf>,
         /// The width of the PTY
         #[arg(long)]
         cols: u16,
@@ -213,10 +216,19 @@ pub fn run() -> ExitCode {
         Command::Holder {
             socket,
             spool,
+            exit,
             cols,
             rows,
             command,
-        } => return holder::run(&socket, &spool, Size { cols, rows }, &command),
+        } => {
+            return holder::run(
+                &socket,
+                &spool,
+                exit.as_deref(),
+                Size { cols, rows },
+                &command,
+            );
+        }
         Command::Hook { event } => return hook::run(&event),
         Command::Ping => ping::run(),
         Command::Project {

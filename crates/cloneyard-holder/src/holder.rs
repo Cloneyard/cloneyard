@@ -52,6 +52,7 @@ pub struct Holder {
     group: Pid,
     reader: OwnedReadPty,
     shared: Arc<Shared>,
+    exit: Option<PathBuf>,
 }
 
 struct Shared {
@@ -122,7 +123,17 @@ impl Holder {
                     clients: Vec::new(),
                 }),
             }),
+            exit: None,
         })
+    }
+
+    /// Leaves the program's exit code in `file` once it has ended, before the socket goes, so whoever finds no socket finds the code.
+    #[must_use]
+    pub fn exit_code_in(self, file: PathBuf) -> Self {
+        Self {
+            exit: Some(file),
+            ..self
+        }
     }
 
     /// Serves the socket and hands each report the program makes about itself to `sink`, in order, until the program has ended and its output is drained; then removes the socket and gives how the program ended. Once `terminate` completes, the program's process group gets SIGTERM.
@@ -142,6 +153,7 @@ impl Holder {
             group,
             reader,
             shared,
+            exit,
         } = self;
         let router = Arc::new(router(&shared));
         let mut reading = tokio::spawn(read(reader, Arc::clone(&shared), sink));
@@ -170,6 +182,9 @@ impl Holder {
         if tokio::time::timeout(DRAIN, &mut reading).await.is_err() {
             reading.abort();
         }
+        if let (Some(file), Ok(status)) = (&exit, &status) {
+            leave(file, exit_code(*status));
+        }
         drop(listener);
         let _ = fs::remove_file(&socket);
         shared.output().clients.clear();
@@ -188,6 +203,17 @@ pub fn exit_code(status: ExitStatus) -> i32 {
     status
         .code()
         .unwrap_or_else(|| 128 + status.signal().unwrap_or_default())
+}
+
+/// Writes `code` into `file` through a temporary file next to it, so a reader never finds half of it.
+fn leave(file: &Path, code: i32) {
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    let temporary = file.with_file_name(format!(".{name}.tmp"));
+    let written =
+        fs::write(&temporary, format!("{code}\n")).and_then(|()| fs::rename(&temporary, file));
+    if let Err(error) = written {
+        eprintln!("cannot write {}: {error}", file.display());
+    }
 }
 
 fn signal(group: Pid, signal: Signal) {
@@ -730,6 +756,39 @@ echo from-the-program"#,
         }
 
         assert_eq!(codes, [3, 137]);
+    }
+
+    #[tokio::test]
+    async fn the_exit_code_is_in_its_file_before_the_socket_goes() {
+        let dir = TempDir::new().unwrap();
+        let exit = dir.path().join("holder.exit");
+        let socket = dir.path().join("holder.sock");
+        let mut sh = Command::new("sh");
+        sh.arg("-c")
+            .arg(r#"while [ ! -e "$DIR/go" ]; do sleep 0.01; done; exit 3"#)
+            .env("DIR", dir.path());
+        let holder = {
+            let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
+            Holder::start(&socket, SIZE, sh).unwrap()
+        };
+        let task = tokio::spawn(
+            holder
+                .exit_code_in(exit.clone())
+                .serve(|_| {}, std::future::pending()),
+        );
+        std::fs::write(dir.path().join("go"), "").unwrap();
+
+        let found = tokio::task::spawn_blocking(move || {
+            while socket.exists() {
+                std::hint::spin_loop();
+            }
+            std::fs::read_to_string(&exit).ok()
+        })
+        .await
+        .unwrap();
+
+        assert_eq!(found.as_deref(), Some("3\n"));
+        assert_eq!(exit_code(task.await.unwrap().unwrap()), 3);
     }
 
     #[test]

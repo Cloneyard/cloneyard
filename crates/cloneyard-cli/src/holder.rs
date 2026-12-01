@@ -8,9 +8,15 @@ use cloneyard_daemon::spool;
 use cloneyard_holder::{Holder, Report, Size, exit_code};
 use tokio::signal::unix::{SignalKind, signal};
 
-/// Holds `command` on a PTY of `size`, serves it on `socket` and writes each state it reports into `spool`; prints `ready` once the socket listens, and exits with the program's code.
-pub(crate) fn run(socket: &Path, spool: &Path, size: Size, command: &[OsString]) -> ExitCode {
-    match hold(socket, spool, size, command) {
+/// Holds `command` on a PTY of `size`, serves it on `socket` and writes each state it reports into `spool`; prints `ready` once the socket listens, leaves the program's code in `exit` when given, and exits with it.
+pub(crate) fn run(
+    socket: &Path,
+    spool: &Path,
+    exit: Option<&Path>,
+    size: Size,
+    command: &[OsString],
+) -> ExitCode {
+    match hold(socket, spool, exit, size, command) {
         Ok(code) => ExitCode::from(u8::try_from(code).unwrap_or(u8::MAX)),
         Err(error) => {
             eprintln!("error: {error:#}");
@@ -19,7 +25,13 @@ pub(crate) fn run(socket: &Path, spool: &Path, size: Size, command: &[OsString])
     }
 }
 
-fn hold(socket: &Path, spool: &Path, size: Size, command: &[OsString]) -> anyhow::Result<i32> {
+fn hold(
+    socket: &Path,
+    spool: &Path,
+    exit: Option<&Path>,
+    size: Size,
+    command: &[OsString],
+) -> anyhow::Result<i32> {
     let (program, args) = command.split_first().context("no program to hold")?;
     let mut program = process::Command::new(program);
     program.args(args);
@@ -29,7 +41,10 @@ fn hold(socket: &Path, spool: &Path, size: Size, command: &[OsString]) -> anyhow
         .context("cannot start the tokio runtime")?;
     runtime.block_on(async {
         let mut terminate = signal(SignalKind::terminate()).context("cannot handle SIGTERM")?;
-        let holder = Holder::start(socket, size, program)?;
+        let mut holder = Holder::start(socket, size, program)?;
+        if let Some(exit) = exit {
+            holder = holder.exit_code_in(exit.to_owned());
+        }
         let mut stdout = io::stdout();
         writeln!(stdout, "ready")
             .and_then(|()| stdout.flush())

@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 mod common;
 
-/// `cy holder` of `sh -c script` on an 80x24 PTY, with its socket and spool in the node's home.
+/// `cy holder` of `sh -c script` on an 80x24 PTY, with its socket, spool and exit file in the node's home.
 fn holder(node: &Node, script: &str) -> Command {
     let home = node.home.path();
     fs::create_dir_all(home.join("spool")).unwrap();
@@ -16,14 +16,17 @@ fn holder(node: &Node, script: &str) -> Command {
         .arg(home.join("holder.sock"))
         .arg("--spool")
         .arg(home.join("spool"))
+        .arg("--exit")
+        .arg(home.join("holder.exit"))
         .args(["--cols", "80", "--rows", "24", "--", "sh", "-c", script]);
     cy
 }
 
 #[test]
-fn cy_holder_says_ready_writes_each_state_into_the_spool_in_order_and_exits_with_the_programs_code()
-{
+fn cy_holder_says_ready_writes_each_state_into_the_spool_in_order_and_exits_with_the_programs_code_also_in_its_exit_file()
+ {
     let node = Node::new();
+    let exit = node.home.path().join("holder.exit");
 
     let output = holder(
         &node,
@@ -59,6 +62,7 @@ exit 3",
         ]
     );
     assert!(!node.home.path().join("holder.sock").exists());
+    assert_eq!(fs::read_to_string(&exit).unwrap(), "3\n");
 }
 
 #[test]
