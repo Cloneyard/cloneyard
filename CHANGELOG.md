@@ -30,5 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clones outlive a restart of the daemon: an idle clone stays `idle` and starts again on its session at its next message, one in a turn is `error` with the reason, and the daemon ends the clone processes that a killed daemon left running ([#35](https://github.com/Cloneyard/cloneyard/issues/35)).
 - `cy clone run --interactive` runs Claude Code's own terminal interface in a holder of Cloneyard's own, in the clone's checkout and sandbox, with the prompt optional, and its state follows what Claude Code reports to the terminal ([#36](https://github.com/Cloneyard/cloneyard/issues/36)).
 - `cy attach <handle>` shows an interactive clone in your terminal, starting it again when it has no process, and Ctrl+] detaches; `cy clone send` pastes a message into it ([#36](https://github.com/Cloneyard/cloneyard/issues/36)).
+- Interactive clones outlive a restart or an upgrade of the daemon, each holder in a systemd user scope of its own, and the next daemon takes them over, also in a turn ([#37](https://github.com/Cloneyard/cloneyard/issues/37)).
+- `cy attach` waits for a daemon that went away and attaches again once it is back ([#37](https://github.com/Cloneyard/cloneyard/issues/37)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
