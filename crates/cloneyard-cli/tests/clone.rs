@@ -1452,6 +1452,60 @@ fn clone_run_interactive_fails_with_the_last_line_the_holder_logged_when_it_does
 }
 
 #[test]
+fn with_a_user_manager_the_holder_runs_in_a_systemd_scope_of_its_own_until_the_clone_stops() {
+    let node = Node::new();
+    let Some(bus) = env::var_os("DBUS_SESSION_BUS_ADDRESS") else {
+        eprintln!("skipped: no DBUS_SESSION_BUS_ADDRESS");
+        return;
+    };
+    let scopes = Command::new("systemd-run")
+        .args(["--user", "--scope", "--quiet", "--collect", "--", "true"])
+        .env_clear()
+        .env("XDG_RUNTIME_DIR", node.home.path())
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus)
+        .env("PATH", env::var_os("PATH").unwrap_or_default())
+        .output();
+    if !scopes.as_ref().is_ok_and(|output| output.status.success()) {
+        eprintln!("skipped: systemd-run --user --scope fails: {scopes:?}");
+        return;
+    }
+    fake_claude(&node, LOG_IN);
+    let repo = repo_with_commit(&node.home.path().join("app"));
+    let mut daemon = node.cy("daemon");
+    daemon
+        .env("PATH", bin_path(&node))
+        .env("CY", env!("CARGO_BIN_EXE_cy"))
+        .env("DBUS_SESSION_BUS_ADDRESS", &bus);
+    let daemon = node.spawn(daemon);
+    stdout_of_success(&project_add(&node, &repo));
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let holder = recorded(&node, &session, "holder");
+
+    let cgroup = fs::read_to_string(format!("/proc/{}/cgroup", holder.trim())).unwrap();
+
+    let ours = fs::read_to_string(format!("/proc/{}/cgroup", daemon.0.id())).unwrap();
+    let unit = cgroup.trim_end().rsplit('/').next().unwrap().to_owned();
+    let (name, kind) = unit.rsplit_once('.').unwrap();
+    assert!(
+        name.starts_with("cloneyard-ct-0001-") && kind == "scope",
+        "{cgroup}"
+    );
+    assert_ne!(cgroup, ours);
+    stdout_of_success(&node.cy("clone").args(["stop", "CT-0001"]).output().unwrap());
+    wait_until(&format!("{unit} to go"), || {
+        !Command::new("systemctl")
+            .args(["--user", "is-active", "--quiet", &unit])
+            .status()
+            .unwrap()
+            .success()
+    });
+}
+
+#[test]
 fn clone_run_without_a_prompt_needs_interactive() {
     let (node, _repo, _daemon) = node_with_project_and_account();
 

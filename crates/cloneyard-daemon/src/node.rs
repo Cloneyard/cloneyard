@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use cloneyard_store::Store;
+use tokio::sync::OnceCell;
 use ulid::Ulid;
 
 use crate::leftover;
@@ -10,6 +11,7 @@ use crate::otlp::Tokens;
 use crate::paths;
 use crate::process::{self, Processes};
 use crate::sandbox::Sandboxing;
+use crate::scope::Holders;
 use crate::spool::{self, Spools};
 
 /// The state of the node that the handlers share: its id, its database, its data dir, how it sandboxes its clones, their processes, the program their hooks run and where their telemetry goes.
@@ -27,9 +29,28 @@ pub(crate) struct Node {
     /// The port on `127.0.0.1` of the receiver of the clones' telemetry.
     pub(crate) telemetry_port: u16,
     pub(crate) tokens: Tokens,
+    /// Where the holders start, which the daemon finds out at its first interactive start.
+    pub(crate) holders: OnceCell<Holders>,
 }
 
 impl Node {
+    /// Where the holders start, which the first call finds out and logs.
+    pub(crate) async fn holders(&self) -> &Holders {
+        self.holders
+            .get_or_init(|| async {
+                let holders = Holders::find().await;
+                match &holders {
+                    Holders::InScopes => tracing::info!("holders run in systemd scopes of their own"),
+                    Holders::InSessions { reason } => tracing::warn!(
+                        reason,
+                        "holders run only in sessions of their own, as systemd-run --user --scope fails"
+                    ),
+                }
+                holders
+            })
+            .await
+    }
+
     /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing, ends the clone processes that `runtime_dir` records as left behind, takes the hook events the clones' spools hold and then cuts the turns that are still open, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
     pub(crate) async fn open(
         data_dir: &Path,
@@ -74,6 +95,7 @@ impl Node {
             spools,
             telemetry_port,
             tokens: Tokens::default(),
+            holders: OnceCell::new(),
         })
     }
 }

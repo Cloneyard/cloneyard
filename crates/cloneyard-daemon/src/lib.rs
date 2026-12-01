@@ -13,6 +13,7 @@ mod project;
 mod router;
 mod run;
 mod sandbox;
+mod scope;
 pub mod spool;
 mod usage;
 

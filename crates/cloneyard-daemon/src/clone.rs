@@ -29,7 +29,7 @@ use uuid::Uuid;
 use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::sandbox::{self, Sandboxing};
-use crate::{paths, spool};
+use crate::{paths, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -282,13 +282,14 @@ async fn hold(
     let claude = interactive::command(account_dir, session, &settings, prompt);
     let (claude, clone_dir) = prepare(node, clone, account_dir, claude).await?;
     let files = paths::holder(&node.runtime_dir, clone.handle);
-    let mut holder = Command::from(cloneyard_holder::command(
-        Path::new(sandbox::ENTER),
+    let holder = cloneyard_holder::command(
+        &scope::daemon_binary(),
         &files.socket,
         &spool::dir(clone_dir),
         TERMINAL,
         claude.as_std(),
-    ));
+    );
+    let mut holder = Command::from(node.holders().await.start(clone.handle, holder));
     let log = File::options()
         .create(true)
         .write(true)
