@@ -43,7 +43,7 @@ A repo inside `/tmp` can't be hidden from a clone, so a clone of it ends `error`
 - the daemon's environment, except `ANTHROPIC_*`, `CLAUDE*` and `OTEL_*`
 - the files other processes keep in `/tmp`
 
-An interactive clone's `claude` runs in the sandbox on a terminal that its holder keeps outside it. The holder's socket lies in `holders/` in the daemon's runtime directory, which no clone can write.
+An interactive clone's `claude` runs in the sandbox on a terminal that its holder keeps outside it. The holder's socket lies in `holders/` in the daemon's runtime directory, with the clones' telemetry tokens, so no clone can write there or read a file there.
 
 Claude Code's own sandbox is off in clones, since its `bwrap` needs to mount, which Landlock forbids. A clone runs `claude` with `--settings '{"sandbox":{"enabled":false}}'` and `DISABLE_AUTOUPDATER=1`.
 
