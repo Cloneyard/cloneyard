@@ -122,11 +122,13 @@ mod tests {
     use std::process::Stdio;
     use std::time::Duration;
 
+    use rustix::process::{Pid, Signal};
     use tempfile::TempDir;
     use tokio::process::{Child, Command};
     use ulid::Ulid;
 
     use super::{end, forget, record, stat};
+    use crate::process;
 
     fn sh(dir: &TempDir, script: &str) -> Child {
         Command::new("sh")
@@ -137,6 +139,18 @@ mod tests {
             .process_group(0)
             .spawn()
             .unwrap()
+    }
+
+    /// Ends `child` with the processes its shell started, which a kill of the shell alone leaves running.
+    async fn stop(mut child: Child) {
+        if let Some(group) = child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .and_then(Pid::from_raw)
+        {
+            process::signal(group, Signal::KILL);
+        }
+        child.wait().await.unwrap();
     }
 
     async fn wait_for(path: &Path) {
@@ -161,7 +175,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let records = dir.path().join("run/processes");
         let clone = Ulid::generate();
-        let mut child = sh(&dir, "sleep 1000");
+        let child = sh(&dir, "sleep 1000");
         let pid = child.id().unwrap();
 
         record(&records, clone, pid).unwrap();
@@ -172,7 +186,7 @@ mod tests {
         forget(&records, clone);
         assert_eq!(written, format!("{pid} {started}\n"));
         assert_eq!(names(&records), Vec::<String>::new());
-        child.kill().await.unwrap();
+        stop(child).await;
     }
 
     #[tokio::test]
@@ -232,7 +246,7 @@ mod tests {
         assert_eq!(ended, 0);
         assert_eq!(names(&records), Vec::<String>::new());
         assert_eq!(child.try_wait().unwrap(), None);
-        child.kill().await.unwrap();
+        stop(child).await;
     }
 
     #[tokio::test]
