@@ -14,7 +14,7 @@ use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 use tokio::io::unix::AsyncFd;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader, Interest};
 use tokio::process::{Child, ChildStdin};
-use tokio::sync::{OwnedMutexGuard, watch};
+use tokio::sync::{Notify, OwnedMutexGuard, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use ulid::Ulid;
@@ -40,6 +40,8 @@ struct Running {
     /// Why the daemon ends the process, once it does.
     ending: Option<Ending>,
     ended: watch::Receiver<bool>,
+    /// Tells the watcher of a holder to stop watching it and leave it running.
+    release: Arc<Notify>,
 }
 
 /// How a clone's process takes its next message.
@@ -60,7 +62,7 @@ const PASTE: Duration = Duration::from_secs(5);
 enum Ending {
     /// On request, which leaves the clone `stopped`.
     Stop,
-    /// With the daemon, which cuts the clone's turn when it is in one.
+    /// With the daemon, which cuts the turn of a headless clone when it is in one.
     Shutdown,
 }
 
@@ -128,9 +130,18 @@ impl Processes {
         true
     }
 
-    /// Ends the process groups of all clones the way `stop` does; a clone in a turn ends `error`, and any other keeps its state.
+    /// Lets go of the holders, which keep running for the next daemon, and ends the process groups of the other clones the way `stop` does; such a clone in a turn ends `error`, and any other keeps its state.
     pub(crate) async fn shutdown(&self, grace: Duration) {
-        let ids: Vec<Ulid> = self.lock().keys().copied().collect();
+        let mut released = Vec::new();
+        let mut ids = Vec::new();
+        for (id, running) in self.lock().iter() {
+            if matches!(running.takes, Takes::Paste(_)) {
+                running.release.notify_one();
+                released.push(running.ended.clone());
+            } else {
+                ids.push(*id);
+            }
+        }
         let endings: Vec<_> = ids
             .into_iter()
             .filter_map(|id| self.begin_end(id, Ending::Shutdown))
@@ -141,6 +152,9 @@ impl Processes {
         let deadline = Instant::now() + grace;
         for ending in endings {
             finish(ending, deadline).await;
+        }
+        for mut ended in released {
+            let _ = ended.wait_for(|ended| *ended).await;
         }
     }
 
@@ -224,7 +238,7 @@ pub(crate) fn watch(
     let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
     let takes = Takes::Stdin(Arc::clone(&input));
     let done = match child.id() {
-        Some(pid) => register(node, id, handle, pid, takes),
+        Some(pid) => register(node, id, handle, pid, takes).0,
         None => watch::channel(false).0,
     };
     let node = Arc::clone(node);
@@ -274,12 +288,21 @@ pub(crate) fn watch_exit(
     exited: AsyncFd<OwnedFd>,
     files: paths::Holder,
 ) -> JoinHandle<()> {
-    let done = register(node, id, handle, pid, Takes::Paste(files.socket.clone()));
+    let (done, release) = register(node, id, handle, pid, Takes::Paste(files.socket.clone()));
     let node = Arc::clone(node);
     tokio::spawn(async move {
-        let _ = exited.readable().await;
-        let left = left_by_holder(&files);
-        ended(node, id, handle, left, done).await;
+        tokio::select! {
+            _ = exited.readable() => {
+                let left = left_by_holder(&files);
+                ended(node, id, handle, left, done).await;
+            }
+            () = release.notified() => {
+                tracing::info!(%handle, "left the holder of a clone running");
+                node.processes.lock().remove(&id);
+                drop(node);
+                let _ = done.send(true);
+            }
+        }
     })
 }
 
@@ -326,9 +349,16 @@ pub(crate) fn last_line(log: &Path) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-/// Records `pid`, the process of clone `id`, in the runtime dir and among the running ones, and gives what tells that it has ended.
-fn register(node: &Node, id: Ulid, handle: Handle, pid: u32, takes: Takes) -> watch::Sender<bool> {
+/// Records `pid`, the process of clone `id`, in the runtime dir and among the running ones, and gives what tells that it has ended and what lets go of it.
+fn register(
+    node: &Node,
+    id: Ulid,
+    handle: Handle,
+    pid: u32,
+    takes: Takes,
+) -> (watch::Sender<bool>, Arc<Notify>) {
     let (done, ended) = watch::channel(false);
+    let release = Arc::new(Notify::new());
     if let Err(error) = leftover::record(&node.processes.records, id, pid) {
         tracing::warn!(%handle, error = format!("{error:#}"), "cannot record the process of a clone");
     }
@@ -340,10 +370,11 @@ fn register(node: &Node, id: Ulid, handle: Handle, pid: u32, takes: Takes) -> wa
                 takes,
                 ending: None,
                 ended,
+                release: Arc::clone(&release),
             },
         );
     }
-    done
+    (done, release)
 }
 
 /// What the end of a clone's process leaves the clone in when the daemon didn't end it.
@@ -484,12 +515,13 @@ mod tests {
     use cloneyard_api::clone::{Clone, Mode, State};
     use cloneyard_provider_claude::headless;
     use cloneyard_store::NewClone;
+    use rustix::process::{Pid, Signal};
     use tempfile::TempDir;
     use tokio::process::{Child, Command};
     use tokio::task::JoinHandle;
     use ulid::Ulid;
 
-    use super::{watch, watch_holder};
+    use super::{signal, watch, watch_holder};
     use crate::node::Node;
     use crate::router::tests::open_node;
     use crate::{paths, spool};
@@ -1006,6 +1038,33 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn shutdown_leaves_a_holder_running_with_its_record_and_its_clone_in_its_turn() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let clone = add_clone(&node).await;
+        let files = paths::Holder {
+            socket: dir.path().join("CT-0001.sock"),
+            log: dir.path().join("CT-0001.log"),
+            exit: dir.path().join("CT-0001.exit"),
+            token: dir.path().join("CT-0001.token"),
+        };
+        let mut child = sh(&dir, "sleep 1000");
+        let pid = child.id().unwrap();
+        let task = watch_holder(&node, clone.id, clone.handle, pid, files).unwrap();
+
+        node.processes.shutdown(Duration::from_secs(5)).await;
+
+        ended(task).await;
+        let record = dir.path().join("run/processes").join(clone.id.to_string());
+        assert_eq!(child.try_wait().unwrap(), None);
+        assert!(record.exists());
+        assert_eq!(shown(&node, &clone).await.state, State::Working);
+        let group = Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
+        signal(group, Signal::KILL);
+        child.wait().await.unwrap();
     }
 
     #[tokio::test]

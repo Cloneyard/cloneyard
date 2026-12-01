@@ -1396,28 +1396,6 @@ fn clone_stop_ends_the_holder_of_an_interactive_clone_and_its_claude() {
     );
 }
 
-#[test]
-fn an_interactive_clone_in_a_turn_when_the_daemon_gets_sigterm_is_error_with_the_reason() {
-    let (node, _repo, daemon) = node_with_project_and_account();
-    fake_interactive(&node);
-    fs::write(node.home.path().join("hold"), "").unwrap();
-    stdout_of_success(&run_interactive(&node, Some("Work")));
-    let session = field(&show(&node, "CT-0001"), "session");
-    recorded(&node, &session, "messages");
-    let holder = recorded(&node, &session, "holder");
-
-    let status = daemon.terminate();
-    let _daemon = start_daemon(&node);
-
-    assert!(status.success(), "{status:?}");
-    wait_for_gone(&holder);
-    assert_eq!(clones(&node), format!("{}\n", interactive("error")));
-    assert_eq!(
-        field(&show(&node, "CT-0001"), "reason"),
-        "the daemon stopped during its turn"
-    );
-}
-
 /// Kills the daemon, which leaves its clones running.
 fn kill(mut daemon: Daemon) {
     daemon.0.kill().unwrap();
@@ -1453,8 +1431,8 @@ fn holder_files(node: &Node) -> Vec<String> {
     names
 }
 
-#[test]
-fn an_interactive_clone_in_a_turn_outlives_a_killed_daemon_and_the_next_one_takes_it_over() {
+/// Runs an interactive clone in a turn, stops its daemon with `stop` and starts another, which takes the clone over with its `claude`: `cy clones`, `cy clone send` and `cy attach` reach it.
+fn outlives(stop: impl FnOnce(Daemon)) {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_interactive(&node);
     let hold = node.home.path().join("hold");
@@ -1465,7 +1443,7 @@ fn an_interactive_clone_in_a_turn_outlives_a_killed_daemon_and_the_next_one_take
     let claude = recorded(&node, &session, "pids");
     let holder = recorded(&node, &session, "holder");
 
-    kill(daemon);
+    stop(daemon);
     let _daemon = start_daemon(&node);
 
     assert!(Path::new("/proc").join(holder.trim()).exists());
@@ -1488,6 +1466,16 @@ fn an_interactive_clone_in_a_turn_outlives_a_killed_daemon_and_the_next_one_take
     terminal.type_keys(b"\x1d");
     let (status, printed, _) = terminal.ended();
     assert!(status.success(), "{status:?}: {printed:?}");
+}
+
+#[test]
+fn an_interactive_clone_in_a_turn_outlives_a_killed_daemon_and_the_next_one_takes_it_over() {
+    outlives(kill);
+}
+
+#[test]
+fn an_interactive_clone_in_a_turn_outlives_a_stopped_daemon_and_the_next_one_takes_it_over() {
+    outlives(|daemon| assert!(daemon.terminate().success()));
 }
 
 #[test]
@@ -1551,14 +1539,9 @@ fn an_interactive_clone_whose_claude_is_killed_in_a_turn_while_the_daemon_is_dow
     let holder = recorded(&node, &session, "holder");
     kill(daemon);
 
-    let killed = Command::new("kill")
-        .args(["-KILL", claude.trim()])
-        .status()
-        .unwrap();
-    wait_for_gone(&holder);
+    end_claude(&claude, &holder);
     let _daemon = start_daemon(&node);
 
-    assert!(killed.success());
     assert_eq!(clones(&node), format!("{}\n", interactive("error")));
     assert_eq!(
         field(&show(&node, "CT-0001"), "reason"),
@@ -1756,17 +1739,16 @@ fn clone_send_refuses_an_interactive_clone_in_a_turn() {
 }
 
 #[test]
-fn clone_send_to_an_interactive_clone_after_a_daemon_restart_resumes_its_session_with_the_message()
-{
-    let (node, _repo, daemon) = node_with_project_and_account();
+fn clone_send_to_an_interactive_clone_whose_claude_ended_between_its_turns_resumes_its_session_with_the_message()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
     fake_interactive(&node);
     stdout_of_success(&run_interactive(&node, None));
     wait_for_state(&node, &interactive("idle"));
     let session = field(&show(&node, "CT-0001"), "session");
     let first = recorded(&node, &session, "pids");
-    assert!(daemon.terminate().success());
-    wait_for_gone(&first);
-    let _daemon = start_daemon(&node);
+    let holder = recorded(&node, &session, "holder");
+    end_claude(&first, &holder);
 
     let sent = stdout_of_success(&send(&node, "CT-0001", "Again"));
 
@@ -1786,6 +1768,16 @@ fn clone_send_to_an_interactive_clone_after_a_daemon_restart_resumes_its_session
             cloneyard_provider_claude::settings(cy.to_str().unwrap(), true)
         )
     );
+}
+
+/// Kills `claude` and waits until its holder has ended with it.
+fn end_claude(claude: &str, holder: &str) {
+    let killed = Command::new("kill")
+        .args(["-KILL", claude.trim()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    wait_for_gone(holder);
 }
 
 #[test]
@@ -1951,15 +1943,15 @@ fn a_second_cy_attach_of_another_size_gets_the_modes_and_the_whole_screen_and_fo
 
 #[test]
 fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_ends() {
-    let (node, _repo, daemon) = node_with_project_and_account();
+    let (node, _repo, _daemon) = node_with_project_and_account();
     fake_interactive(&node);
     stdout_of_success(&run_interactive(&node, None));
     wait_for_state(&node, &interactive("idle"));
     let session = field(&show(&node, "CT-0001"), "session");
     let first = recorded(&node, &session, "pids");
-    assert!(daemon.terminate().success());
-    wait_for_gone(&first);
-    let _daemon = start_daemon(&node);
+    let holder = recorded(&node, &session, "holder");
+    end_claude(&first, &holder);
+    wait_for_state(&node, &interactive("idle"));
 
     let terminal = Terminal::attach(&node, "CT-0001", 80, 24);
     terminal.wait_for(&format!("fake claude {session}"));
