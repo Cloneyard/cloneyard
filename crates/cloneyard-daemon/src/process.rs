@@ -8,9 +8,11 @@ use std::time::Duration;
 
 use cloneyard_api::clone::{Handle, State};
 use cloneyard_provider_claude::headless::{self, Event, Outcome};
+use rustix::fd::OwnedFd;
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal, kill_process_group};
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader};
+use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
+use tokio::io::unix::AsyncFd;
+use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader, Interest};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{OwnedMutexGuard, watch};
 use tokio::task::JoinHandle;
@@ -220,7 +222,11 @@ pub(crate) fn watch(
     sessions: Vec<String>,
 ) -> JoinHandle<()> {
     let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
-    let done = register(node, id, handle, &child, Takes::Stdin(Arc::clone(&input)));
+    let takes = Takes::Stdin(Arc::clone(&input));
+    let done = match child.id() {
+        Some(pid) => register(node, id, handle, pid, takes),
+        None => watch::channel(false).0,
+    };
     let node = Arc::clone(node);
     tokio::spawn(async move {
         if !write(&input, &prompt).await {
@@ -233,23 +239,60 @@ pub(crate) fn watch(
     })
 }
 
-/// Watches `child`, the holder of interactive clone `id`, whose files are `files`, until it ends, and then records how: `done` after exit code 0, which `/exit` gives.
+/// Watches holder `pid` of interactive clone `id`, whose files are `files`, through a pidfd, until it ends, and then records how: `done` after exit code 0 in its exit file, which `/exit` gives.
 pub(crate) fn watch_holder(
     node: &Arc<Node>,
     id: Ulid,
     handle: Handle,
-    mut child: Child,
+    pid: u32,
     files: paths::Holder,
-) -> JoinHandle<()> {
-    let done = register(node, id, handle, &child, Takes::Paste(files.socket));
+) -> Result<JoinHandle<()>, String> {
+    let exited = i32::try_from(pid)
+        .ok()
+        .and_then(Pid::from_raw)
+        .ok_or_else(|| format!("{pid} is no pid"))
+        .and_then(|pid| {
+            pidfd_open(pid, PidfdFlags::empty())
+                .map_err(io::Error::from)
+                .and_then(exit_of)
+                .map_err(|error| format!("cannot watch the holder {pid}: {error}"))
+        })?;
+    let done = register(node, id, handle, pid, Takes::Paste(files.socket.clone()));
     let node = Arc::clone(node);
-    tokio::spawn(async move {
-        let status = child.wait().await;
-        let left = match status {
-            Ok(status) if status.success() => Left::Done,
-            status => Left::Cut(ended_with(status, last_line(&files.log).as_deref())),
-        };
+    Ok(tokio::spawn(async move {
+        let _ = exited.readable().await;
+        let left = left_by_holder(&files);
         ended(node, id, handle, left, done).await;
+    }))
+}
+
+/// What becomes readable once the process of `pidfd` has ended.
+#[expect(
+    deprecated,
+    reason = "AsyncFd::with_interest is sound for an OwnedFd, which keeps its descriptor open until it drops, and its replacement is unsafe"
+)]
+fn exit_of(pidfd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
+    AsyncFd::with_interest(pidfd, Interest::READABLE)
+}
+
+/// What a holder that has ended leaves its clone in, by the exit code of `claude` in its exit file, which it then removes.
+fn left_by_holder(files: &paths::Holder) -> Left {
+    let code = fs::read_to_string(&files.exit)
+        .ok()
+        .and_then(|text| text.trim().parse::<i32>().ok());
+    if let Err(error) = fs::remove_file(&files.exit)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        tracing::warn!(file = %files.exit.display(), %error, "cannot remove an exit file");
+    }
+    let ended = match code {
+        Some(0) => return Left::Done,
+        Some(code) => format!("claude ended (exit code {code})"),
+        None => "the holder ended without the exit code of claude".to_owned(),
+    };
+    Left::Cut(match last_line(&files.log) {
+        Some(line) => format!("{ended}: {line}"),
+        None => ended,
     })
 }
 
@@ -264,25 +307,13 @@ pub(crate) fn last_line(log: &Path) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-/// Records `child`, the process of clone `id`, in the runtime dir and among the running ones, and gives what tells that it has ended.
-fn register(
-    node: &Node,
-    id: Ulid,
-    handle: Handle,
-    child: &Child,
-    takes: Takes,
-) -> watch::Sender<bool> {
+/// Records `pid`, the process of clone `id`, in the runtime dir and among the running ones, and gives what tells that it has ended.
+fn register(node: &Node, id: Ulid, handle: Handle, pid: u32, takes: Takes) -> watch::Sender<bool> {
     let (done, ended) = watch::channel(false);
-    if let Some(pid) = child.id()
-        && let Err(error) = leftover::record(&node.processes.records, id, pid)
-    {
+    if let Err(error) = leftover::record(&node.processes.records, id, pid) {
         tracing::warn!(%handle, error = format!("{error:#}"), "cannot record the process of a clone");
     }
-    if let Some(group) = child
-        .id()
-        .and_then(|pid| i32::try_from(pid).ok())
-        .and_then(Pid::from_raw)
-    {
+    if let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
         node.processes.lock().insert(
             id,
             Running {
@@ -405,18 +436,6 @@ fn cut_short(status: io::Result<ExitStatus>, stderr: Option<&str>) -> String {
     }
 }
 
-/// Why the holder of an interactive clone ended, which ends with its `claude`.
-fn ended_with(status: io::Result<ExitStatus>, stderr: Option<&str>) -> String {
-    let ended = match status {
-        Ok(status) => format!("claude ended ({status})"),
-        Err(error) => format!("cannot wait for the holder: {error}"),
-    };
-    match stderr {
-        Some(line) => format!("{ended}: {line}"),
-        None => ended,
-    }
-}
-
 /// Records `reason` as the end of the turn of clone `id`, when it is in one.
 async fn cut(node: &Node, id: Ulid, handle: Handle, reason: String) {
     match node.store.cut_turn(id, reason.clone()).await {
@@ -451,10 +470,10 @@ mod tests {
     use tokio::task::JoinHandle;
     use ulid::Ulid;
 
-    use super::watch;
+    use super::{watch, watch_holder};
     use crate::node::Node;
     use crate::router::tests::open_node;
-    use crate::spool;
+    use crate::{paths, spool};
 
     const INIT: &str = r#"echo '{"type":"system","subtype":"init","session_id":"s1"}'"#;
     const RESULT: &str =
@@ -907,6 +926,64 @@ mod tests {
                     Some("the daemon stopped during its turn".to_owned())
                 ),
                 (State::Idle, None),
+            ]
+        );
+    }
+
+    /// How a working interactive clone ends whose holder writes `exit`, when given, into its exit file and `log` into its log, then ends.
+    async fn held(dir: &TempDir, exit: Option<&str>, log: &str) -> (Option<String>, Clone) {
+        let node = open_node(dir).await;
+        let clone = add_clone(&node).await;
+        let files = paths::Holder {
+            socket: dir.path().join("CT-0001.sock"),
+            log: dir.path().join("CT-0001.log"),
+            exit: dir.path().join("CT-0001.exit"),
+        };
+        std::fs::write(&files.log, log).unwrap();
+        let exit_file = files.exit.clone();
+        let script = match exit {
+            Some(code) => format!("printf '{code}\\n' > \"$DIR/CT-0001.exit\""),
+            None => String::new(),
+        };
+        let mut child = sh(dir, &format!("{script}\nexit 0"));
+
+        let task = watch_holder(&node, clone.id, clone.handle, child.id().unwrap(), files).unwrap();
+
+        ended(task).await;
+        child.wait().await.unwrap();
+        let shown = shown(&node, &clone).await;
+        assert!(!exit_file.exists());
+        (exit.map(ToOwned::to_owned), shown)
+    }
+
+    #[tokio::test]
+    async fn a_holder_that_ends_leaves_its_clone_done_after_exit_code_0_and_cut_after_another_or_none()
+     {
+        let mut ends = Vec::new();
+        for (exit, log) in [
+            (Some("0"), ""),
+            (Some("143"), "first\nkilled by a signal\n\n"),
+            (None, ""),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let (exit, clone) = held(&dir, exit, log).await;
+            ends.push((exit, clone.state, clone.reason));
+        }
+
+        assert_eq!(
+            ends,
+            [
+                (Some("0".to_owned()), State::Done, None),
+                (
+                    Some("143".to_owned()),
+                    State::Error,
+                    Some("claude ended (exit code 143): killed by a signal".to_owned())
+                ),
+                (
+                    None,
+                    State::Error,
+                    Some("the holder ended without the exit code of claude".to_owned())
+                ),
             ]
         );
     }

@@ -62,6 +62,7 @@ pub(crate) fn holder(runtime_dir: &Path, handle: Handle) -> Holder {
     Holder {
         socket: file("sock"),
         log: file("log"),
+        exit: file("exit"),
     }
 }
 
@@ -70,6 +71,8 @@ pub(crate) struct Holder {
     pub(crate) socket: PathBuf,
     /// Its stderr.
     pub(crate) log: PathBuf,
+    /// The exit code of its program, once that has ended.
+    pub(crate) exit: PathBuf,
 }
 
 pub(crate) fn lock(runtime_dir: &Path) -> PathBuf {

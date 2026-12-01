@@ -1,6 +1,7 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
+use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::process::Stdio;
@@ -286,9 +287,15 @@ async fn hold(
         &scope::daemon_binary(),
         &files.socket,
         &spool::dir(clone_dir),
+        &files.exit,
         TERMINAL,
         claude.as_std(),
     );
+    match fs::remove_file(&files.exit) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot remove {}: {error}", files.exit.display())),
+    }
     let mut holder = Command::from(node.holders().await.start(clone.handle, holder));
     let log = File::options()
         .create(true)
@@ -313,15 +320,25 @@ async fn hold(
         },
         Err(error) => Err(format!("cannot start the holder: {error}")),
     };
-    let child = match started {
+    let mut child = match started {
         Ok(child) => child,
         Err(reason) => {
             node.spools.unwatch(&node.store, clone.id).await;
             return Err(reason);
         }
     };
-    tracing::info!(handle = %clone.handle, checkout = clone.checkout, socket = %files.socket.display(), "clone started");
-    process::watch_holder(node, clone.id, clone.handle, child, files);
+    let socket = files.socket.clone();
+    // The child is still unreaped here, so its pid can't name another process yet.
+    if let Err(reason) = child
+        .id()
+        .ok_or_else(|| "the holder ended at once".to_owned())
+        .and_then(|pid| process::watch_holder(node, clone.id, clone.handle, pid, files))
+    {
+        let _ = child.kill().await;
+        node.spools.unwatch(&node.store, clone.id).await;
+        return Err(reason);
+    }
+    tracing::info!(handle = %clone.handle, checkout = clone.checkout, socket = %socket.display(), "clone started");
     Ok(())
 }
 
