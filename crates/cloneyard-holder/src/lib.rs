@@ -6,7 +6,7 @@ mod holder;
 pub mod protocol;
 pub mod scan;
 
-pub use client::{Client, connect};
+pub use client::{Client, ConnectError, connect};
 pub use command::command;
 pub use holder::{Holder, exit_code};
 pub use protocol::Size;

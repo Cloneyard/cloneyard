@@ -15,6 +15,7 @@ pty-process = { version = "0.5.4", features = ["async"] }
 rustix = { version = "1.1.6", features = ["process"] }
 schemars.workspace = true
 serde.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "process", "rt", "sync", "time"] }
 
 [dev-dependencies]
