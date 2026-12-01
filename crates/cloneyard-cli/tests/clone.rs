@@ -1432,6 +1432,26 @@ fn the_holder_that_a_killed_daemon_left_is_gone_with_its_claude_once_the_daemon_
 }
 
 #[test]
+fn clone_run_interactive_fails_with_the_last_line_the_holder_logged_when_it_does_not_start() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    let taken = node.home.path().join("cloneyard/holders/CT-0001.sock");
+    fs::create_dir_all(&taken).unwrap();
+
+    let output = run_interactive(&node, None);
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        format!(
+            "error: clone CT-0001 did not start: cannot start the holder: cannot remove {}: \
+             Is a directory (os error 21)\n",
+            taken.display()
+        )
+    );
+    assert_eq!(clones(&node), format!("{}\n", interactive("error")));
+}
+
+#[test]
 fn clone_run_without_a_prompt_needs_interactive() {
     let (node, _repo, _daemon) = node_with_project_and_account();
 

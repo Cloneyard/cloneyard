@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
@@ -16,8 +17,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use ulid::Ulid;
 
-use crate::leftover;
 use crate::node::Node;
+use crate::{leftover, paths};
 
 /// How long a clone's processes have after SIGTERM before they get SIGKILL.
 pub(crate) const GRACE: Duration = Duration::from_secs(5);
@@ -232,32 +233,35 @@ pub(crate) fn watch(
     })
 }
 
-/// Watches `child`, the holder of interactive clone `id`, which listens on `socket`, until it ends, and then records how: `done` after exit code 0, which `/exit` gives.
+/// Watches `child`, the holder of interactive clone `id`, whose files are `files`, until it ends, and then records how: `done` after exit code 0, which `/exit` gives.
 pub(crate) fn watch_holder(
     node: &Arc<Node>,
     id: Ulid,
     handle: Handle,
     mut child: Child,
-    socket: PathBuf,
+    files: paths::Holder,
 ) -> JoinHandle<()> {
-    let done = register(node, id, handle, &child, Takes::Paste(socket));
+    let done = register(node, id, handle, &child, Takes::Paste(files.socket));
     let node = Arc::clone(node);
     tokio::spawn(async move {
-        let stderr = child
-            .stderr
-            .take()
-            .map(|stderr| tokio::spawn(log(handle, stderr)));
         let status = child.wait().await;
-        let stderr = match stderr {
-            Some(stderr) => stderr.await.ok().flatten(),
-            None => None,
-        };
         let left = match status {
             Ok(status) if status.success() => Left::Done,
-            status => Left::Cut(ended_with(status, stderr.as_deref())),
+            status => Left::Cut(ended_with(status, last_line(&files.log).as_deref())),
         };
         ended(node, id, handle, left, done).await;
     })
+}
+
+/// The last line of `log` that isn't blank.
+pub(crate) fn last_line(log: &Path) -> Option<String> {
+    let text = fs::read(log).ok()?;
+    String::from_utf8_lossy(&text)
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 /// Records `child`, the process of clone `id`, in the runtime dir and among the running ones, and gives what tells that it has ended.

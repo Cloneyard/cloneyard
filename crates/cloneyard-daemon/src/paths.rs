@@ -56,9 +56,20 @@ pub(crate) fn holders(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("holders")
 }
 
-/// The socket of the holder of the clone with `handle`, named by the handle, as a ULID would make the path too long for a socket under a deep runtime dir.
-pub(crate) fn holder(runtime_dir: &Path, handle: Handle) -> PathBuf {
-    holders(runtime_dir).join(format!("{handle}.sock"))
+/// The files of the holder of the clone with `handle`, named by the handle, as a ULID would make the path too long for a socket under a deep runtime dir.
+pub(crate) fn holder(runtime_dir: &Path, handle: Handle) -> Holder {
+    let file = |extension: &str| holders(runtime_dir).join(format!("{handle}.{extension}"));
+    Holder {
+        socket: file("sock"),
+        log: file("log"),
+    }
+}
+
+/// Where a holder listens and what it leaves for the daemon.
+pub(crate) struct Holder {
+    pub(crate) socket: PathBuf,
+    /// Its stderr.
+    pub(crate) log: PathBuf,
 }
 
 pub(crate) fn lock(runtime_dir: &Path) -> PathBuf {
