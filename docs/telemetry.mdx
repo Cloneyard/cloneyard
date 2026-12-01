@@ -64,7 +64,7 @@ When another program holds the port, the daemon doesn't start:
 error: cannot listen on 127.0.0.1:7318, the port of [telemetry] in node.toml: Address already in use (os error 98)
 ```
 
-Set another one and start the daemon again; `port = 0` takes a free one at each start.
+Set another one and start the daemon again. An interactive clone keeps its port and its token across a [restart of the daemon](/cloneyard/clones#when-the-daemon-restarts), so a fixed port counts what it sends afterwards; with `port = 0`, which takes a free one at each start, it doesn't.
 
 ```toml title="~/.config/cloneyard/node.toml"
 [telemetry]

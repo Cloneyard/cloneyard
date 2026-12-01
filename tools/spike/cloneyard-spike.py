@@ -311,7 +311,7 @@ def _attrs(lst):
 class OtelReceiver:
     """Minimal OTLP/HTTP receiver: stores every POST, understands the JSON encoding."""
 
-    def __init__(self, path):
+    def __init__(self, path, port=0):
         self.path = path
         self.posts = []
         self.lock = threading.Lock()
@@ -345,7 +345,7 @@ class OtelReceiver:
             def log_message(self, *a):
                 pass
 
-        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.srv = ThreadingHTTPServer(("127.0.0.1", port), H)
         self.port = self.srv.server_address[1]
         self.thread = threading.Thread(target=self.srv.serve_forever, daemon=True)
         self.thread.start()
@@ -2090,6 +2090,86 @@ def t_telemetry(ctx, r):
     return r.finish()
 
 
+def t_receiver_gap(ctx, r):
+    """The receiver of a clone's telemetry stops in the middle of a session and starts again on the same port, as the daemon's does at a restart."""
+    repo = ctx.repo("receiver-gap")
+    log = ctx.out / "receiver-gap-otel.jsonl"
+    before = OtelReceiver(log)
+    port = before.port
+    token = uuid.uuid4().hex
+    env = {
+        "CLAUDE_CODE_ENABLE_TELEMETRY": "1",
+        "OTEL_LOGS_EXPORTER": "otlp",
+        "OTEL_METRICS_EXPORTER": "none",
+        "OTEL_TRACES_EXPORTER": "none",
+        "OTEL_EXPORTER_OTLP_LOGS_PROTOCOL": "http/json",
+        "OTEL_EXPORTER_OTLP_LOGS_ENDPOINT": f"http://127.0.0.1:{port}/v1/logs",
+        "OTEL_EXPORTER_OTLP_HEADERS": f"Authorization=Bearer {token}",
+        "OTEL_LOGS_EXPORT_INTERVAL": "1000",
+    }
+    argv = [ctx.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--model", ctx.model, "--permission-prompts", "none", "--tools", ""]
+    s = StreamSession(argv, ctx.env(env), repo, ctx.out / "receiver-gap.jsonl",
+                      ctx.out / "receiver-gap-stderr.txt", group=True)
+
+    def requests(recv):
+        """The request_id and the time of each api_request that `recv` got."""
+        out = []
+        for name, attrs in recv.events():
+            if (name or "").removeprefix("claude_code.") == "api_request":
+                out.append((attrs.get("request_id"), attrs.get("event.timestamp")))
+        return out
+
+    def turn(n, text):
+        s.send_user(text)
+        s.wait_results(n, ctx.args.timeout)
+        res = s.of_type("result")
+        return len(res) >= n and not res[n - 1].get("is_error")
+
+    after = None
+    try:
+        r.check("the first turn answers", turn(1, "Reply with only: one"), tail(str(s.of_type("result")), 300))
+        wait_until(lambda: requests(before), 10)
+        first = requests(before)
+        r.check("the first turn's api_request arrives", bool(first), f"{len(first)} requests")
+        before.stop()
+        gap_start = time.time()
+        r.check("a turn while the receiver is down answers", turn(2, "Reply with only: two"),
+                tail(str(s.of_type("result")), 300))
+        # Long enough for the exporter to try its export of the second turn more than once.
+        time.sleep(10)
+        gap_seconds = round(time.time() - gap_start, 1)
+        after = OtelReceiver(log, port)
+        third_start = time.time()
+        r.check("a turn after the receiver is back answers", turn(3, "Reply with only: three"),
+                tail(str(s.of_type("result")), 300))
+        wait_until(lambda: any(t and t >= iso(third_start) for _, t in requests(after)), 15)
+        time.sleep(3)
+        got = requests(after)
+    finally:
+        s.close()
+        if after:
+            after.stop()
+    rc = s.p.returncode
+    r.data["gap_seconds"] = gap_seconds
+    r.data["first"] = first
+    r.data["after"] = got
+    third = [rid for rid, t in got if t and t >= iso(third_start)]
+    lost_turn = [rid for rid, t in got if t and t < iso(third_start)]
+    r.check("the session keeps running across the gap", rc == 0 or s.ended_on_eof, f"rc={rc}")
+    r.check("the next turn's api_request reaches the receiver that started again", bool(third),
+            f"{len(got)} requests after the gap")
+    r.data["gap_turn_resent"] = lost_turn
+    r.check("the api_request of the turn in the gap arrives once the receiver is back", bool(lost_turn),
+            "lost: the exporter dropped what it could not send", critical=False)
+    return r.finish()
+
+
+def iso(seconds):
+    """`seconds` since the epoch as Claude Code's `event.timestamp`, which compares as a string."""
+    return time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(seconds)) + f".{int(seconds % 1 * 1000):03d}Z"
+
+
 def t_cc_sandbox_inside(ctx, r):
     abi = landlock_abi()
     if not abi or abi < 1 or platform.machine() not in SECCOMP_ARCH:
@@ -2226,6 +2306,9 @@ TESTS = [
      "OTLP/HTTP JSON logs with a clone's exporter variables and token, the last batch before exit, request_id, "
      "tool_use_id and cost_usd_micros, the tool_use_id of PreToolUse and the reject of a denied call; "
      "a checkout's settings neither turn them off nor send them elsewhere"),
+    ("receiver_gap", t_receiver_gap, True, False,
+     "the receiver of the telemetry stops mid-session and starts again on its port: the session goes on, the next "
+     "turn's api_request arrives, and what the turn in the gap sent is resent or lost"),
     ("cc_sandbox_inside", t_cc_sandbox_inside, True, False,
      "native CC sandbox inside Landlock and seccomp: what Bash does when bwrap can't start"),
     ("remote_control", t_remote_control, True, True, "--remote-control prints a claude.ai/code URL (opt-in: --with-rc)"),

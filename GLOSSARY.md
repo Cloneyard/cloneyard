@@ -61,7 +61,7 @@ The mode of a clone that runs its provider's own terminal interface, which you c
 _Avoid_: foreground, live, TUI
 
 **Holder**:
-The process on a node that keeps an interactive clone's terminal, outside its sandbox, while terminals attach to it and detach.
+The process on a node that keeps an interactive clone's terminal, outside its sandbox, while terminals attach to it and detach and daemons stop and start.
 _Avoid_: multiplexer, supervisor, PTY
 
 **Sandbox**:

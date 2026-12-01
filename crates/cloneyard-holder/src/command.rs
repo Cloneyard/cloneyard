@@ -3,9 +3,16 @@ use std::process::Command;
 
 use crate::Size;
 
-/// `<exe> holder --socket <socket> --spool <spool> --cols <n> --rows <n> -- <program> <args>` for `program`, with its environment and directory.
+/// `<exe> holder --socket <socket> --spool <spool> --exit <exit> --cols <n> --rows <n> -- <program> <args>` for `program`, with its environment and directory.
 #[must_use]
-pub fn command(exe: &Path, socket: &Path, spool: &Path, size: Size, program: &Command) -> Command {
+pub fn command(
+    exe: &Path,
+    socket: &Path,
+    spool: &Path,
+    exit: &Path,
+    size: Size,
+    program: &Command,
+) -> Command {
     let mut holder = Command::new(exe);
     holder
         .arg("holder")
@@ -13,6 +20,8 @@ pub fn command(exe: &Path, socket: &Path, spool: &Path, size: Size, program: &Co
         .arg(socket)
         .arg("--spool")
         .arg(spool)
+        .arg("--exit")
+        .arg(exit)
         .arg("--cols")
         .arg(size.cols.to_string())
         .arg("--rows")
@@ -54,6 +63,7 @@ mod tests {
             Path::new("/proc/self/exe"),
             Path::new("/run/cloneyard/holders/CT-0002.sock"),
             Path::new("/data/clones/x/spool"),
+            Path::new("/run/cloneyard/holders/CT-0002.exit"),
             Size {
                 cols: 120,
                 rows: 40,
@@ -72,6 +82,8 @@ mod tests {
                 "/run/cloneyard/holders/CT-0002.sock",
                 "--spool",
                 "/data/clones/x/spool",
+                "--exit",
+                "/run/cloneyard/holders/CT-0002.exit",
                 "--cols",
                 "120",
                 "--rows",

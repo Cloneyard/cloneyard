@@ -1,11 +1,16 @@
 //! The methods a holder serves on its socket, in JSON-RPC as the daemon's own are; `attach` turns the connection into the raw bytes of the terminal.
 
+use std::ops::RangeInclusive;
+
 use cloneyard_api::{Method, NoError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 /// The version of this protocol, which `hello` gives, so a daemon can tell a holder that an older one started.
 pub const VERSION: u32 = 1;
+
+/// The versions a client of this protocol talks to; a change of the protocol keeps the version before it here for a release, so a daemon after an upgrade still reaches the holders that the one before started.
+pub const SUPPORTED: RangeInclusive<u32> = 1..=VERSION;
 
 /// The size of a terminal, in characters.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

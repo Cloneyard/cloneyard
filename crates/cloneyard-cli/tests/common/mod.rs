@@ -11,6 +11,7 @@ use std::process::{Child, Command, ExitStatus, Output, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Signal, kill_process_group};
 use tempfile::TempDir;
 
 pub struct Node {
@@ -71,6 +72,50 @@ impl Node {
         });
         daemon
     }
+}
+
+impl Drop for Node {
+    fn drop(&mut self) {
+        // Holders outlive their daemon, so what the node records as running ends with the test.
+        let records = self.home.path().join("cloneyard/processes");
+        let Ok(entries) = fs::read_dir(records) else {
+            return;
+        };
+        let running: Vec<(i32, String)> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let record = fs::read_to_string(entry.path()).ok()?;
+                let (pid, started) = record.trim_end().split_once(' ')?;
+                Some((pid.parse().ok()?, started.to_owned()))
+            })
+            .filter(|(pid, started)| started_at(*pid).as_ref() == Some(started))
+            .collect();
+        for signal in [Signal::TERM, Signal::KILL] {
+            for (pid, _) in &running {
+                if let Some(group) = Pid::from_raw(*pid) {
+                    let _ = kill_process_group(group, signal);
+                }
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline
+                && running
+                    .iter()
+                    .any(|(pid, started)| started_at(*pid).as_ref() == Some(started))
+            {
+                thread::sleep(Duration::from_millis(10));
+            }
+        }
+    }
+}
+
+/// The start time of process `pid`, as `/proc/<pid>/stat` gives it, while it runs and isn't a zombie.
+fn started_at(pid: i32) -> Option<String> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    if fields.next()? == "Z" {
+        return None;
+    }
+    fields.nth(18).map(ToOwned::to_owned)
 }
 
 /// Kills the daemon when a test fails before it stops.

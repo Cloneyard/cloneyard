@@ -9,6 +9,7 @@ use cloneyard_sandbox::Policy;
 use tokio::process::Command;
 
 use crate::node::Node;
+use crate::paths;
 
 /// The program that enters the sandbox: the daemon's own binary, through `cy sandbox`.
 pub(crate) const ENTER: &str = "/proc/self/exe";
@@ -90,7 +91,7 @@ struct Paths {
     writable: Vec<PathBuf>,
 }
 
-/// A clone can't read the secrets in `home`, the data dir, the accounts or the repos of the node, apart from its own directory, its account's, the objects its checkout borrows and the daemon's binary, and it writes only there, in the caches, `/tmp` and `/dev`.
+/// A clone can't read the secrets in `home`, the data dir, the holders' directory, the accounts or the repos of the node, apart from its own directory, its account's, the objects its checkout borrows and the daemon's binary, and it writes only there, in the caches, `/tmp` and `/dev`.
 async fn paths(
     node: &Node,
     home: Option<&Path>,
@@ -102,6 +103,7 @@ async fn paths(
         .flat_map(|home| SECRETS.iter().map(|secret| home.join(secret)))
         .collect();
     hidden.push(node.data_dir.clone());
+    hidden.push(paths::holders(&node.runtime_dir));
     hidden.extend(
         node.store
             .accounts(node.id)
@@ -227,6 +229,7 @@ mod tests {
             "/code/app",
             "/code/web",
             dir.path().to_str().unwrap(),
+            dir.path().join("run/holders").to_str().unwrap(),
         ] {
             assert!(hidden.contains(&path), "{path} is not hidden: {hidden:?}");
         }

@@ -1,16 +1,20 @@
 use std::env;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::Context as _;
+use cloneyard_api::clone::Handle;
 use cloneyard_store::Store;
+use tokio::sync::OnceCell;
 use ulid::Ulid;
 
-use crate::leftover;
 use crate::otlp::Tokens;
 use crate::paths;
 use crate::process::{self, Processes};
 use crate::sandbox::Sandboxing;
+use crate::scope::Holders;
 use crate::spool::{self, Spools};
+use crate::{adoption, leftover};
 
 /// The state of the node that the handlers share: its id, its database, its data dir, how it sandboxes its clones, their processes, the program their hooks run and where their telemetry goes.
 pub(crate) struct Node {
@@ -27,16 +31,35 @@ pub(crate) struct Node {
     /// The port on `127.0.0.1` of the receiver of the clones' telemetry.
     pub(crate) telemetry_port: u16,
     pub(crate) tokens: Tokens,
+    /// Where the holders start, which the daemon finds out at its first interactive start.
+    pub(crate) holders: OnceCell<Holders>,
 }
 
 impl Node {
-    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing, ends the clone processes that `runtime_dir` records as left behind, takes the hook events the clones' spools hold and then cuts the turns that are still open, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
+    /// Where the holders start, which the first call finds out and logs.
+    pub(crate) async fn holders(&self) -> &Holders {
+        self.holders
+            .get_or_init(|| async {
+                let holders = Holders::find().await;
+                match &holders {
+                    Holders::InScopes => tracing::info!("holders run in systemd scopes of their own"),
+                    Holders::InSessions { reason } => tracing::warn!(
+                        reason,
+                        "holders run only in sessions of their own, as systemd-run --user --scope fails"
+                    ),
+                }
+                holders
+            })
+            .await
+    }
+
+    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing; adopts the holders in `runtime_dir` that still run and speak a protocol it does, ends the other clone processes that `runtime_dir` records as left behind, takes the hook events the clones' spools hold, records how the holders that ended meanwhile left their clones and then cuts the turns that are still open, but those of the adopted clones, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
     pub(crate) async fn open(
         data_dir: &Path,
         runtime_dir: &Path,
         sandboxing: Sandboxing,
         telemetry_port: u16,
-    ) -> anyhow::Result<Self> {
+    ) -> anyhow::Result<Arc<Self>> {
         let program = env::current_exe().context("cannot find the daemon's own binary")?;
         let program = program
             .to_str()
@@ -44,17 +67,21 @@ impl Node {
             .to_owned();
         let store = Store::open(&paths::database(data_dir)).await?;
         let id = store.node_id().await?;
+        let found = adoption::find(&store, id, runtime_dir).await?;
+        let kept: Vec<Ulid> = found.adopted.iter().map(|adopted| adopted.clone).collect();
         let records = leftover::dir(runtime_dir);
-        let ended = leftover::end(&records, process::GRACE).await;
-        if ended > 0 {
+        let ended = leftover::end(&records, process::GRACE, &kept).await;
+        if !ended.is_empty() {
             tracing::warn!(
-                processes = ended,
+                processes = ended.len(),
                 "ended the clone processes that the daemon before left running"
             );
         }
         // The spools go first, as a `Stop` in one says that its clone's turn ended.
         spool::pass_all(&store, data_dir).await;
-        let cut = store.cut_turns(id, process::CUT).await?;
+        let adopted: Vec<Handle> = found.adopted.iter().map(|adopted| adopted.handle).collect();
+        adoption::settle(&store, id, runtime_dir, &adopted, &ended).await?;
+        let cut = store.cut_turns(id, process::CUT, &kept).await?;
         if !cut.is_empty() {
             let handles: Vec<String> = cut.iter().map(ToString::to_string).collect();
             tracing::warn!(
@@ -63,7 +90,7 @@ impl Node {
             );
         }
         let spools = Spools::new()?;
-        Ok(Self {
+        let node = Arc::new(Self {
             id,
             store,
             data_dir: data_dir.to_owned(),
@@ -74,6 +101,9 @@ impl Node {
             spools,
             telemetry_port,
             tokens: Tokens::default(),
-        })
+            holders: OnceCell::new(),
+        });
+        adoption::adopt(&node, found.adopted).await;
+        Ok(node)
     }
 }

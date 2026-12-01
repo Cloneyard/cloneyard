@@ -257,13 +257,19 @@ impl Store {
         .with_context(|| format!("cannot read clone {handle}"))
     }
 
-    /// Sets every clone of node `node_id` that is in a turn, `working` or `blocked`, to `error` with `reason`, and gives their handles.
+    /// Sets every clone of node `node_id` that is in a turn, `working` or `blocked`, to `error` with `reason`, except those in `kept`, and gives their handles.
     ///
     /// # Errors
     ///
     /// When the database can't be read or written.
-    pub async fn cut_turns(&self, node_id: Ulid, reason: &str) -> anyhow::Result<Vec<Handle>> {
+    pub async fn cut_turns(
+        &self,
+        node_id: Ulid,
+        reason: &str,
+        kept: &[Ulid],
+    ) -> anyhow::Result<Vec<Handle>> {
         let reason = reason.to_owned();
+        let kept: Vec<String> = kept.iter().map(ToString::to_string).collect();
         self.write(move |changes| {
             let in_turn: Vec<(String, u32)> = changes.query_rows(
                 "SELECT id, handle FROM clone WHERE node_id = ?1 AND state IN (?2, ?3) \
@@ -275,6 +281,10 @@ impl Store {
                 ),
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )?;
+            let in_turn: Vec<(String, u32)> = in_turn
+                .into_iter()
+                .filter(|(id, _)| !kept.contains(id))
+                .collect();
             for (id, _) in &in_turn {
                 changes.update(
                     Entity::Clone,
@@ -891,26 +901,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn cuts_the_turns_of_the_clones_of_the_node_and_leaves_the_others_as_they_are() {
+    async fn cuts_the_turns_of_the_clones_of_the_node_but_those_it_keeps_and_leaves_the_others_as_they_are()
+     {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
+        let mut kept = Vec::new();
         for (session, state) in [
             ("a", State::Done),
             ("b", State::Working),
             ("c", State::Blocked),
             ("d", State::Idle),
             ("e", State::Stopped),
+            ("f", State::Working),
         ] {
             let clone = add(&store, &fixture, session).await;
             store.set_clone_state(clone.id, state, None).await.unwrap();
+            if session == "f" {
+                kept.push(clone.id);
+            }
         }
 
         let cut = store
-            .cut_turns(fixture.node, "the daemon stopped during its turn")
+            .cut_turns(fixture.node, "the daemon stopped during its turn", &kept)
             .await
             .unwrap();
-        let other_node = store.cut_turns(Ulid::generate(), "cut").await.unwrap();
+        let other_node = store.cut_turns(Ulid::generate(), "cut", &[]).await.unwrap();
 
         let states: Vec<(State, Option<String>)> = store
             .clones(fixture.node)
@@ -930,6 +946,7 @@ pub(crate) mod tests {
                 (State::Error, reason),
                 (State::Idle, None),
                 (State::Stopped, None),
+                (State::Working, None),
             ]
         );
     }

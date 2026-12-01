@@ -25,7 +25,7 @@ pub struct Daemon {
     receiver: TcpListener,
     listener: UnixListener,
     socket: PathBuf,
-    node: Node,
+    node: Arc<Node>,
     data_lock: File,
     runtime_lock: File,
 }
@@ -112,7 +112,6 @@ impl Daemon {
         } = self;
         let node_id = node.id;
         let telemetry_port = node.telemetry_port;
-        let node = Arc::new(node);
         let router = Arc::new(router::router(Arc::clone(&node)));
         let (stop_receiving, receiving_stopped) = oneshot::channel::<()>();
         let mut receiving = tokio::spawn(

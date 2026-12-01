@@ -1,7 +1,8 @@
 use std::env;
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder};
-use std::os::unix::fs::DirBuilderExt as _;
+use std::fs::{self, DirBuilder, File};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;
@@ -20,17 +21,16 @@ use cloneyard_provider_claude::{
 use cloneyard_rpc::{Connection, Upgrade};
 use cloneyard_store::NewClone;
 use rustix::process::{Pid, Signal};
-use tokio::io::{
-    AsyncBufReadExt as _, AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _, BufReader,
-};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::process::{Child, Command};
+use tokio::time::Instant;
 use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::sandbox::{self, Sandboxing};
-use crate::{paths, spool};
+use crate::{adoption, paths, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -38,8 +38,11 @@ const TERMINAL: Size = Size {
     rows: 40,
 };
 
-/// How long a holder has to listen on its socket.
+/// How long a holder has to greet on its socket.
 const HOLDER_START: Duration = Duration::from_secs(10);
+
+/// How often the daemon looks whether a holder greets.
+const HOLDER_POLL: Duration = Duration::from_millis(10);
 
 /// Records a `working` clone, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
 pub(crate) async fn run(
@@ -194,13 +197,13 @@ async fn resume(node: &Arc<Node>, clone: &Clone, message: Option<String>) -> Res
     }
 }
 
-/// `claude` in the clone's checkout, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, and the clone's directory.
+/// `claude` in the clone's checkout, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, the clone's directory and its telemetry token.
 async fn prepare<'a>(
     node: &Node,
     clone: &'a Clone,
     account_dir: &Path,
     mut claude: Command,
-) -> Result<(Command, &'a Path), String> {
+) -> Result<(Command, &'a Path, String), String> {
     let checkout = Path::new(&clone.checkout);
     let clone_dir = checkout
         .parent()
@@ -211,7 +214,7 @@ async fn prepare<'a>(
     let token = node.tokens.issue(clone.id);
     telemetry::send_events(&mut claude, node.telemetry_port, &token);
     if clone.unsandboxed {
-        return Ok((claude, clone_dir));
+        return Ok((claude, clone_dir, token));
     }
     let policy = sandbox::policy(node, env::home_dir().as_deref(), clone_dir, account_dir)
         .await
@@ -221,7 +224,7 @@ async fn prepare<'a>(
     let command = cloneyard_sandbox::command(Path::new(sandbox::ENTER), &policy, claude.as_std())
         .map(Command::from)
         .map_err(|error| format!("cannot start claude: {error}"))?;
-    Ok((command, clone_dir))
+    Ok((command, clone_dir, token))
 }
 
 /// Starts a headless `claude` on `session`, with `message` as its first one.
@@ -235,7 +238,7 @@ async fn spawn(
 ) -> Result<(), String> {
     let settings = provider::settings(&node.program, !clone.unsandboxed);
     let claude = headless::command(account_dir, session, &settings);
-    let (mut command, clone_dir) = prepare(node, clone, account_dir, claude).await?;
+    let (mut command, clone_dir, _) = prepare(node, clone, account_dir, claude).await?;
     node.spools
         .watch(clone.id, clone_dir)
         .map_err(|error| format!("cannot set up the spool: {error:#}"))?;
@@ -257,7 +260,7 @@ async fn spawn(
     Ok(())
 }
 
-/// Marks the checkout as trusted and starts an interactive `claude` on `session` in a holder, with `prompt`, when there is one, as its first message, once the holder listens on its socket.
+/// Marks the checkout as trusted and starts an interactive `claude` on `session` in a holder, with `prompt`, when there is one, as its first message, once the holder greets on its socket.
 async fn hold(
     node: &Arc<Node>,
     clone: &Clone,
@@ -278,53 +281,92 @@ async fn hold(
         .map_err(|error| format!("cannot create {}: {error}", holders.display()))?;
     let settings = provider::settings(&node.program, !clone.unsandboxed);
     let claude = interactive::command(account_dir, session, &settings, prompt);
-    let (claude, clone_dir) = prepare(node, clone, account_dir, claude).await?;
-    let socket = paths::holder(&node.runtime_dir, clone.handle);
-    let mut holder = Command::from(cloneyard_holder::command(
-        Path::new(sandbox::ENTER),
-        &socket,
+    let (claude, clone_dir, token) = prepare(node, clone, account_dir, claude).await?;
+    let files = paths::holder(&node.runtime_dir, clone.handle);
+    adoption::keep_token(&files.token, &token).map_err(|error| format!("{error:#}"))?;
+    let holder = cloneyard_holder::command(
+        &scope::daemon_binary(),
+        &files.socket,
         &spool::dir(clone_dir),
+        &files.exit,
         TERMINAL,
         claude.as_std(),
-    ));
+    );
+    match fs::remove_file(&files.exit) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(format!("cannot remove {}: {error}", files.exit.display())),
+    }
+    let mut holder = Command::from(node.holders().await.start(clone.handle, holder));
+    let log = File::options()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&files.log)
+        .map_err(|error| format!("cannot create {}: {error}", files.log.display()))?;
     node.spools
         .watch(clone.id, clone_dir)
         .map_err(|error| format!("cannot set up the spool: {error:#}"))?;
+    // No process group of its own, as the holder starts a session, which a group leader can't.
     let started = match holder
         .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
+        .stdout(Stdio::null())
+        .stderr(log)
         .spawn()
     {
-        Ok(mut child) => match listening(&mut child).await {
+        Ok(mut child) => match listening(&mut child, &files).await {
             Ok(()) => Ok(child),
             Err(reason) => Err(reason),
         },
         Err(error) => Err(format!("cannot start the holder: {error}")),
     };
-    let child = match started {
+    let token = files.token.clone();
+    let mut child = match started {
         Ok(child) => child,
         Err(reason) => {
+            let _ = fs::remove_file(&token);
             node.spools.unwatch(&node.store, clone.id).await;
             return Err(reason);
         }
     };
+    let socket = files.socket.clone();
+    // The child is still unreaped here, so its pid can't name another process yet.
+    if let Err(reason) = child
+        .id()
+        .ok_or_else(|| "the holder ended at once".to_owned())
+        .and_then(|pid| process::watch_holder(node, clone.id, clone.handle, pid, files))
+    {
+        // SIGTERM, as the holder passes it on to `claude`, which leads a session of its own.
+        if let Some(group) = child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .and_then(Pid::from_raw)
+        {
+            process::signal(group, Signal::TERM);
+        }
+        let _ = child.wait().await;
+        let _ = fs::remove_file(&token);
+        node.spools.unwatch(&node.store, clone.id).await;
+        return Err(reason);
+    }
     tracing::info!(handle = %clone.handle, checkout = clone.checkout, socket = %socket.display(), "clone started");
-    process::watch_holder(node, clone.id, clone.handle, child, socket);
     Ok(())
 }
 
-/// Waits until the holder says that it listens on its socket, or ends it and gives why it didn't start.
-async fn listening(holder: &mut Child) -> Result<(), String> {
-    let mut line = String::new();
-    if let Some(stdout) = holder.stdout.take() {
-        let mut stdout = BufReader::new(stdout);
-        let _ = tokio::time::timeout(HOLDER_START, stdout.read_line(&mut line)).await;
+/// Waits until the holder greets on its socket, or ends it and gives why it didn't start: the last line of its log, when it wrote one.
+async fn listening(holder: &mut Child, files: &paths::Holder) -> Result<(), String> {
+    let deadline = Instant::now() + HOLDER_START;
+    loop {
+        if cloneyard_holder::connect(&files.socket).await.is_ok() {
+            return Ok(());
+        }
+        if !matches!(holder.try_wait(), Ok(None)) || Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(HOLDER_POLL).await;
     }
-    if line == "ready\n" {
-        return Ok(());
-    }
+    let _ = holder.start_kill();
     if let Some(group) = holder
         .id()
         .and_then(|pid| i32::try_from(pid).ok())
@@ -333,15 +375,10 @@ async fn listening(holder: &mut Child) -> Result<(), String> {
         process::signal(group, Signal::KILL);
     }
     let _ = holder.wait().await;
-    let mut stderr = String::new();
-    if let Some(mut pipe) = holder.stderr.take() {
-        let _ = pipe.read_to_string(&mut stderr).await;
-    }
-    let last = stderr.lines().rev().find(|line| !line.trim().is_empty());
-    Err(match last {
+    Err(match process::last_line(&files.log) {
         Some(line) => format!(
             "cannot start the holder: {}",
-            line.trim().trim_start_matches("error: ")
+            line.trim_start_matches("error: ")
         ),
         None => format!(
             "the holder did not listen within {} s",
@@ -520,7 +557,7 @@ pub(crate) async fn attach(
                 .await?;
             return Ok(Err(AttachError::NotStarted { handle, reason }));
         }
-        paths::holder(&node.runtime_dir, handle)
+        paths::holder(&node.runtime_dir, handle).socket
     };
     let (from_holder, to_holder) = cloneyard_holder::connect(&socket)
         .await?

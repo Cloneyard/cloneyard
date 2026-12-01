@@ -36,10 +36,16 @@ detached from CT-0002
 
 Attach again from any terminal, of any size, and the screen comes back whole, as Claude Code redraws it. Lines that scrolled off stay in the terminal that showed them; Claude Code's transcript view has them all. More than one terminal can attach at once, and the size of the last one to attach or resize wins.
 
-`cy attach` starts a clone again on its session when it has no process, after a restart of the daemon. `/exit` in Claude Code ends the clone `done`, and `cy attach` prints `clone CT-0002 ended`. A headless clone has no terminal:
+`cy attach` starts a clone again on its session when it has no process, as after a reboot. `/exit` in Claude Code ends the clone `done`, and `cy attach` prints `clone CT-0002 ended`. A headless clone has no terminal:
 
 ```text frame="terminal" title="cy attach CT-0001"
 error: clone CT-0001 is headless, so it has no terminal
+```
+
+When the daemon stops while you are attached, `cy attach` waits for it and attaches again once it is back, with the screen redrawn; keys typed meanwhile are dropped:
+
+```text frame="terminal" title="cy attach CT-0002, while the daemon restarts"
+the daemon is gone; waiting for it, Ctrl+] detaches
 ```
 
 <Aside type="caution">
@@ -95,13 +101,31 @@ error: clone CT-0001 is stopped, so it takes no more messages
 
 ## When the daemon restarts
 
-The daemon keeps the `claude` process of a clone between its turns and ends it when the daemon itself stops, the holder of an interactive clone included. After the next start:
+The daemon keeps the `claude` process of a clone between its turns. When it stops, it ends the processes of headless clones and leaves the holders of interactive ones running, each in a systemd user scope of its own, or in a session of its own without a systemd user instance:
 
-- A clone that was `idle` is still `idle`. Its next message starts `claude -p --resume` on its session, in its checkout and its [sandbox](/cloneyard/sandbox), or `claude --resume` in a new holder for an interactive clone, which `cy attach` starts too.
-- A clone that was in a turn is `error` with `the daemon stopped during its turn`, and takes a message like any other clone in `error`.
+```bash
+systemctl --user status 'cloneyard-*'
+```
+
+The next daemon adopts every holder that still runs, so an interactive clone keeps its state and its `claude`, also in a turn, and `cy clones`, `cy clone send` and `cy attach` reach it:
+
+```text frame="terminal" title="cy clones, after a restart of the daemon"
+CT-0001  app  personal  headless     idle     3 in  12 out  27.9k cache  $0.0342
+CT-0002  app  personal  interactive  working  1.2k in  18 out  47.6k cache  $0.0045
+```
+
+After the start:
+
+- An interactive clone whose `claude` exited while the daemon was down is `done` after `/exit`, and `error` with how `claude` ended when that cut its turn.
+- A headless clone that was `idle` is still `idle`. Its next message starts `claude -p --resume` on its session, in its checkout and its [sandbox](/cloneyard/sandbox), and an interactive clone without a holder gets `claude --resume` in a new one at its next message or `cy attach`.
+- A headless clone that was in a turn is `error` with `the daemon stopped during its turn`, and takes a message like any other clone in `error`.
 - A turn that ended while the daemon was down leaves the clone `idle`, as the `Stop` in its [spool](/cloneyard/hook-events#while-the-daemon-is-down) says.
 
-A daemon that was killed leaves the processes of its clones running. The next daemon ends them at its start, before it reads the spools, so no two processes work on one session.
+A daemon that was killed leaves the processes of its headless clones running too. The next daemon ends them at its start, before it reads the spools, so no two processes work on one session. It ends a holder that speaks a protocol it doesn't, after an upgrade, the same way, with a warning, and that clone starts again on its session at its next message.
+
+<Aside type="caution">
+A logout ends the systemd user instance and its scopes unless lingering is on (`loginctl enable-linger`). The telemetry a clone sends while the daemon is down is lost, so `cy clones` counts less for that turn.
+</Aside>
 
 <Aside type="caution">
 A session that never got as far as its transcript can't be resumed. A clone whose daemon died within its first second stays `error` with `No conversation found with session ID`.

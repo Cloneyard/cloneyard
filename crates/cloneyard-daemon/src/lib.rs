@@ -1,6 +1,7 @@
 //! The `cloneyard daemon` process: settings, the socket and the methods it serves.
 
 mod account;
+mod adoption;
 mod clone;
 mod config;
 mod daemon;
@@ -13,6 +14,7 @@ mod project;
 mod router;
 mod run;
 mod sandbox;
+mod scope;
 pub mod spool;
 mod usage;
 
