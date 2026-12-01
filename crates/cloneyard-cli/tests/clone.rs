@@ -1199,6 +1199,7 @@ echo $PPID > "$out/holder"
 echo $$ >> "$out/pids"
 holders="$XDG_RUNTIME_DIR/cloneyard/holders"
 { touch "$holders/planted"; } 2> "$out/write-error"
+cat "$holders"/*.log > /dev/null 2> "$out/read-error"
 run=$(mktemp -d)
 mkdir "$run/cloneyard"
 for socket in "$holders"/*.sock; do ln -s "$socket" "$run/cloneyard/daemon.sock"; done
@@ -1326,6 +1327,7 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
     )
     .unwrap();
     let write_error = recorded(&node, &session, "write-error");
+    let read_error = recorded(&node, &session, "read-error");
     let connect_error = recorded(&node, &session, "connect-error");
     assert_eq!(field(&shown, "mode"), "interactive");
     assert_eq!(
@@ -1353,6 +1355,7 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
         serde_json::json!(true)
     );
     assert!(write_error.contains("Permission denied"), "{write_error}");
+    assert!(read_error.contains("Permission denied"), "{read_error}");
     assert!(
         connect_error.contains("Permission denied"),
         "{connect_error}"
