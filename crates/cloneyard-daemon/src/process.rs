@@ -247,7 +247,13 @@ pub(crate) fn watch_holder(
     pid: u32,
     files: paths::Holder,
 ) -> Result<JoinHandle<()>, String> {
-    let exited = i32::try_from(pid)
+    let exited = exit_of_pid(pid)?;
+    Ok(watch_exit(node, id, handle, pid, exited, files))
+}
+
+/// What becomes readable once process `pid` has ended.
+pub(crate) fn exit_of_pid(pid: u32) -> Result<AsyncFd<OwnedFd>, String> {
+    i32::try_from(pid)
         .ok()
         .and_then(Pid::from_raw)
         .ok_or_else(|| format!("{pid} is no pid"))
@@ -256,14 +262,25 @@ pub(crate) fn watch_holder(
                 .map_err(io::Error::from)
                 .and_then(exit_of)
                 .map_err(|error| format!("cannot watch the holder {pid}: {error}"))
-        })?;
+        })
+}
+
+/// [`watch_holder`] with what tells that the holder has ended, `exited`.
+pub(crate) fn watch_exit(
+    node: &Arc<Node>,
+    id: Ulid,
+    handle: Handle,
+    pid: u32,
+    exited: AsyncFd<OwnedFd>,
+    files: paths::Holder,
+) -> JoinHandle<()> {
     let done = register(node, id, handle, pid, Takes::Paste(files.socket.clone()));
     let node = Arc::clone(node);
-    Ok(tokio::spawn(async move {
+    tokio::spawn(async move {
         let _ = exited.readable().await;
         let left = left_by_holder(&files);
         ended(node, id, handle, left, done).await;
-    }))
+    })
 }
 
 /// What becomes readable once the process of `pidfd` has ended.
@@ -275,15 +292,17 @@ fn exit_of(pidfd: OwnedFd) -> io::Result<AsyncFd<OwnedFd>> {
     AsyncFd::with_interest(pidfd, Interest::READABLE)
 }
 
-/// What a holder that has ended leaves its clone in, by the exit code of `claude` in its exit file, which it then removes.
-fn left_by_holder(files: &paths::Holder) -> Left {
+/// What a holder that has ended leaves its clone in, by the exit code of `claude` in its exit file; then removes that file and the clone's telemetry token.
+pub(crate) fn left_by_holder(files: &paths::Holder) -> Left {
     let code = fs::read_to_string(&files.exit)
         .ok()
         .and_then(|text| text.trim().parse::<i32>().ok());
-    if let Err(error) = fs::remove_file(&files.exit)
-        && error.kind() != io::ErrorKind::NotFound
-    {
-        tracing::warn!(file = %files.exit.display(), %error, "cannot remove an exit file");
+    for file in [&files.exit, &files.token] {
+        if let Err(error) = fs::remove_file(file)
+            && error.kind() != io::ErrorKind::NotFound
+        {
+            tracing::warn!(file = %file.display(), %error, "cannot remove a file of a holder");
+        }
     }
     let ended = match code {
         Some(0) => return Left::Done,
@@ -328,7 +347,7 @@ fn register(node: &Node, id: Ulid, handle: Handle, pid: u32, takes: Takes) -> wa
 }
 
 /// What the end of a clone's process leaves the clone in when the daemon didn't end it.
-enum Left {
+pub(crate) enum Left {
     /// `error` with this reason when the clone was in a turn.
     Cut(String),
     Done,
@@ -938,6 +957,7 @@ mod tests {
             socket: dir.path().join("CT-0001.sock"),
             log: dir.path().join("CT-0001.log"),
             exit: dir.path().join("CT-0001.exit"),
+            token: dir.path().join("CT-0001.token"),
         };
         std::fs::write(&files.log, log).unwrap();
         let exit_file = files.exit.clone();

@@ -147,6 +147,19 @@ impl Spools {
         pass(store, clone, &spool).await;
     }
 
+    /// Takes what the watched spool of clone `clone` holds now.
+    pub(crate) async fn pass_watched(&self, store: &Store, clone: Ulid) {
+        let spool = self
+            .lock()
+            .values()
+            .find(|(watched, _)| *watched == clone)
+            .map(|(_, spool)| spool.clone());
+        if let Some(spool) = spool {
+            let _passing = self.passing.lock().await;
+            pass(store, clone, &spool).await;
+        }
+    }
+
     /// Takes the events of a watched spool each time inotify reports a new file in it, until `stopped` completes.
     pub(crate) async fn follow(&self, store: &Store, stopped: impl Future<Output = ()>) {
         let mut stopped = pin!(stopped);

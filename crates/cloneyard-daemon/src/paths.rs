@@ -63,6 +63,7 @@ pub(crate) fn holder(runtime_dir: &Path, handle: Handle) -> Holder {
         socket: file("sock"),
         log: file("log"),
         exit: file("exit"),
+        token: file("token"),
     }
 }
 
@@ -73,6 +74,8 @@ pub(crate) struct Holder {
     pub(crate) log: PathBuf,
     /// The exit code of its program, once that has ended.
     pub(crate) exit: PathBuf,
+    /// The telemetry token of its clone, while a daemon hasn't recorded its end.
+    pub(crate) token: PathBuf,
 }
 
 pub(crate) fn lock(runtime_dir: &Path) -> PathBuf {

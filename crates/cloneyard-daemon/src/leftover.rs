@@ -48,18 +48,26 @@ pub(crate) fn forget(dir: &Path, clone: Ulid) {
     }
 }
 
-/// Ends the processes that the records in `dir` name and that still run, with SIGTERM to the group of each and SIGKILL after `grace`, removes the records and gives how many it ended.
-pub(crate) async fn end(dir: &Path, grace: Duration) -> usize {
+/// Ends the processes that the records in `dir` name and that still run, but those of the clones in `kept`, with SIGTERM to the group of each and SIGKILL after `grace`, removes their records and gives the clones it ended.
+pub(crate) async fn end(dir: &Path, grace: Duration, kept: &[Ulid]) -> Vec<Ulid> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return 0,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
         Err(error) => {
             tracing::warn!(dir = %dir.display(), %error, "cannot list the process records");
-            return 0;
+            return Vec::new();
         }
     };
     let mut left = Vec::new();
+    let mut clones = Vec::new();
     for entry in entries.flatten() {
+        let clone = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| Ulid::from_string(name).ok());
+        if clone.is_some_and(|clone| kept.contains(&clone)) {
+            continue;
+        }
         let path = entry.path();
         let recorded = fs::read_to_string(&path).ok().and_then(|text| parse(&text));
         if let Some((pid, started)) = recorded
@@ -68,6 +76,7 @@ pub(crate) async fn end(dir: &Path, grace: Duration) -> usize {
         {
             process::signal(group, Signal::TERM);
             left.push((pid, started, group));
+            clones.extend(clone);
         }
         if let Err(error) = fs::remove_file(&path) {
             tracing::warn!(file = %path.display(), %error, "cannot remove a process record");
@@ -80,7 +89,7 @@ pub(crate) async fn end(dir: &Path, grace: Duration) -> usize {
         }
     }
     gone(&left, Instant::now() + KILL_WAIT).await;
-    left.len()
+    clones
 }
 
 /// Waits until none of `processes` runs any more, or until `deadline`.
@@ -197,12 +206,13 @@ mod tests {
         let mut child = sh(&dir, "sleep 1000 & echo $! > \"$DIR/child\"; wait");
         wait_for(&dir.path().join("child")).await;
         let grandchild = fs::read_to_string(dir.path().join("child")).unwrap();
-        record(&records, Ulid::generate(), child.id().unwrap()).unwrap();
+        let clone = Ulid::generate();
+        record(&records, clone, child.id().unwrap()).unwrap();
 
-        let ended = end(&records, Duration::from_secs(5)).await;
+        let ended = end(&records, Duration::from_secs(5), &[]).await;
 
         let status = child.wait().await.unwrap();
-        assert_eq!(ended, 1);
+        assert_eq!(ended, [clone]);
         assert!(!status.success(), "{status:?}");
         assert_eq!(names(&records), Vec::<String>::new());
         for _ in 0..1000 {
@@ -220,12 +230,13 @@ mod tests {
         let records = dir.path().join("processes");
         let mut child = sh(&dir, "trap '' TERM; touch \"$DIR/ready\"; sleep 1000");
         wait_for(&dir.path().join("ready")).await;
-        record(&records, Ulid::generate(), child.id().unwrap()).unwrap();
+        let clone = Ulid::generate();
+        record(&records, clone, child.id().unwrap()).unwrap();
 
-        let ended = end(&records, Duration::from_millis(100)).await;
+        let ended = end(&records, Duration::from_millis(100), &[]).await;
 
         let status = child.wait().await.unwrap();
-        assert_eq!(ended, 1);
+        assert_eq!(ended, [clone]);
         assert_eq!(status.to_string(), "signal: 9 (SIGKILL)");
     }
 
@@ -241,9 +252,9 @@ mod tests {
         fs::write(records.join("broken"), "not a record").unwrap();
         fs::write(records.join("gone"), "4194304 1\n").unwrap();
 
-        let ended = end(&records, Duration::from_millis(100)).await;
+        let ended = end(&records, Duration::from_millis(100), &[]).await;
 
-        assert_eq!(ended, 0);
+        assert_eq!(ended, []);
         assert_eq!(names(&records), Vec::<String>::new());
         assert_eq!(child.try_wait().unwrap(), None);
         stop(child).await;
@@ -253,8 +264,29 @@ mod tests {
     async fn ending_the_processes_of_a_missing_directory_ends_nothing() {
         let dir = TempDir::new().unwrap();
 
-        let ended = end(&dir.path().join("processes"), Duration::from_millis(100)).await;
+        let ended = end(
+            &dir.path().join("processes"),
+            Duration::from_millis(100),
+            &[],
+        )
+        .await;
 
-        assert_eq!(ended, 0);
+        assert_eq!(ended, []);
+    }
+
+    #[tokio::test]
+    async fn the_process_and_the_record_of_a_kept_clone_stay() {
+        let dir = TempDir::new().unwrap();
+        let records = dir.path().join("processes");
+        let mut child = sh(&dir, "sleep 1000");
+        let clone = Ulid::generate();
+        record(&records, clone, child.id().unwrap()).unwrap();
+
+        let ended = end(&records, Duration::from_millis(100), &[clone]).await;
+
+        assert_eq!(ended, []);
+        assert_eq!(names(&records), [clone.to_string()]);
+        assert_eq!(child.try_wait().unwrap(), None);
+        stop(child).await;
     }
 }

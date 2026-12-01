@@ -35,6 +35,11 @@ impl Tokens {
         token
     }
 
+    /// Takes `token` as clone `clone`'s, as a daemon before this one issued it.
+    pub(crate) fn adopt(&self, clone: Ulid, token: String) {
+        self.lock().insert(token, clone);
+    }
+
     /// Refuses the tokens of clone `clone` from now on.
     pub(crate) fn revoke(&self, clone: Ulid) {
         self.lock().retain(|_, owner| *owner != clone);

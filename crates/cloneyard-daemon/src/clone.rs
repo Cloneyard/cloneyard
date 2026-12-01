@@ -30,7 +30,7 @@ use uuid::Uuid;
 use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::sandbox::{self, Sandboxing};
-use crate::{paths, scope, spool};
+use crate::{adoption, paths, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -197,13 +197,13 @@ async fn resume(node: &Arc<Node>, clone: &Clone, message: Option<String>) -> Res
     }
 }
 
-/// `claude` in the clone's checkout, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, and the clone's directory.
+/// `claude` in the clone's checkout, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, the clone's directory and its telemetry token.
 async fn prepare<'a>(
     node: &Node,
     clone: &'a Clone,
     account_dir: &Path,
     mut claude: Command,
-) -> Result<(Command, &'a Path), String> {
+) -> Result<(Command, &'a Path, String), String> {
     let checkout = Path::new(&clone.checkout);
     let clone_dir = checkout
         .parent()
@@ -214,7 +214,7 @@ async fn prepare<'a>(
     let token = node.tokens.issue(clone.id);
     telemetry::send_events(&mut claude, node.telemetry_port, &token);
     if clone.unsandboxed {
-        return Ok((claude, clone_dir));
+        return Ok((claude, clone_dir, token));
     }
     let policy = sandbox::policy(node, env::home_dir().as_deref(), clone_dir, account_dir)
         .await
@@ -224,7 +224,7 @@ async fn prepare<'a>(
     let command = cloneyard_sandbox::command(Path::new(sandbox::ENTER), &policy, claude.as_std())
         .map(Command::from)
         .map_err(|error| format!("cannot start claude: {error}"))?;
-    Ok((command, clone_dir))
+    Ok((command, clone_dir, token))
 }
 
 /// Starts a headless `claude` on `session`, with `message` as its first one.
@@ -238,7 +238,7 @@ async fn spawn(
 ) -> Result<(), String> {
     let settings = provider::settings(&node.program, !clone.unsandboxed);
     let claude = headless::command(account_dir, session, &settings);
-    let (mut command, clone_dir) = prepare(node, clone, account_dir, claude).await?;
+    let (mut command, clone_dir, _) = prepare(node, clone, account_dir, claude).await?;
     node.spools
         .watch(clone.id, clone_dir)
         .map_err(|error| format!("cannot set up the spool: {error:#}"))?;
@@ -281,8 +281,9 @@ async fn hold(
         .map_err(|error| format!("cannot create {}: {error}", holders.display()))?;
     let settings = provider::settings(&node.program, !clone.unsandboxed);
     let claude = interactive::command(account_dir, session, &settings, prompt);
-    let (claude, clone_dir) = prepare(node, clone, account_dir, claude).await?;
+    let (claude, clone_dir, token) = prepare(node, clone, account_dir, claude).await?;
     let files = paths::holder(&node.runtime_dir, clone.handle);
+    adoption::keep_token(&files.token, &token).map_err(|error| format!("{error:#}"))?;
     let holder = cloneyard_holder::command(
         &scope::daemon_binary(),
         &files.socket,
@@ -320,9 +321,11 @@ async fn hold(
         },
         Err(error) => Err(format!("cannot start the holder: {error}")),
     };
+    let token = files.token.clone();
     let mut child = match started {
         Ok(child) => child,
         Err(reason) => {
+            let _ = fs::remove_file(&token);
             node.spools.unwatch(&node.store, clone.id).await;
             return Err(reason);
         }
@@ -334,7 +337,16 @@ async fn hold(
         .ok_or_else(|| "the holder ended at once".to_owned())
         .and_then(|pid| process::watch_holder(node, clone.id, clone.handle, pid, files))
     {
-        let _ = child.kill().await;
+        // SIGTERM, as the holder passes it on to `claude`, which leads a session of its own.
+        if let Some(group) = child
+            .id()
+            .and_then(|pid| i32::try_from(pid).ok())
+            .and_then(Pid::from_raw)
+        {
+            process::signal(group, Signal::TERM);
+        }
+        let _ = child.wait().await;
+        let _ = fs::remove_file(&token);
         node.spools.unwatch(&node.store, clone.id).await;
         return Err(reason);
     }

@@ -1,8 +1,9 @@
 use std::env;
 use std::fs;
-use std::io::{Read as _, Write as _};
-use std::net::TcpStream;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
@@ -1180,7 +1181,7 @@ Read(README.md)      1     500 tok       0        0        0
     assert_eq!(unknown, "error: no project nope\n");
 }
 
-/// An interactive `claude` on `sh`: it records its arguments and what the sandbox keeps it from, asks the terminal for its status, reports its states with OSC 7501, turns each line into a turn, which `$HOME/hold` keeps going and in which a line that says `permission` waits blocked for `$HOME/approve`, repaints on SIGWINCH and exits on `/exit`.
+/// An interactive `claude` on `sh`: it records its arguments and what the sandbox keeps it from, asks the terminal for its status, reports its states with OSC 7501, turns each line into a turn, which `$HOME/hold` keeps going, in which a line that says `permission` waits blocked for `$HOME/approve` and one that says `telemetry` sends an `api_request`, repaints on SIGWINCH and exits on `/exit`.
 const INTERACTIVE: &str = r#"session=
 prompt=
 previous=
@@ -1199,7 +1200,7 @@ echo $PPID > "$out/holder"
 echo $$ >> "$out/pids"
 holders="$XDG_RUNTIME_DIR/cloneyard/holders"
 { touch "$holders/planted"; } 2> "$out/write-error"
-cat "$holders"/*.log > /dev/null 2> "$out/read-error"
+cat "$holders"/*.token > /dev/null 2> "$out/read-error"
 run=$(mktemp -d)
 mkdir "$run/cloneyard"
 for socket in "$holders"/*.sock; do ln -s "$socket" "$run/cloneyard/daemon.sock"; done
@@ -1223,6 +1224,9 @@ turn() {
     report working
     hook UserPromptSubmit
     while [ -e "$HOME/hold" ]; do sleep 0.02; done
+    case "$1" in
+    *telemetry*) send_telemetry ;;
+    esac
     case "$1" in
     *permission*)
         report blocked ":kind=permission:msg=$(printf 'approve Bash: touch x' | base64)"
@@ -1256,7 +1260,11 @@ done"#;
 /// Replaces the fake `claude` with the interactive one.
 fn fake_interactive(node: &Node) {
     let claude = node.home.path().join("bin/claude");
-    fs::write(&claude, format!("#!/bin/sh\n{INTERACTIVE}\n")).unwrap();
+    fs::write(
+        &claude,
+        format!("#!/bin/sh\nsend_telemetry() {{\n{SEND_TELEMETRY}\n}}\n{INTERACTIVE}\n"),
+    )
+    .unwrap();
     fs::set_permissions(&claude, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -1410,9 +1418,130 @@ fn an_interactive_clone_in_a_turn_when_the_daemon_gets_sigterm_is_error_with_the
     );
 }
 
+/// Kills the daemon, which leaves its clones running.
+fn kill(mut daemon: Daemon) {
+    daemon.0.kill().unwrap();
+    daemon.0.wait().unwrap();
+}
+
+/// Types `text` into the terminal of `handle`'s holder and presses Enter, as the daemon's `clone.send` does, without a daemon.
+fn paste_into_holder(node: &Node, handle: &str, text: &str) {
+    let socket = node
+        .home
+        .path()
+        .join(format!("cloneyard/holders/{handle}.sock"));
+    let mut stream = UnixStream::connect(socket).unwrap();
+    let request = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "paste",
+        "params": {"text": text},
+    });
+    writeln!(stream, "{request}").unwrap();
+    let mut response = String::new();
+    BufReader::new(stream).read_line(&mut response).unwrap();
+    assert!(response.contains(r#""result""#), "{response}");
+}
+
+/// The files the holders left in the node's runtime dir.
+fn holder_files(node: &Node) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(node.home.path().join("cloneyard/holders"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn the_holder_that_a_killed_daemon_left_is_gone_with_its_claude_once_the_daemon_starts() {
-    let (node, _repo, mut daemon) = node_with_project_and_account();
+fn an_interactive_clone_in_a_turn_outlives_a_killed_daemon_and_the_next_one_takes_it_over() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run_interactive(&node, Some("Work")));
+    let session = field(&show(&node, "CT-0001"), "session");
+    recorded(&node, &session, "messages");
+    let claude = recorded(&node, &session, "pids");
+    let holder = recorded(&node, &session, "holder");
+
+    kill(daemon);
+    let _daemon = start_daemon(&node);
+
+    assert!(Path::new("/proc").join(holder.trim()).exists());
+    assert!(Path::new("/proc").join(claude.trim()).exists());
+    assert_eq!(clones(&node), format!("{}\n", interactive("working")));
+    fs::remove_file(&hold).unwrap();
+    wait_for_state(&node, &interactive("idle"));
+    assert_eq!(
+        stdout_of_success(&send(&node, "CT-0001", "Again")),
+        "working CT-0001\n"
+    );
+    wait_until("the answer", || {
+        recorded(&node, &session, "messages") == "Work\nAgain\n"
+    });
+    wait_for_state(&node, &interactive("idle"));
+    assert_eq!(recorded(&node, &session, "pids"), claude);
+    let terminal = Terminal::attach(&node, "CT-0001", 80, 24);
+    terminal.wait_for(&format!("fake claude {session}"));
+    terminal.wait_for("answered Again");
+    terminal.type_keys(b"\x1d");
+    let (status, printed, _) = terminal.ended();
+    assert!(status.success(), "{status:?}: {printed:?}");
+}
+
+#[test]
+fn a_turn_of_an_interactive_clone_that_ends_while_the_daemon_is_down_leaves_it_idle_after_the_start()
+ {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run_interactive(&node, Some("Work")));
+    let shown = show(&node, "CT-0001");
+    let session = field(&shown, "session");
+    let spool = Path::new(&field(&shown, "checkout")).with_file_name("spool");
+    recorded(&node, &session, "messages");
+    kill(daemon);
+
+    fs::remove_file(&hold).unwrap();
+    wait_until("the Stop hook", || {
+        fs::read_dir(&spool).unwrap().any(|entry| {
+            entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .ends_with("-Stop.json")
+        })
+    });
+    let _daemon = start_daemon(&node);
+
+    assert_eq!(clones(&node), format!("{}\n", interactive("idle")));
+    assert!(events(&node, "CT-0001").ends_with(&["Stop".to_owned()]));
+}
+
+#[test]
+fn an_interactive_clone_whose_claude_exits_while_the_daemon_is_down_is_done_after_the_start() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let holder = recorded(&node, &session, "holder");
+    kill(daemon);
+
+    paste_into_holder(&node, "CT-0001", "/exit");
+    wait_for_gone(&holder);
+    let _daemon = start_daemon(&node);
+
+    assert_eq!(clones(&node), format!("{}\n", interactive("done")));
+    assert_eq!(holder_files(&node), Vec::<String>::new());
+}
+
+#[test]
+fn an_interactive_clone_whose_claude_is_killed_in_a_turn_while_the_daemon_is_down_is_error_with_the_reason_after_the_start()
+ {
+    let (node, _repo, daemon) = node_with_project_and_account();
     fake_interactive(&node);
     fs::write(node.home.path().join("hold"), "").unwrap();
     stdout_of_success(&run_interactive(&node, Some("Work")));
@@ -1420,17 +1549,81 @@ fn the_holder_that_a_killed_daemon_left_is_gone_with_its_claude_once_the_daemon_
     recorded(&node, &session, "messages");
     let claude = recorded(&node, &session, "pids");
     let holder = recorded(&node, &session, "holder");
+    kill(daemon);
 
-    daemon.0.kill().unwrap();
-    daemon.0.wait().unwrap();
+    let killed = Command::new("kill")
+        .args(["-KILL", claude.trim()])
+        .status()
+        .unwrap();
+    wait_for_gone(&holder);
     let _daemon = start_daemon(&node);
 
-    assert!(!Path::new("/proc").join(holder.trim()).exists());
-    wait_for_gone(&claude);
+    assert!(killed.success());
     assert_eq!(clones(&node), format!("{}\n", interactive("error")));
     assert_eq!(
         field(&show(&node, "CT-0001"), "reason"),
-        "the daemon stopped during its turn"
+        "claude ended (exit code 137)"
+    );
+}
+
+#[test]
+fn with_a_fixed_telemetry_port_what_an_adopted_clone_sends_after_the_start_is_counted() {
+    let node = Node::new();
+    let port = TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    fs::write(
+        node.home.path().join("config/cloneyard/node.toml"),
+        format!("[telemetry]\nport = {port}\n"),
+    )
+    .unwrap();
+    fake_claude(&node, LOG_IN);
+    let repo = repo_with_commit(&node.home.path().join("app"));
+    let daemon = start_daemon(&node);
+    stdout_of_success(&project_add(&node, &repo));
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    kill(daemon);
+    let _daemon = start_daemon(&node);
+
+    stdout_of_success(&send(&node, "CT-0001", "Send telemetry"));
+
+    wait_for_state(
+        &node,
+        "CT-0001  app  personal  interactive  idle  2 in  10 out  34.2k cache  $0.0067",
+    );
+    assert_eq!(recorded(&node, &session, "telemetry"), "{}");
+}
+
+#[test]
+fn clone_stop_after_a_restart_ends_the_adopted_holder_and_its_claude() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let claude = recorded(&node, &session, "pids");
+    let holder = recorded(&node, &session, "holder");
+    kill(daemon);
+    let _daemon = start_daemon(&node);
+
+    let stopped = stdout_of_success(&node.cy("clone").args(["stop", "CT-0001"]).output().unwrap());
+
+    assert_eq!(stopped, "stopped CT-0001\n");
+    assert_eq!(clones(&node), format!("{}\n", interactive("stopped")));
+    wait_for_gone(&claude);
+    wait_for_gone(&holder);
+    assert!(
+        !node
+            .home
+            .path()
+            .join("cloneyard/holders/CT-0001.sock")
+            .exists()
     );
 }
 
