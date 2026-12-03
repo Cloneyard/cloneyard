@@ -1,12 +1,14 @@
 //! Landlock: what a clone reads and writes.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
 use landlock::{
-    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible as _, PathBeneath, PathFd,
-    Ruleset, RulesetAttr as _, RulesetCreatedAttr as _, RulesetStatus, Scope,
+    ABI, Access as _, AccessFs, BitFlags, CompatLevel, Compatible as _, PathBeneath, Ruleset,
+    RulesetAttr as _, RulesetCreatedAttr as _, RulesetStatus, Scope,
 };
+use rustix::fs::{Mode, OFlags};
 
 use crate::{Error, Policy};
 
@@ -32,31 +34,40 @@ pub(crate) fn restrict(policy: &Policy) -> Result<(), Error> {
         .scope(Scope::from_all(NEWEST))?
         .create()?;
     for rule in rules(policy) {
-        let metadata = match fs::metadata(&rule.path) {
-            Ok(metadata) => metadata,
-            Err(_) if !rule.required => continue,
-            Err(error) => {
-                return Err(Error::Open {
-                    path: rule.path,
-                    error,
-                });
-            }
-        };
-        let access = if metadata.is_dir() {
-            rule.access
-        } else {
-            rule.access & AccessFs::from_file(NEWEST)
-        };
-        let fd = PathFd::new(&rule.path).map_err(|error| Error::Open {
-            path: rule.path.clone(),
-            error: io::Error::other(error),
-        })?;
-        ruleset = ruleset.add_rule(PathBeneath::new(fd, access))?;
+        if let Some(rule) = open(rule)? {
+            ruleset = ruleset.add_rule(rule)?;
+        }
     }
     if ruleset.restrict_self()?.ruleset == RulesetStatus::NotEnforced {
         return Err(Error::NoLandlock);
     }
     Ok(())
+}
+
+/// `rule` on its path, looked up once, as a second lookup can find it gone; nothing when a path that isn't required can't be opened.
+fn open(rule: Rule) -> Result<Option<PathBeneath<File>>, Error> {
+    let opened = rustix::fs::open(&rule.path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
+        .map_err(io::Error::from)
+        .and_then(|fd| {
+            let file = File::from(fd);
+            Ok((file.metadata()?.is_dir(), file))
+        });
+    let (is_dir, file) = match opened {
+        Ok(opened) => opened,
+        Err(_) if !rule.required => return Ok(None),
+        Err(error) => {
+            return Err(Error::Open {
+                path: rule.path,
+                error,
+            });
+        }
+    };
+    let access = if is_dir {
+        rule.access
+    } else {
+        rule.access & AccessFs::from_file(NEWEST)
+    };
+    Ok(Some(PathBeneath::new(file, access)))
 }
 
 struct Rule {
@@ -114,5 +125,27 @@ fn around(dir: &Path, hidden: &[PathBuf], trees: &mut Vec<PathBuf>) {
             continue;
         }
         trees.push(real);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use landlock::AccessFs;
+    use tempfile::TempDir;
+
+    use super::{NEWEST, Rule, open};
+
+    #[test]
+    fn a_listed_path_that_is_gone_gets_no_rule() {
+        let dir = TempDir::new().unwrap();
+        let rule = Rule {
+            path: dir.path().join("gone"),
+            access: AccessFs::from_read(NEWEST),
+            required: false,
+        };
+
+        let opened = open(rule).unwrap();
+
+        assert!(opened.is_none());
     }
 }
