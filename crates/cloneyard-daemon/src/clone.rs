@@ -197,7 +197,7 @@ async fn resume(node: &Arc<Node>, clone: &Clone, message: Option<String>) -> Res
     }
 }
 
-/// `claude` in the clone's checkout, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, the clone's directory and its telemetry token.
+/// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, the clone's directory and its telemetry token.
 async fn prepare<'a>(
     node: &Node,
     clone: &'a Clone,
@@ -208,6 +208,11 @@ async fn prepare<'a>(
     let clone_dir = checkout
         .parent()
         .ok_or_else(|| format!("{} has no parent", checkout.display()))?;
+    // Claude Code knows a folder by its path without symlinks, as `getcwd` gives it.
+    let folder = fs::canonicalize(checkout)
+        .map_err(|error| format!("cannot resolve {}: {error}", clone.checkout))?;
+    config::trust(account_dir, &folder.to_string_lossy())
+        .map_err(|error| format!("cannot trust the checkout: {error:#}"))?;
     claude
         .current_dir(checkout)
         .env(spool::VARIABLE, spool::dir(clone_dir));
@@ -260,7 +265,7 @@ async fn spawn(
     Ok(())
 }
 
-/// Marks the checkout as trusted and starts an interactive `claude` on `session` in a holder, with `prompt`, when there is one, as its first message, once the holder greets on its socket.
+/// Starts an interactive `claude` on `session` in a holder, with `prompt`, when there is one, as its first message, once the holder greets on its socket.
 async fn hold(
     node: &Arc<Node>,
     clone: &Clone,
@@ -268,11 +273,6 @@ async fn hold(
     session: Session<'_>,
     prompt: Option<&str>,
 ) -> Result<(), String> {
-    // Claude Code knows a folder by its path without symlinks, as `getcwd` gives it.
-    let folder = fs::canonicalize(&clone.checkout)
-        .map_err(|error| format!("cannot resolve {}: {error}", clone.checkout))?;
-    config::trust(account_dir, &folder.to_string_lossy())
-        .map_err(|error| format!("cannot trust the checkout: {error:#}"))?;
     let holders = paths::holders(&node.runtime_dir);
     DirBuilder::new()
         .recursive(true)
@@ -984,11 +984,7 @@ mod tests {
         assert_eq!(sent.state, State::Error);
         assert_eq!(
             sent.reason.as_deref(),
-            Some(
-                "cannot sandbox the clone: cannot read \
-                 /data/clones/x/checkout/.git/objects/info/alternates: \
-                 No such file or directory (os error 2)"
-            )
+            Some("cannot resolve /data/clones/x/checkout: No such file or directory (os error 2)")
         );
         assert_eq!(kept, [sent]);
     }
