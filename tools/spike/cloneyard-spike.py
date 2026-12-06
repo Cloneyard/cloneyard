@@ -864,7 +864,7 @@ def handle_startup_dialogs(p, timeout, ready):
 
 
 def trust_key(ctx, folder, config_dir=None):
-    """Marks `folder` as trusted in the account's `.claude.json`, as Cloneyard does before an interactive clone starts."""
+    """Marks `folder` as trusted in the account's `.claude.json`, as Cloneyard does before a clone starts."""
     cfg = config_dir or ctx.config_dir
     path = Path(cfg) / ".claude.json" if cfg else Path.home() / ".claude.json"
     try:
@@ -2069,6 +2069,7 @@ def t_sandbox_claude(ctx, r):
 
 def t_hooks_off(ctx, r):
     repo = ctx.repo("hooks-off")
+    trust_key(ctx, repo)
     claude_dir = repo / ".claude"
     claude_dir.mkdir(exist_ok=True)
     for name in ("settings.json", "settings.local.json"):
@@ -2095,6 +2096,7 @@ def t_hooks_off(ctx, r):
 
 def t_telemetry(ctx, r):
     repo = ctx.repo("telemetry")
+    trust_key(ctx, repo)
     claude_dir = repo / ".claude"
     claude_dir.mkdir(exist_ok=True)
     recv = OtelReceiver(ctx.out / "telemetry-otel.jsonl")
