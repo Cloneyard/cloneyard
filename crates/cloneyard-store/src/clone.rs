@@ -350,8 +350,9 @@ fn read(
 ) -> anyhow::Result<Vec<Clone>> {
     let mut statement = connection.prepare(&format!(
         "SELECT clone.id, clone.handle, project.name, account.name, clone.mode, clone.state, \
-         clone.reason, clone.branch, clone.checkout, clone.unsandboxed FROM clone \
+         clone.reason, clone.branch, clone.checkout, clone.unsandboxed, repo.name FROM clone \
          JOIN project ON project.id = clone.project_id \
+         JOIN repo ON repo.id = clone.repo_id \
          JOIN account ON account.id = clone.account_id \
          WHERE {condition} ORDER BY clone.handle"
     ))?;
@@ -367,6 +368,7 @@ fn read(
             row.get::<_, String>(7)?,
             row.get::<_, String>(8)?,
             row.get::<_, bool>(9)?,
+            row.get::<_, String>(10)?,
         ))
     })?;
     let mut sessions = connection.prepare(
@@ -379,8 +381,19 @@ fn read(
          WHERE session.clone_id = ?1 GROUP BY session.id ORDER BY session.rowid",
     )?;
     rows.map(|row| {
-        let (id, handle, project, account, mode, state, reason, branch, checkout, unsandboxed) =
-            row?;
+        let (
+            id,
+            handle,
+            project,
+            account,
+            mode,
+            state,
+            reason,
+            branch,
+            checkout,
+            unsandboxed,
+            repo,
+        ) = row?;
         let sessions: Vec<Session> = sessions
             .query_map([&id], |row| {
                 Ok((
@@ -409,6 +422,7 @@ fn read(
             id: ulid(&id)?,
             handle: Handle::new(handle),
             project,
+            repo,
             account,
             mode: mode_of(&mode)?,
             state: state_of(&state)?,

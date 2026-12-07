@@ -479,6 +479,16 @@
               "null"
             ]
           }
+        },
+        {
+          "name": "repo",
+          "schema": {
+            "description": "The name of that repo in the project, which a project with one repo on this node can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       ],
       "result": {
@@ -560,6 +570,48 @@
             },
             "required": [
               "project"
+            ]
+          }
+        },
+        {
+          "code": 1211,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1212,
+          "message": "Project has several repos",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              },
+              "repos": {
+                "description": "The names of the project's repos on this node, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "project",
+              "repos"
             ]
           }
         }
@@ -1156,6 +1208,10 @@
               "null"
             ]
           },
+          "repo": {
+            "description": "The name of the repo the checkout is of.",
+            "type": "string"
+          },
           "sessions": {
             "description": "In the order they started.",
             "items": {
@@ -1183,6 +1239,7 @@
           "id",
           "handle",
           "project",
+          "repo",
           "account",
           "mode",
           "state",

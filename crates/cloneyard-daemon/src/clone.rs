@@ -14,6 +14,7 @@ use cloneyard_api::clone::{
     ResizeError, RunError, RunParams, SendError, SendParams, ShowError, State, StopError,
     TerminalParams,
 };
+use cloneyard_api::project::{Project, Repo};
 use cloneyard_holder::Size;
 use cloneyard_provider_claude::{
     self as provider, Session, config, headless, interactive, telemetry,
@@ -51,6 +52,7 @@ pub(crate) async fn run(
 ) -> anyhow::Result<Result<Clone, RunError>> {
     let RunParams {
         project,
+        repo,
         account,
         mode,
         prompt,
@@ -81,10 +83,9 @@ pub(crate) async fn run(
             config: config_file.display().to_string(),
         }));
     }
-    let Some(repo) = project.repos.first() else {
-        return Ok(Err(RunError::NoRepo {
-            project: project.name,
-        }));
+    let repo = match pick_repo(&project, repo) {
+        Ok(repo) => repo,
+        Err(error) => return Ok(Err(error)),
     };
     let account_dir = account
         .dir
@@ -142,6 +143,27 @@ pub(crate) async fn run(
                 ..clone
             }))
         }
+    }
+}
+
+/// The repo of `project` named `name`, or its only one when no name is given.
+fn pick_repo(project: &Project, name: Option<String>) -> Result<&Repo, RunError> {
+    match (name, project.repos.as_slice()) {
+        (Some(name), repos) => repos
+            .iter()
+            .find(|known| known.name == name)
+            .ok_or_else(|| RunError::UnknownRepo {
+                project: project.name.clone(),
+                name,
+            }),
+        (None, [repo]) => Ok(repo),
+        (None, []) => Err(RunError::NoRepo {
+            project: project.name.clone(),
+        }),
+        (None, repos) => Err(RunError::SeveralRepos {
+            project: project.name.clone(),
+            repos: repos.iter().map(|repo| repo.name.clone()).collect(),
+        }),
     }
 }
 
@@ -749,6 +771,7 @@ mod tests {
     fn params(project: &str, account: &str) -> RunParams {
         RunParams {
             project: project.to_owned(),
+            repo: None,
             account: account.to_owned(),
             mode: Mode::Headless,
             prompt: Some("Say pong".to_owned()),
@@ -836,6 +859,58 @@ mod tests {
                 Err(ClientError::Method(RunError::NoRepo { project })) if project == "crm"
             ),
             "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn run_refuses_a_repo_the_project_does_not_have_and_needs_one_in_a_project_with_several()
+    {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        node.store
+            .add_project(node.id, "crm", None)
+            .await
+            .unwrap()
+            .unwrap();
+        for name in ["crm-frontend", "crm-backend"] {
+            node.store
+                .add_repo(node.id, "crm", new_repo(name, &format!("/code/{name}")))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        node.store
+            .add_account(node.id, "personal", Provider::ClaudeCode, "/data/personal")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut client = connect(Arc::clone(&node));
+
+        let mut errors = Vec::new();
+        for repo in [Some("web"), None] {
+            let params = RunParams {
+                repo: repo.map(str::to_owned),
+                ..params("crm", "personal")
+            };
+            match client.request::<Run>(params).await {
+                Err(ClientError::Method(error)) => errors.push(error),
+                other => panic!("expected an error of clone.run, got {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            errors,
+            [
+                RunError::UnknownRepo {
+                    project: "crm".to_owned(),
+                    name: "web".to_owned()
+                },
+                RunError::SeveralRepos {
+                    project: "crm".to_owned(),
+                    repos: vec!["crm-backend".to_owned(), "crm-frontend".to_owned()]
+                },
+            ]
         );
         assert_eq!(node.store.clones(node.id).await.unwrap(), []);
     }

@@ -60,8 +60,7 @@ fn a_malformed_handle_in_params_fails_to_deserialize() {
 }
 
 #[test]
-fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
-    let handle = Handle::new(1);
+fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
     let encoded: Vec<(i64, Value)> = [
         RunError::UnknownProject {
             name: "app".to_owned(),
@@ -83,6 +82,48 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
             project: "crm".to_owned(),
         }
         .encode(),
+        RunError::UnknownRepo {
+            project: "crm".to_owned(),
+            name: "web".to_owned(),
+        }
+        .encode(),
+        RunError::SeveralRepos {
+            project: "crm".to_owned(),
+            repos: vec!["crm-backend".to_owned(), "crm-frontend".to_owned()],
+        }
+        .encode(),
+    ]
+    .into_iter()
+    .map(|encoded| {
+        let (code, data) = encoded.unwrap();
+        (code.code, data)
+    })
+    .collect();
+
+    assert_eq!(
+        encoded,
+        [
+            (1200, json!({"name": "app"})),
+            (1201, json!({"name": "personal"})),
+            (
+                1204,
+                json!({"config": "/home/me/.config/cloneyard/node.toml"})
+            ),
+            (1207, json!({"mode": "headless"})),
+            (1210, json!({"project": "crm"})),
+            (1211, json!({"project": "crm", "name": "web"})),
+            (
+                1212,
+                json!({"project": "crm", "repos": ["crm-backend", "crm-frontend"]})
+            ),
+        ]
+    );
+}
+
+#[test]
+fn each_error_of_the_other_clone_methods_has_its_own_code_and_its_fields_as_data() {
+    let handle = Handle::new(1);
+    let encoded: Vec<(i64, Value)> = [
         StopError::UnknownClone { handle }.encode(),
         StopError::NotRunning {
             handle,
@@ -128,14 +169,6 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
     assert_eq!(
         encoded,
         [
-            (1200, json!({"name": "app"})),
-            (1201, json!({"name": "personal"})),
-            (
-                1204,
-                json!({"config": "/home/me/.config/cloneyard/node.toml"})
-            ),
-            (1207, json!({"mode": "headless"})),
-            (1210, json!({"project": "crm"})),
             (1202, json!({"handle": "CT-0001"})),
             (1203, json!({"handle": "CT-0001", "state": "done"})),
             (1202, json!({"handle": "CT-0001"})),
@@ -178,6 +211,16 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
         .to_string(),
         RunError::NoRepo {
             project: "crm".to_owned(),
+        }
+        .to_string(),
+        RunError::UnknownRepo {
+            project: "crm".to_owned(),
+            name: "web".to_owned(),
+        }
+        .to_string(),
+        RunError::SeveralRepos {
+            project: "crm".to_owned(),
+            repos: vec!["crm-backend".to_owned(), "crm-frontend".to_owned()],
         }
         .to_string(),
         StopError::UnknownClone { handle }.to_string(),
@@ -223,6 +266,8 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
              set unsandboxed = true in /home/me/.config/cloneyard/node.toml to run them without it",
             "a headless clone needs a prompt",
             "project crm has no repo on this node",
+            "no repo web in project crm",
+            "project crm has several repos, pick one: crm-backend, crm-frontend",
             "no clone CT-0007",
             "clone CT-0007 is stopped, not running",
             "clone CT-0007 is blocked, so it takes a message only once its turn has ended",
@@ -272,6 +317,7 @@ fn a_clone_goes_on_the_wire_with_its_handle_mode_and_state_as_text() {
         id,
         handle: Handle::new(1),
         project: "app".to_owned(),
+        repo: "app".to_owned(),
         account: "personal".to_owned(),
         mode: Mode::Headless,
         state: State::Working,
@@ -302,6 +348,7 @@ fn a_clone_goes_on_the_wire_with_its_handle_mode_and_state_as_text() {
             "id": id.to_string(),
             "handle": "CT-0001",
             "project": "app",
+            "repo": "app",
             "account": "personal",
             "mode": "headless",
             "state": "working",

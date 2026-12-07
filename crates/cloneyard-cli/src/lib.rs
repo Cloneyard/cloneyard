@@ -50,7 +50,7 @@ enum Command {
         #[command(subcommand)]
         command: CloneCommand,
     },
-    /// List the clones with their projects, accounts, modes and states
+    /// List the clones with their projects, repos, accounts, modes and states
     Clones,
     /// Run the daemon in the foreground
     Daemon,
@@ -133,6 +133,9 @@ enum CloneCommand {
         /// The project whose repo the clone gets a checkout of
         #[arg(long)]
         project: String,
+        /// The repo in the project, which a project with one repo can leave out
+        #[arg(long)]
+        repo: Option<String>,
         /// The account the clone runs on
         #[arg(long)]
         account: String,
@@ -149,7 +152,7 @@ enum CloneCommand {
         /// The next message to the clone
         message: String,
     },
-    /// Show a clone with its reason, branch, checkout, sessions and last hook events
+    /// Show a clone with its repo, reason, branch, checkout, sessions and last hook events
     Show {
         /// The clone's handle, such as CT-0042 or ct-42
         handle: Handle,
@@ -217,11 +220,12 @@ pub fn run() -> ExitCode {
             command:
                 CloneCommand::Run {
                     project,
+                    repo,
                     account,
                     interactive,
                     prompt,
                 },
-        } => clone::run(project, account, interactive, prompt),
+        } => clone::run(project, repo, account, interactive, prompt),
         Command::Clone {
             command: CloneCommand::Send { handle, message },
         } => clone::send(handle, message),

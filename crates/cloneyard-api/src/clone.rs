@@ -23,6 +23,8 @@ impl Method for Run {
 pub struct RunParams {
     /// The name of the project whose repo the clone gets a checkout of.
     pub project: String,
+    /// The name of that repo in the project, which a project with one repo on this node can leave out.
+    pub repo: Option<String>,
     /// The name of the account the clone runs on.
     pub account: String,
     #[serde(default)]
@@ -48,6 +50,15 @@ pub enum RunError {
     NoPrompt { mode: Mode },
     #[error("project {project} has no repo on this node")]
     NoRepo { project: String },
+    #[error("no repo {name} in project {project}")]
+    UnknownRepo { project: String, name: String },
+    /// A clone has a checkout of one repo, so it needs a name in a project with several.
+    #[error("project {project} has several repos, pick one: {}", repos.join(", "))]
+    SeveralRepos {
+        project: String,
+        /// The names of the project's repos on this node, sorted.
+        repos: Vec<String>,
+    },
 }
 
 impl MethodError for RunError {
@@ -58,6 +69,8 @@ impl MethodError for RunError {
         NO_SANDBOX,
         NO_PROMPT,
         NO_REPO,
+        UNKNOWN_REPO,
+        SEVERAL_REPOS,
     ];
 }
 
@@ -125,6 +138,18 @@ const NO_REPO: ErrorCode = ErrorCode {
     variant: "NoRepo",
     code: 1210,
     message: "Project has no repo on this node",
+};
+
+const UNKNOWN_REPO: ErrorCode = ErrorCode {
+    variant: "UnknownRepo",
+    code: 1211,
+    message: "No such repo in the project",
+};
+
+const SEVERAL_REPOS: ErrorCode = ErrorCode {
+    variant: "SeveralRepos",
+    code: 1212,
+    message: "Project has several repos",
 };
 
 pub struct List;
@@ -361,6 +386,8 @@ pub struct Clone {
     pub handle: Handle,
     /// The name of the project whose repo the checkout is of.
     pub project: String,
+    /// The name of the repo the checkout is of.
+    pub repo: String,
     /// The name of the account the clone runs on.
     pub account: String,
     pub mode: Mode,

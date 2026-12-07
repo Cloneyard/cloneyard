@@ -302,6 +302,7 @@ fn describes_the_params_of_clone_run_by_name() {
             (&json!("mode"), &Value::Null),
             (&json!("project"), &json!(true)),
             (&json!("prompt"), &Value::Null),
+            (&json!("repo"), &Value::Null),
         ]
     );
 }
@@ -330,6 +331,16 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!(1210),
                 json!("Project has no repo on this node"),
                 json!(["project"])
+            ),
+            (
+                json!(1211),
+                json!("No such repo in the project"),
+                json!(["project", "name"])
+            ),
+            (
+                json!(1212),
+                json!("Project has several repos"),
+                json!(["project", "repos"])
             ),
         ]
     );
