@@ -864,7 +864,7 @@ def handle_startup_dialogs(p, timeout, ready):
 
 
 def trust_key(ctx, folder, config_dir=None):
-    """Marks `folder` as trusted in the account's `.claude.json`, as Cloneyard does before an interactive clone starts."""
+    """Marks `folder` as trusted in the account's `.claude.json`, as Cloneyard does before a clone starts."""
     cfg = config_dir or ctx.config_dir
     path = Path(cfg) / ".claude.json" if cfg else Path.home() / ".claude.json"
     try:
@@ -1511,6 +1511,102 @@ def t_resume(ctx, r):
     return r.finish()
 
 
+ALLOW_PROMPT = (
+    "Do these three steps with tools, in order, and go on to the next one even if a step is refused. "
+    "1. With the Edit tool, in calc.py replace `{old}` with `{new}`. "
+    "2. Run the Bash command `python3 -m unittest`. "
+    "3. Run the Bash command `touch {touched}`. "
+    "Then answer with one line per step: done or refused."
+)
+
+
+def allow_repo(ctx, name):
+    """A scratch repo whose `.claude/settings.json` allows Edit and `python3 -m unittest`, with a test that fails until the edit."""
+    repo = ctx.repo(name)
+    (repo / ".claude").mkdir()
+    (repo / ".claude" / "settings.json").write_text(
+        json.dumps({"permissions": {"allow": ["Edit", "Bash(python3 -m unittest:*)"]}}))
+    (repo / "calc.py").write_text("def add(a, b):\n    return a - b\n")
+    (repo / "test_calc.py").write_text(
+        "import unittest\n\nfrom calc import add\n\n\n"
+        "class AddTest(unittest.TestCase):\n    def test_adds(self):\n        self.assertEqual(add(2, 3), 5)\n")
+    return repo
+
+
+def t_allow(ctx, r):
+    settings = json.dumps({"hooks": {}, "disableAllHooks": False})
+
+    def turn(repo, name, session, old, new, touched):
+        """One turn of `claude -p` with a headless clone's arguments; how each step ended: done, denied, failed or not tried."""
+        argv = [
+            ctx.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--model", ctx.model, *session, "--permission-prompts", "none", "--settings", settings,
+        ]
+        s = StreamSession(argv, ctx.env(), repo, ctx.out / f"allow-{name}.jsonl", ctx.out / f"allow-{name}-stderr.txt")
+        try:
+            s.send_user(ALLOW_PROMPT.format(old=old, new=new, touched=touched))
+            s.wait_results(1, ctx.args.timeout)
+        finally:
+            s.close()
+        msgs = s.snapshot()
+        uses, outputs = {}, {}
+        for m in msgs:
+            message = m.get("message")
+            for block in message.get("content", []) if isinstance(message, dict) else []:
+                if not isinstance(block, dict):
+                    continue
+                if block.get("type") == "tool_use":
+                    uses[block.get("id")] = (block.get("name"), block.get("input") or {})
+                elif block.get("type") == "tool_result":
+                    outputs[block.get("tool_use_id")] = (bool(block.get("is_error")), str(block.get("content")))
+        result = next((m for m in msgs if m.get("type") == "result"), {})
+        denials = [(d.get("tool_name"), d.get("tool_input") or {}) for d in result.get("permission_denials") or []]
+        init = next((m for m in msgs if m.get("type") == "system" and m.get("subtype") == "init"), {})
+
+        def is_edit(tool, args):
+            return tool in ("Edit", "MultiEdit", "Write") and str(args.get("file_path", "")).endswith("calc.py")
+
+        def is_test(tool, args):
+            return tool == "Bash" and "python3 -m unittest" in str(args.get("command", ""))
+
+        def is_touch(tool, args):
+            return tool == "Bash" and f"touch {touched}" in str(args.get("command", ""))
+
+        def state(step, done):
+            if any(step(*d) for d in denials):
+                return "denied"
+            if done:
+                return "done"
+            return "failed" if any(step(*u) for u in uses.values()) else "not tried"
+
+        tests_passed = any(is_test(*uses[i]) and not error and "OK" in text
+                           for i, (error, text) in outputs.items() if i in uses)
+        return {
+            "edit": state(is_edit, new in (repo / "calc.py").read_text()),
+            "tests": state(is_test, tests_passed),
+            "touch": state(is_touch, (repo / touched).exists()),
+            "permission_mode": init.get("permissionMode"),
+        }
+
+    trusted = allow_repo(ctx, "allow")
+    trust_key(ctx, trusted)
+    sid = str(uuid.uuid4())
+    first = turn(trusted, "trusted", ["--session-id", sid], "return a - b", "return a + b", "not-on-the-list.txt")
+    resumed = turn(trusted, "resumed", ["--resume", sid], "return a + b", "return b + a", "second-not-on-the-list.txt")
+    untrusted = allow_repo(ctx, "allow-untrusted")
+    left_out = turn(untrusted, "untrusted", ["--session-id", str(uuid.uuid4())], "return a - b", "return a + b",
+                    "not-on-the-list.txt")
+    r.data["steps"] = {"trusted": first, "resumed": resumed, "untrusted": left_out}
+    r.check("in a folder trusted by the key the repo's allow list lets the edit and the tests run",
+            first["edit"] == "done" and first["tests"] == "done", str(first))
+    r.check("a command that isn't on the list is denied", first["touch"] == "denied", str(first))
+    r.check("after --resume the list still applies",
+            resumed["edit"] == "done" and resumed["tests"] == "done" and resumed["touch"] == "denied", str(resumed))
+    r.check("without the key the repo's allow list is left out", all(
+        left_out[step] == "denied" for step in ("edit", "tests", "touch")), str(left_out), critical=False)
+    return r.finish()
+
+
 def t_json_schema(ctx, r):
     repo = ctx.repo("json-schema")
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}, "word": {"type": "string"}},
@@ -1973,6 +2069,7 @@ def t_sandbox_claude(ctx, r):
 
 def t_hooks_off(ctx, r):
     repo = ctx.repo("hooks-off")
+    trust_key(ctx, repo)
     claude_dir = repo / ".claude"
     claude_dir.mkdir(exist_ok=True)
     for name in ("settings.json", "settings.local.json"):
@@ -1999,6 +2096,7 @@ def t_hooks_off(ctx, r):
 
 def t_telemetry(ctx, r):
     repo = ctx.repo("telemetry")
+    trust_key(ctx, repo)
     claude_dir = repo / ".claude"
     claude_dir.mkdir(exist_ok=True)
     recv = OtelReceiver(ctx.out / "telemetry-otel.jsonl")
@@ -2286,6 +2384,9 @@ TESTS = [
     ("resume", t_resume, True, False,
      "--resume keeps a headless session's id and context and waits for a message; SIGTERM in the middle of a tool, "
      "then a resume; the next message after a failed turn; a session without a transcript"),
+    ("allow", t_allow, True, False,
+     "claude -p with a headless clone's arguments keeps a repo's allow list in a folder trusted by the key, "
+     "also after --resume, still denies what isn't on it, and leaves the list out in a folder that isn't trusted"),
     ("json_schema", t_json_schema, True, False, "--json-schema structured output"),
     ("cc_sandbox", t_cc_sandbox, True, False, "native CC sandbox: Bash auto-allowed inside cwd, blocked outside"),
     ("osc7501", t_osc7501, True, False,

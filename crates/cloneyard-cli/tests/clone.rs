@@ -57,6 +57,10 @@ while IFS= read -r message; do
     echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
 done"#;
 
+/// Keeps the account's `.claude.json` as this process found it at its start, as `config-<pid>`.
+const CONFIG_AT_START: &str = r#"mkdir -p "$CLAUDE_CONFIG_DIR/clones/$session"
+cp "$CLAUDE_CONFIG_DIR/.claude.json" "$CLAUDE_CONFIG_DIR/clones/$session/config-$$""#;
+
 /// Sends one `api_request` of the session, with the account's e-mail, to the endpoint and with the token that Claude Code would take from its variables, and records the endpoint.
 const SEND_TELEMETRY: &str = r#"printf '%s' "$OTEL_EXPORTER_OTLP_LOGS_ENDPOINT" > "$out/endpoint"
 token="${OTEL_EXPORTER_OTLP_HEADERS#Authorization=Bearer }"
@@ -248,6 +252,14 @@ fn recorded(node: &Node, session: &str, name: &str) -> String {
 fn wait_for_gone(pid: &str) {
     let proc = Path::new("/proc").join(pid.trim());
     wait_until(&format!("process {pid} to end"), || !proc.exists());
+}
+
+/// Whether an account's `.claude.json` marks `checkout` as trusted, by its path without symlinks as Claude Code knows it.
+fn trusts(config: &str, checkout: &str) -> bool {
+    let config: serde_json::Value = serde_json::from_str(config).unwrap();
+    let folder = fs::canonicalize(checkout).unwrap();
+    config["projects"][folder.to_str().unwrap()]["hasTrustDialogAccepted"]
+        == serde_json::json!(true)
 }
 
 #[test]
@@ -690,6 +702,42 @@ fn a_clone_idle_when_the_daemon_stops_is_idle_after_the_start_and_takes_a_messag
 }
 
 #[test]
+fn a_headless_clone_starts_in_its_trusted_checkout_and_trusts_it_again_when_it_resumes() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{CONFIG_AT_START}\n{HOOK}\n{ANSWER_EACH}"));
+    stdout_of_success(&run(&node, "Say pong"));
+    let idle = "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000";
+    wait_for_state(&node, idle);
+    let shown = show(&node, "CT-0001");
+    let session = field(&shown, "session");
+    let checkout = field(&shown, "checkout");
+    let first = recorded(&node, &session, "pids");
+    daemon.terminate();
+    wait_for_gone(&first);
+    fs::write(claude_dir(&node, "personal").join(".claude.json"), "{}").unwrap();
+    let _daemon = start_daemon(&node);
+
+    stdout_of_success(&send(&node, "CT-0001", "And again"));
+
+    let pids = record(&node, &session, "pids");
+    wait_until("the resumed process", || {
+        fs::read_to_string(&pids).unwrap().lines().count() == 2
+    });
+    wait_for_state(&node, idle);
+    let trusted: Vec<bool> = fs::read_to_string(&pids)
+        .unwrap()
+        .lines()
+        .map(|pid| {
+            trusts(
+                &recorded(&node, &session, &format!("config-{pid}")),
+                &checkout,
+            )
+        })
+        .collect();
+    assert_eq!(trusted, [true, true]);
+}
+
+#[test]
 fn clone_stop_ends_a_clone_whose_process_ended_with_the_daemon_and_refuses_it_once_stopped() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{HOOK}\n{ANSWER_EACH}"));
@@ -853,7 +901,8 @@ echo $? > "$out/push"
 }
 
 #[test]
-fn with_unsandboxed_in_node_toml_a_clone_runs_without_the_sandbox_and_clones_says_so() {
+fn with_unsandboxed_in_node_toml_a_clone_runs_in_its_trusted_checkout_without_the_sandbox_and_clones_says_so()
+ {
     let node = Node::new();
     fake_claude(&node, LOG_IN);
     let config = node.home.path().join("config/cloneyard");
@@ -878,8 +927,11 @@ fn with_unsandboxed_in_node_toml_a_clone_runs_without_the_sandbox_and_clones_say
         &node,
         "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000  unsandboxed",
     );
+    let shown = show(&node, "CT-0001");
+    let config = fs::read_to_string(claude_dir(&node, "personal").join(".claude.json")).unwrap();
     assert!(node.home.path().join("outside").exists());
-    assert_eq!(field(&show(&node, "CT-0001"), "sandbox"), "off");
+    assert_eq!(field(&shown, "sandbox"), "off");
+    assert!(trusts(&config, &field(&shown, "checkout")));
 }
 
 #[test]
