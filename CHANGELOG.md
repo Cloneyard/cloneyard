@@ -32,5 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy attach <handle>` shows an interactive clone in your terminal, starting it again when it has no process, and Ctrl+] detaches; `cy clone send` pastes a message into it ([#36](https://github.com/Cloneyard/cloneyard/issues/36)).
 - Interactive clones outlive a restart or an upgrade of the daemon, each holder in a systemd user scope of its own, and the next daemon takes them over, also in a turn ([#37](https://github.com/Cloneyard/cloneyard/issues/37)).
 - `cy attach` waits for a daemon that went away and attaches again once it is back ([#37](https://github.com/Cloneyard/cloneyard/issues/37)).
+- `cy project add <name>` adds a project without a repo and `cy repo add <project> <path>` adds a git repo to it, so a project can hold several repos ([#53](https://github.com/Cloneyard/cloneyard/issues/53)).
+- `cy projects` lists each repo with its remote, the host and path of its `origin`, and a second checkout of a remote is refused as the repo it already is ([#53](https://github.com/Cloneyard/cloneyard/issues/53)).
+- `cy clone run --repo <r>` picks the repo a clone works on, which a project with one repo can leave out, and `cy clones` and `cy clone show` name it ([#53](https://github.com/Cloneyard/cloneyard/issues/53)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
