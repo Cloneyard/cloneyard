@@ -20,8 +20,8 @@ CT-0002
 The prompt is optional: without one, Claude Code waits at its prompt until you attach and type. Cloneyard runs it in a holder of its own, on a terminal of 120 columns and 40 rows, and the trusted checkout spares it the trust dialog. The account's own permission mode applies, so a clone is `blocked` wherever the account asks for a permission.
 
 ```text frame="terminal" title="cy clones"
-CT-0001  app  personal  headless     idle        3 in  12 out  27.9k cache  $0.0342
-CT-0002  app  personal  interactive  blocked  1.2k in  18 out  47.6k cache  $0.0045
+CT-0001  app  app  personal  headless     idle        3 in  12 out  27.9k cache  $0.0342
+CT-0002  app  app  personal  interactive  blocked  1.2k in  18 out  47.6k cache  $0.0045
 ```
 
 ## Attaching
@@ -112,8 +112,8 @@ systemctl --user status 'cloneyard-*'
 The next daemon adopts every holder that still runs, so an interactive clone keeps its state and its `claude`, also in a turn, and `cy clones`, `cy clone send` and `cy attach` reach it:
 
 ```text frame="terminal" title="cy clones, after a restart of the daemon"
-CT-0001  app  personal  headless     idle     3 in  12 out  27.9k cache  $0.0342
-CT-0002  app  personal  interactive  working  1.2k in  18 out  47.6k cache  $0.0045
+CT-0001  app  app  personal  headless     idle     3 in  12 out  27.9k cache  $0.0342
+CT-0002  app  app  personal  interactive  working  1.2k in  18 out  47.6k cache  $0.0045
 ```
 
 After the start:

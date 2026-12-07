@@ -1,0 +1,49 @@
+---
+title: Projects
+description: Projects with several repos, cy repo add, the remote that tells repos apart, and how a clone picks the repo it gets a checkout of.
+---
+
+A project is a group of repos worked on together, such as a backend and its frontend. `cy project add <path>`, as in getting started, adds a project with one repo.
+
+## Several repos
+
+```bash
+cy project add crm
+cy repo add crm ~/code/crm-backend
+cy repo add crm ~/code/crm-frontend
+```
+
+```text frame="terminal" title="cy repo add crm ~/code/crm-backend"
+added repo crm-backend to project crm (01M9A7XK3D2QWJ5R8T4V6N0B1C)
+```
+
+The argument of `cy project add` is a path when it is `.` or `..` or holds a `/`, and otherwise the name of a project without a repo, so `./crm` adds the repo in `crm`. A repo takes the name of its directory, or the one given with `--name`, which must be unique in its project.
+
+```text frame="terminal" title="cy projects"
+crm  crm-backend   /home/you/code/crm-backend   gitlab.example.com/crm/backend
+crm  crm-frontend  /home/you/code/crm-frontend  gitlab.example.com/crm/frontend
+```
+
+## Remotes
+
+A repo's remote is the host and path of its `origin`, the same for its SSH and HTTPS URLs: `git@gitlab.example.com:crm/backend.git` and `https://gitlab.example.com/crm/backend` are both `gitlab.example.com/crm/backend`. The user, a token and the port are left out. A second checkout of a remote, such as a copy or a linked worktree of a repo you added, is refused as the repo it already is:
+
+```text frame="terminal" title="cy repo add crm ~/work/crm-backend"
+error: gitlab.example.com/crm/backend is already in project crm as repo crm-backend
+```
+
+A repo whose `origin` is a path on the machine, or that has none, has no remote, and only its path tells it apart. A repo without a remote gets the one its `origin` has when the daemon next starts; a remote that changes later stays as it was.
+
+## Clones
+
+A clone gets a checkout of one repo, which `--repo` names; in a project with one repo it can be left out.
+
+```bash
+cy clone run --project crm --repo crm-frontend --account personal "Add a phone field to the form"
+```
+
+```text frame="terminal" title="cy clone run --project crm --account personal"
+error: project crm has several repos, pick one: crm-backend, crm-frontend
+```
+
+`cy clones` and `cy clone show` name the repo of each clone. The sandbox hides the project's other repos from the clone, as it hides every repo on the node.

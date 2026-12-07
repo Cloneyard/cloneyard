@@ -68,10 +68,10 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
    ```
 
    ```text frame="terminal" title="cy projects"
-   cloneyard  /home/you/cloneyard
+   cloneyard  cloneyard  /home/you/cloneyard  github.com/Cloneyard/cloneyard
    ```
 
-   Adding a repo that is already in a project, or a path outside a git working tree, fails with a message that names the path.
+   Each line is a project, one of its repos, the repo's path and its [remote](/cloneyard/projects#remotes); a project can hold [several repos](/cloneyard/projects). Adding a repo that is already in a project, or a path outside a git working tree, fails with a message that names the path.
 
 6. Log in to Claude Code as an account:
 
@@ -117,7 +117,7 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
    ```
 
    ```text frame="terminal" title="cy clones"
-   CT-0001  cloneyard  personal  headless  idle  3 in  12 out  27.9k cache  $0.0342
+   CT-0001  cloneyard  cloneyard  personal  headless  idle  3 in  12 out  27.9k cache  $0.0342
    ```
 
    A clone is `working` until Claude Code's answer ends its turn, then `idle`, or `error` with the reason; [Clones](/cloneyard/clones#states) lists every state. The last columns are the tokens and the cost that its [telemetry](/cloneyard/telemetry) reports.
@@ -132,6 +132,7 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
     handle    CT-0001
     id        01M8F3K2Q9V7T4R6N5X1C0B8ZD
     project   cloneyard
+    repo      cloneyard
     account   personal
     mode      headless
     state     idle

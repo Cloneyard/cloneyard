@@ -8,8 +8,8 @@ Each clone sends Claude Code's OpenTelemetry events to the daemon, which receive
 ## Tokens and cost
 
 ```text frame="terminal" title="cy clones"
-CT-0001  cloneyard  personal  headless  idle     1.2k in  842 out  61.4k cache  $0.0415
-CT-0002  cloneyard  personal  headless  working     3 in   10 out  34.2k cache  $0.0067
+CT-0001  cloneyard  cloneyard  personal  headless  idle     1.2k in  842 out  61.4k cache  $0.0415
+CT-0002  cloneyard  cloneyard  personal  headless  working     3 in   10 out  34.2k cache  $0.0067
 ```
 
 `in` counts the input tokens that no cache served, `out` the output tokens and `cache` the tokens read from and written to the prompt cache. The last column is the cost in US dollars. On a subscription it is Claude Code's estimate at API prices, not what you pay.
