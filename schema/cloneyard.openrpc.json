@@ -40,12 +40,12 @@
     },
     {
       "name": "project.add",
-      "summary": "Adds the git repo at a path as a project with that one repo",
+      "summary": "Adds a project, with the git repo at a path when there is one",
       "params": [
         {
           "name": "name",
           "schema": {
-            "description": "The name of the project, or the name of the repo's directory when left out.",
+            "description": "The name of the project, which a project without a path needs; the name of the repo's directory when left out.",
             "type": [
               "string",
               "null"
@@ -54,10 +54,12 @@
         },
         {
           "name": "path",
-          "required": true,
           "schema": {
-            "description": "An absolute path in the repo's working tree, such as its top level or a directory inside it.",
-            "type": "string"
+            "description": "An absolute path in the working tree of the repo to add with the project, such as its top level or a directory inside it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ],
@@ -133,6 +135,32 @@
               "name"
             ]
           }
+        },
+        {
+          "code": 1004,
+          "message": "Repo's remote is already in a project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "description": "The name of the project whose repo has that remote.",
+                "type": "string"
+              },
+              "remote": {
+                "description": "The remote of the repo at the path.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The name of that repo.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "remote",
+              "project",
+              "repo"
+            ]
+          }
         }
       ],
       "paramStructure": "by-name"
@@ -147,6 +175,158 @@
           "$ref": "#/components/schemas/ListResult"
         }
       }
+    },
+    {
+      "name": "repo.add",
+      "summary": "Adds the git repo at a path to a project",
+      "params": [
+        {
+          "name": "name",
+          "schema": {
+            "description": "The name of the repo in its project, or the name of its directory when left out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "An absolute path in the repo's working tree, such as its top level or a directory inside it.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "project",
+          "required": true,
+          "schema": {
+            "description": "The name of the project the repo goes into.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Repo",
+        "schema": {
+          "$ref": "#/components/schemas/Repo"
+        }
+      },
+      "errors": [
+        {
+          "code": 1400,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1401,
+          "message": "Path is not absolute",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "code": 1402,
+          "message": "Path is not in a git working tree",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "code": 1403,
+          "message": "Repo is already in a project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "description": "The top level of the repo.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The name of the project the repo is in.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "project"
+            ]
+          }
+        },
+        {
+          "code": 1404,
+          "message": "Repo's remote is already in a project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "description": "The name of the project whose repo has that remote.",
+                "type": "string"
+              },
+              "remote": {
+                "description": "The remote of the repo at the path.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The name of that repo.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "remote",
+              "project",
+              "repo"
+            ]
+          }
+        },
+        {
+          "code": 1405,
+          "message": "Repo name is taken in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
     },
     {
       "name": "account.add",
@@ -299,6 +479,16 @@
               "null"
             ]
           }
+        },
+        {
+          "name": "repo",
+          "schema": {
+            "description": "The name of that repo in the project, which a project with one repo on this node can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
         }
       ],
       "result": {
@@ -365,6 +555,63 @@
             },
             "required": [
               "mode"
+            ]
+          }
+        },
+        {
+          "code": 1210,
+          "message": "Project has no repo on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project"
+            ]
+          }
+        },
+        {
+          "code": 1211,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1212,
+          "message": "Project has several repos",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              },
+              "repos": {
+                "description": "The names of the project's repos on this node, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "project",
+              "repos"
             ]
           }
         }
@@ -961,6 +1208,10 @@
               "null"
             ]
           },
+          "repo": {
+            "description": "The name of the repo the checkout is of.",
+            "type": "string"
+          },
           "sessions": {
             "description": "In the order they started.",
             "items": {
@@ -988,6 +1239,7 @@
           "id",
           "handle",
           "project",
+          "repo",
           "account",
           "mode",
           "state",
@@ -1160,6 +1412,13 @@
           "path": {
             "description": "The top level of the repo's working tree on this node.",
             "type": "string"
+          },
+          "remote": {
+            "description": "The host and path of the repo's `origin`, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS URLs alike, or null when it has no `origin` or only a local one; unique among the repos.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

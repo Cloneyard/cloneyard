@@ -32,14 +32,14 @@ mod tests {
     use cloneyard_rpc::ClientError;
     use tempfile::TempDir;
 
-    use crate::router::tests::{connect, open_node};
+    use crate::router::tests::{connect, new_repo, open_node};
 
     #[tokio::test]
     async fn tools_counts_every_project_or_one_and_names_a_project_it_does_not_know() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         node.store
-            .add_project(node.id, "app", "app", "/code/app")
+            .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
             .await
             .unwrap()
             .unwrap();

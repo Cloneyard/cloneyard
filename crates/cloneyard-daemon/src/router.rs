@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cloneyard_api::rpc::Discover;
 use cloneyard_api::system::{Ping, PingResult, Version, VersionResult};
-use cloneyard_api::{account, clone, project, usage};
+use cloneyard_api::{account, clone, project, repo, usage};
 use cloneyard_rpc::{Error, HandlerError, Router};
 
 use crate::node::Node;
@@ -11,7 +11,7 @@ use crate::node::Node;
 pub(crate) fn router(node: Arc<Node>) -> Router {
     let document = cloneyard_api::document();
     let node_id = node.id;
-    Router::new()
+    let router = Router::new()
         .handle::<Ping>(move |()| future::ready(Ok(PingResult { node_id })))
         .handle::<Version>(|()| async {
             Ok(VersionResult {
@@ -32,6 +32,13 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
                 async move { reply(crate::project::list(&node).await.map(Ok)) }
             }
         })
+        .handle::<repo::Add>({
+            let node = Arc::clone(&node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::repo::add(&node, params).await) }
+            }
+        })
         .handle::<account::Add>({
             let node = Arc::clone(&node);
             move |params| {
@@ -45,68 +52,74 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
                 let node = Arc::clone(&node);
                 async move { reply(crate::account::list(&node).await.map(Ok)) }
             }
-        })
-        .handle::<clone::Run>({
+        });
+    clones(router, &node)
+        .handle::<usage::Tools>(move |params| {
             let node = Arc::clone(&node);
+            async move { reply(crate::usage::tools(&node, params).await) }
+        })
+        .handle::<Discover>(move |()| future::ready(Ok(document.clone())))
+}
+
+/// The `clone.*` methods.
+fn clones(router: Router, node: &Arc<Node>) -> Router {
+    router
+        .handle::<clone::Run>({
+            let node = Arc::clone(node);
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::run(&node, params).await) }
             }
         })
         .handle::<clone::List>({
-            let node = Arc::clone(&node);
+            let node = Arc::clone(node);
             move |()| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::list(&node).await.map(Ok)) }
             }
         })
         .handle::<clone::Show>({
-            let node = Arc::clone(&node);
+            let node = Arc::clone(node);
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::show(&node, params).await) }
             }
         })
         .handle::<clone::Send>({
-            let node = Arc::clone(&node);
+            let node = Arc::clone(node);
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::send(&node, params).await) }
             }
         })
         .handle::<clone::Stop>({
-            let node = Arc::clone(&node);
+            let node = Arc::clone(node);
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::stop(&node, params).await) }
             }
         })
         .upgrade::<clone::Attach>({
-            let node = Arc::clone(&node);
+            let node = Arc::clone(node);
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::attach(&node, params).await) }
             }
         })
         .handle::<clone::Resize>({
-            let node = Arc::clone(&node);
+            let node = Arc::clone(node);
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::resize(&node, params).await) }
             }
         })
         .handle::<clone::Events>({
-            let node = Arc::clone(&node);
+            let node = Arc::clone(node);
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::clone::events(&node, params).await) }
             }
         })
-        .handle::<usage::Tools>(move |params| {
-            let node = Arc::clone(&node);
-            async move { reply(crate::usage::tools(&node, params).await) }
-        })
-        .handle::<Discover>(move |()| future::ready(Ok(document.clone())))
 }
 
 /// Sends a method's own error with its code, and any other failure as -32603.
@@ -123,6 +136,7 @@ pub(crate) mod tests {
 
     use cloneyard_api::system::Ping;
     use cloneyard_rpc::Client;
+    use cloneyard_store::NewRepo;
     use tempfile::TempDir;
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf, duplex, split};
 
@@ -137,6 +151,14 @@ pub(crate) mod tests {
         Node::open(dir.path(), &runtime_dir, Sandboxing::On, 0)
             .await
             .unwrap()
+    }
+
+    pub(crate) fn new_repo(name: &str, path: &str) -> NewRepo {
+        NewRepo {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            remote: None,
+        }
     }
 
     pub(crate) fn connect(node: Arc<Node>) -> TestClient {

@@ -17,8 +17,12 @@ A group of repos worked on together, which share settings and one privacy bounda
 _Avoid_: workspace, system, monorepo
 
 **Repo**:
-A git repository that belongs to exactly one project; it stays the same repo when its remote URL or its path on a node changes.
+A git repository that belongs to exactly one project; it stays the same repo when its remote or its path on a node changes.
 _Avoid_: repository, clone, checkout
+
+**Remote**:
+The host and path of the server a repo is cloned from, such as `github.com/Cloneyard/cloneyard`, the same over SSH and HTTPS; no two repos have the same remote, and a repo cloned from a path on a machine has none.
+_Avoid_: remote URL, origin, upstream
 
 **Restricted project**:
 A project whose data never leaves its node, except through a manual export.

@@ -180,6 +180,42 @@ pub fn repo(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap()
 }
 
+/// Gives the repo at `path` its `origin` at `url`.
+pub fn set_origin(path: &Path, url: &str) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["remote", "add", "origin", url])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+/// Adds project `crm` with repos `crm-backend` and `crm-frontend` in `code/`, which have remotes.
+pub fn add_crm(node: &Node) -> (PathBuf, PathBuf) {
+    let code = node.home.path().join("code");
+    let backend = repo(&code.join("crm-backend"));
+    set_origin(&backend, "git@gitlab.example.com:crm/backend.git");
+    let frontend = repo(&code.join("crm-frontend"));
+    set_origin(&frontend, "https://gitlab.example.com/crm/frontend.git");
+    stdout_of_success(&node.cy("project").args(["add", "crm"]).output().unwrap());
+    for path in ["crm-backend", "./crm-frontend"] {
+        let output = node
+            .cy("repo")
+            .args(["add", "crm", path])
+            .current_dir(&code)
+            .output()
+            .unwrap();
+        let stdout = stdout_of_success(&output);
+        let name = path.trim_start_matches("./");
+        assert!(
+            stdout.starts_with(&format!("added repo {name} to project crm (")),
+            "{stdout:?}"
+        );
+    }
+    (backend, frontend)
+}
+
 pub fn project_add(node: &Node, path: &Path) -> Output {
     node.cy("project").arg("add").arg(path).output().unwrap()
 }

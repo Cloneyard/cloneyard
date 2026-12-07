@@ -24,12 +24,14 @@ const LAST_EVENTS: u32 = 10;
 /// Starts a clone and prints its handle; a clone that could not start fails with its reason.
 pub(crate) fn run(
     project: String,
+    repo: Option<String>,
     account: String,
     interactive: bool,
     prompt: Option<String>,
 ) -> anyhow::Result<()> {
     let params = RunParams {
         project,
+        repo,
         account,
         mode: if interactive {
             Mode::Interactive
@@ -78,6 +80,7 @@ pub(crate) fn list() -> anyhow::Result<()> {
             let mut row = vec![
                 clone.handle.to_string(),
                 clone.project.clone(),
+                clone.repo.clone(),
                 clone.account.clone(),
                 clone.mode.to_string(),
                 clone.state.to_string(),
@@ -89,7 +92,7 @@ pub(crate) fn list() -> anyhow::Result<()> {
             row
         })
         .collect();
-    for line in table(&rows, 5..9) {
+    for line in table(&rows, 6..10) {
         println!("{line}");
     }
     Ok(())
@@ -132,6 +135,7 @@ pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
         ("handle", clone.handle.to_string()),
         ("id", clone.id.to_string()),
         ("project", clone.project),
+        ("repo", clone.repo),
         ("account", clone.account),
         ("mode", clone.mode.to_string()),
         ("state", clone.state.to_string()),

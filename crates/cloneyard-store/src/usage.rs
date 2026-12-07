@@ -213,7 +213,7 @@ mod tests {
     use self::Outcome::{Denied, Failed, Ran};
     use super::{command_start, in_checkout};
     use crate::clone::tests::{Fixture, add, fixture};
-    use crate::store::tests::open;
+    use crate::store::tests::{new_repo, open};
     use crate::{NewHookEvent, NewTelemetry, Store, TelemetryEvent, ToolDecision, ToolResult};
 
     const T: i64 = 1_764_000_000_000;
@@ -401,7 +401,7 @@ mod tests {
         let store = open(&dir).await;
         let app = fixture(&store).await;
         let web = store
-            .add_project(app.node, "web", "web", "/code/web")
+            .add_project(app.node, "web", Some(new_repo("/code/web")))
             .await
             .unwrap()
             .unwrap();

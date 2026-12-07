@@ -2,7 +2,7 @@ use cloneyard_api::MethodError;
 use cloneyard_api::project::{AddError, AddParams};
 use serde_json::{Value, json};
 
-fn errors() -> [AddError; 4] {
+fn errors() -> [AddError; 5] {
     [
         AddError::PathNotAbsolute {
             path: "app".to_owned(),
@@ -16,6 +16,11 @@ fn errors() -> [AddError; 4] {
         },
         AddError::NameTaken {
             name: "app".to_owned(),
+        },
+        AddError::RemoteTaken {
+            remote: "github.com/acme/app".to_owned(),
+            project: "web".to_owned(),
+            repo: "app".to_owned(),
         },
     ]
 }
@@ -45,6 +50,11 @@ fn each_error_of_project_add_has_its_own_code_and_its_fields_as_data() {
                 json!({"path": "/code/app", "project": "web"})
             ),
             (1003, "Project name is taken", json!({"name": "app"})),
+            (
+                1004,
+                "Repo's remote is already in a project",
+                json!({"remote": "github.com/acme/app", "project": "web", "repo": "app"})
+            ),
         ]
     );
 }
@@ -71,19 +81,33 @@ fn the_errors_of_project_add_name_the_path_or_the_project() {
             "/tmp/notes is not in a git working tree",
             "/code/app is already in project web",
             "project app already exists",
+            "github.com/acme/app is already in project web as repo app",
         ]
     );
 }
 
 #[test]
-fn the_params_of_project_add_leave_out_a_missing_name() {
-    let params = AddParams {
-        path: "/code/app".to_owned(),
-        name: None,
-    };
+fn the_params_of_project_add_leave_out_a_missing_name_or_path() {
+    let params = [
+        AddParams {
+            path: Some("/code/app".to_owned()),
+            name: None,
+        },
+        AddParams {
+            path: None,
+            name: Some("crm".to_owned()),
+        },
+    ];
 
     assert_eq!(
-        serde_json::to_value(params).unwrap(),
-        json!({"path": "/code/app"})
+        params.map(|params| serde_json::to_value(params).unwrap()),
+        [json!({"path": "/code/app"}), json!({"name": "crm"})]
     );
+}
+
+#[test]
+fn the_params_of_project_add_need_a_name_or_a_path() {
+    let error = serde_json::from_value::<AddParams>(json!({})).unwrap_err();
+
+    assert_eq!(error.to_string(), "a project needs a name or a path");
 }

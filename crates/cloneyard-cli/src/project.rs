@@ -1,39 +1,75 @@
+use std::os::unix::ffi::OsStrExt as _;
 use std::path::{self, Path};
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use cloneyard_api::project::{Add, AddParams, List};
 
-use crate::connection;
+use crate::{connection, output};
 
-pub(crate) fn add(path: &Path, name: Option<String>) -> anyhow::Result<()> {
-    let absolute =
-        path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))?;
-    let path = absolute
-        .to_str()
-        .with_context(|| format!("{} is not valid UTF-8", absolute.display()))?
-        .to_owned();
-    let project = connection::with_client(async |client| {
-        Ok(client.request::<Add>(AddParams { path, name }).await?)
-    })?;
+/// Adds the project `argument` names, or the one of the repo at `argument` when it is a path: `.`, `..` or anything with a `/`.
+pub(crate) fn add(argument: &Path, name: Option<String>) -> anyhow::Result<()> {
+    let params = if is_path(argument) {
+        AddParams {
+            path: Some(absolute(argument)?),
+            name,
+        }
+    } else if name.is_some() {
+        bail!(
+            "--name goes with a path, and {} is a name; write ./{} for the directory",
+            argument.display(),
+            argument.display()
+        );
+    } else {
+        AddParams {
+            path: None,
+            name: Some(utf_8(argument)?),
+        }
+    };
+    let project =
+        connection::with_client(async |client| Ok(client.request::<Add>(params).await?))?;
     println!("added project {} ({})", project.name, project.id);
     Ok(())
+}
+
+fn is_path(argument: &Path) -> bool {
+    let bytes = argument.as_os_str().as_bytes();
+    bytes == b"." || bytes == b".." || bytes.contains(&b'/')
+}
+
+/// `path` made absolute, as the daemon takes it.
+pub(crate) fn absolute(path: &Path) -> anyhow::Result<String> {
+    utf_8(&path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))?)
+}
+
+fn utf_8(path: &Path) -> anyhow::Result<String> {
+    Ok(path
+        .to_str()
+        .with_context(|| format!("{} is not valid UTF-8", path.display()))?
+        .to_owned())
 }
 
 pub(crate) fn list() -> anyhow::Result<()> {
     let projects =
         connection::with_client(async |client| Ok(client.request::<List>(()).await?))?.projects;
-    let width = projects
+    let rows: Vec<Vec<String>> = projects
         .iter()
-        .map(|project| project.name.chars().count())
-        .max()
-        .unwrap_or_default();
-    for project in &projects {
-        if project.repos.is_empty() {
-            println!("{}", project.name);
-        }
-        for repo in &project.repos {
-            println!("{:width$}  {}", project.name, repo.path);
-        }
+        .flat_map(|project| {
+            if project.repos.is_empty() {
+                return vec![vec![project.name.clone()]];
+            }
+            project
+                .repos
+                .iter()
+                .map(|repo| {
+                    let mut row = vec![project.name.clone(), repo.name.clone(), repo.path.clone()];
+                    row.extend(repo.remote.clone());
+                    row
+                })
+                .collect()
+        })
+        .collect();
+    for line in output::table(&rows, 0..0) {
+        println!("{line}");
     }
     Ok(())
 }

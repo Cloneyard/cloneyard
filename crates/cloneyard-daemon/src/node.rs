@@ -14,7 +14,7 @@ use crate::process::{self, Processes};
 use crate::sandbox::Sandboxing;
 use crate::scope::Holders;
 use crate::spool::{self, Spools};
-use crate::{adoption, leftover};
+use crate::{adoption, leftover, repo};
 
 /// The state of the node that the handlers share: its id, its database, its data dir, how it sandboxes its clones, their processes, the program their hooks run and where their telemetry goes.
 pub(crate) struct Node {
@@ -89,6 +89,7 @@ impl Node {
                 "the turns of clones were cut while the daemon was down"
             );
         }
+        repo::fill_remotes(&store, id).await?;
         let spools = Spools::new()?;
         let node = Arc::new(Self {
             id,

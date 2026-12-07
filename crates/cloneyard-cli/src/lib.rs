@@ -19,6 +19,7 @@ mod hook;
 mod output;
 mod ping;
 mod project;
+mod repo;
 mod rpc;
 mod usage;
 
@@ -49,7 +50,7 @@ enum Command {
         #[command(subcommand)]
         command: CloneCommand,
     },
-    /// List the clones with their projects, accounts, modes and states
+    /// List the clones with their projects, repos, accounts, modes and states
     Clones,
     /// Run the daemon in the foreground
     Daemon,
@@ -83,13 +84,18 @@ enum Command {
     },
     /// Check that the daemon answers, and how fast
     Ping,
-    /// Add a project
+    /// Add a project, with or without a repo
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// List the projects with the paths of their repos
+    /// List the projects with the names, paths and remotes of their repos
     Projects,
+    /// Add a repo to a project
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
     /// Look at the daemon's API
     Rpc {
         #[command(subcommand)]
@@ -127,6 +133,9 @@ enum CloneCommand {
         /// The project whose repo the clone gets a checkout of
         #[arg(long)]
         project: String,
+        /// The repo in the project, which a project with one repo can leave out
+        #[arg(long)]
+        repo: Option<String>,
         /// The account the clone runs on
         #[arg(long)]
         account: String,
@@ -143,7 +152,7 @@ enum CloneCommand {
         /// The next message to the clone
         message: String,
     },
-    /// Show a clone with its reason, branch, checkout, sessions and last hook events
+    /// Show a clone with its repo, reason, branch, checkout, sessions and last hook events
     Show {
         /// The clone's handle, such as CT-0042 or ct-42
         handle: Handle,
@@ -157,11 +166,25 @@ enum CloneCommand {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Add the git repo at a path as a project
+    /// Add a project without a repo, or one with the git repo at a path
     Add {
+        /// The name of a project without a repo, or a path in the repo's working tree: `.`, `..` or anything with a `/`
+        project: PathBuf,
+        /// The name of the project, instead of the name of the repo's directory
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum RepoCommand {
+    /// Add the git repo at a path to a project
+    Add {
+        /// The project the repo goes into
+        project: String,
         /// A path in the repo's working tree
         path: PathBuf,
-        /// The name of the project, instead of the name of the repo's directory
+        /// The name of the repo in its project, instead of the name of its directory
         #[arg(long)]
         name: Option<String>,
     },
@@ -197,11 +220,12 @@ pub fn run() -> ExitCode {
             command:
                 CloneCommand::Run {
                     project,
+                    repo,
                     account,
                     interactive,
                     prompt,
                 },
-        } => clone::run(project, account, interactive, prompt),
+        } => clone::run(project, repo, account, interactive, prompt),
         Command::Clone {
             command: CloneCommand::Send { handle, message },
         } => clone::send(handle, message),
@@ -232,9 +256,17 @@ pub fn run() -> ExitCode {
         Command::Hook { event } => return hook::run(&event),
         Command::Ping => ping::run(),
         Command::Project {
-            command: ProjectCommand::Add { path, name },
-        } => project::add(&path, name),
+            command: ProjectCommand::Add { project, name },
+        } => project::add(&project, name),
         Command::Projects => project::list(),
+        Command::Repo {
+            command:
+                RepoCommand::Add {
+                    project,
+                    path,
+                    name,
+                },
+        } => repo::add(&project, &path, name),
         Command::Rpc {
             command: RpcCommand::Schema,
         } => rpc::schema(),

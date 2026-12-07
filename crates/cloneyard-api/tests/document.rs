@@ -54,6 +54,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "rpc.discover",
             "project.add",
             "project.list",
+            "repo.add",
             "account.add",
             "account.list",
             "clone.run",
@@ -76,6 +77,7 @@ fn lists_every_method_and_which_of_them_take_params() {
         with_params,
         [
             "project.add",
+            "repo.add",
             "account.add",
             "clone.run",
             "clone.show",
@@ -105,7 +107,7 @@ fn describes_the_params_of_project_add_by_name() {
         params,
         [
             (&json!("name"), &Value::Null, &json!(["string", "null"])),
-            (&json!("path"), &json!(true), &json!("string")),
+            (&json!("path"), &Value::Null, &json!(["string", "null"])),
         ]
     );
 }
@@ -150,6 +152,53 @@ fn lists_the_errors_of_project_add_with_their_codes_and_fields() {
                 &json!("Project name is taken"),
                 &json!(["name"])
             ),
+            (
+                &json!(1004),
+                &json!("Repo's remote is already in a project"),
+                &json!(["remote", "project", "repo"])
+            ),
+        ]
+    );
+}
+
+#[test]
+fn describes_repo_add_with_its_params_its_result_and_its_errors() {
+    let document = document();
+    let add = method(&document, "repo.add");
+
+    let params: Vec<(&Value, &Value)> = add["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
+    let errors: Vec<(&Value, &Value)> = add["errors"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|error| (&error["code"], &error["data"]["required"]))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            (&json!("name"), &Value::Null),
+            (&json!("path"), &json!(true)),
+            (&json!("project"), &json!(true)),
+        ]
+    );
+    assert_eq!(
+        add["result"]["schema"],
+        json!({"$ref": "#/components/schemas/Repo"})
+    );
+    assert_eq!(
+        errors,
+        [
+            (&json!(1400), &json!(["name"])),
+            (&json!(1401), &json!(["path"])),
+            (&json!(1402), &json!(["path"])),
+            (&json!(1403), &json!(["path", "project"])),
+            (&json!(1404), &json!(["remote", "project", "repo"])),
+            (&json!(1405), &json!(["project", "name"])),
         ]
     );
 }
@@ -253,6 +302,7 @@ fn describes_the_params_of_clone_run_by_name() {
             (&json!("mode"), &Value::Null),
             (&json!("project"), &json!(true)),
             (&json!("prompt"), &Value::Null),
+            (&json!("repo"), &Value::Null),
         ]
     );
 }
@@ -276,6 +326,21 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!(1207),
                 json!("No prompt for a headless clone"),
                 json!(["mode"])
+            ),
+            (
+                json!(1210),
+                json!("Project has no repo on this node"),
+                json!(["project"])
+            ),
+            (
+                json!(1211),
+                json!("No such repo in the project"),
+                json!(["project", "name"])
+            ),
+            (
+                json!(1212),
+                json!("Project has several repos"),
+                json!(["project", "repos"])
             ),
         ]
     );

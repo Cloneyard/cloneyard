@@ -9,19 +9,41 @@ pub struct Add;
 impl Method for Add {
     const NAME: &'static str = "project.add";
     const SUMMARY: Option<&'static str> =
-        Some("Adds the git repo at a path as a project with that one repo");
+        Some("Adds a project, with the git repo at a path when there is one");
     type Params = AddParams;
     type Result = Project;
     type Error = AddError;
 }
 
+/// A name, a path or both: a name alone adds a project without a repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "AddFields")]
 pub struct AddParams {
-    /// An absolute path in the repo's working tree, such as its top level or a directory inside it.
-    pub path: String,
-    /// The name of the project, or the name of the repo's directory when left out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+}
+
+// Its own type, as serde refuses `{}` only through `try_from`.
+#[derive(Deserialize, JsonSchema)]
+struct AddFields {
+    /// An absolute path in the working tree of the repo to add with the project, such as its top level or a directory inside it.
+    path: Option<String>,
+    /// The name of the project, which a project without a path needs; the name of the repo's directory when left out.
+    name: Option<String>,
+}
+
+impl TryFrom<AddFields> for AddParams {
+    type Error = &'static str;
+
+    fn try_from(fields: AddFields) -> Result<Self, Self::Error> {
+        let AddFields { path, name } = fields;
+        if path.is_none() && name.is_none() {
+            return Err("a project needs a name or a path");
+        }
+        Ok(Self { path, name })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
@@ -39,6 +61,15 @@ pub enum AddError {
     },
     #[error("project {name} already exists")]
     NameTaken { name: String },
+    #[error("{remote} is already in project {project} as repo {repo}")]
+    RemoteTaken {
+        /// The remote of the repo at the path.
+        remote: String,
+        /// The name of the project whose repo has that remote.
+        project: String,
+        /// The name of that repo.
+        repo: String,
+    },
 }
 
 impl MethodError for AddError {
@@ -63,6 +94,11 @@ impl MethodError for AddError {
             variant: "NameTaken",
             code: 1003,
             message: "Project name is taken",
+        },
+        ErrorCode {
+            variant: "RemoteTaken",
+            code: 1004,
+            message: "Repo's remote is already in a project",
         },
     ];
 }
@@ -102,4 +138,6 @@ pub struct Repo {
     pub name: String,
     /// The top level of the repo's working tree on this node.
     pub path: String,
+    /// The host and path of the repo's `origin`, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS URLs alike, or null when it has no `origin` or only a local one; unique among the repos.
+    pub remote: Option<String>,
 }

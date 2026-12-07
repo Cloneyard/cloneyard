@@ -178,7 +178,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::paths;
-    use crate::router::tests::open_node;
+    use crate::router::tests::{new_repo, open_node};
 
     #[tokio::test]
     async fn a_clone_reads_neither_the_secrets_nor_the_data_dir_accounts_or_repos_but_its_own() {
@@ -186,7 +186,7 @@ mod tests {
         let node = open_node(&dir).await;
         for (name, path) in [("app", "/code/app"), ("web", "/code/web")] {
             node.store
-                .add_project(node.id, name, name, path)
+                .add_project(node.id, name, Some(new_repo(name, path)))
                 .await
                 .unwrap()
                 .unwrap();

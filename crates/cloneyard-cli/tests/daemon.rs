@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use common::{
-    LOG_IN, Node, account_add, accounts_dir, claude_dir, fake_claude, fake_claude_with_status,
-    project_add, repo, stderr_of_failure, stdout_of_success, wait_until,
+    LOG_IN, Node, account_add, accounts_dir, add_crm, claude_dir, fake_claude,
+    fake_claude_with_status, project_add, repo, set_origin, stderr_of_failure, stdout_of_success,
+    wait_until,
 };
 
 mod common;
@@ -248,9 +249,51 @@ fn project_add_adds_the_current_directory_and_prints_the_name_and_id_of_the_proj
 }
 
 #[test]
-fn projects_lists_the_projects_with_their_paths_after_a_restart() {
+fn project_add_adds_a_project_without_a_repo_from_a_name_and_projects_lists_it() {
+    let node = Node::new();
+    let crm = node.home.path().join("crm");
+    fs::create_dir(&crm).unwrap();
+    let _daemon = node.start_daemon();
+
+    let output = node
+        .cy("project")
+        .args(["add", "crm"])
+        .current_dir(node.home.path())
+        .output()
+        .unwrap();
+
+    let stdout = stdout_of_success(&output);
+    assert!(
+        stdout.starts_with("added project crm (") && stdout.ends_with(")\n"),
+        "{stdout:?}"
+    );
+    assert_eq!(
+        stdout_of_success(&node.cy("projects").output().unwrap()),
+        "crm\n"
+    );
+}
+
+#[test]
+fn project_add_refuses_a_name_with_another_name() {
+    let node = Node::new();
+
+    let output = node
+        .cy("project")
+        .args(["add", "crm", "--name", "web"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: --name goes with a path, and crm is a name; write ./crm for the directory\n"
+    );
+}
+
+#[test]
+fn projects_lists_the_projects_with_their_paths_and_remotes_after_a_restart() {
     let node = Node::new();
     let web = repo(&node.home.path().join("web"));
+    set_origin(&web, "git@github.com:acme/web.git");
     let api = repo(&node.home.path().join("code").join("api"));
     let daemon = node.start_daemon();
     stdout_of_success(&project_add(&node, &web));
@@ -268,9 +311,95 @@ fn projects_lists_the_projects_with_their_paths_after_a_restart() {
 
     let stdout = stdout_of_success(&node.cy("projects").output().unwrap());
 
+    let width = api
+        .display()
+        .to_string()
+        .len()
+        .max(web.display().to_string().len());
     assert_eq!(
         stdout,
-        format!("backend  {}\nweb      {}\n", api.display(), web.display())
+        format!(
+            "backend  api  {}\nweb      web  {:width$}  github.com/acme/web\n",
+            api.display(),
+            web.display().to_string()
+        )
+    );
+}
+
+#[test]
+fn projects_lists_the_remote_that_a_repo_got_while_the_daemon_was_down() {
+    let node = Node::new();
+    let app = repo(&node.home.path().join("app"));
+    let daemon = node.start_daemon();
+    stdout_of_success(&project_add(&node, &app));
+    assert!(daemon.terminate().success());
+    set_origin(&app, "https://github.com/acme/app.git");
+    let _daemon = node.start_daemon();
+
+    let stdout = stdout_of_success(&node.cy("projects").output().unwrap());
+
+    assert_eq!(
+        stdout,
+        format!("app  app  {}  github.com/acme/app\n", app.display())
+    );
+}
+
+#[test]
+fn repo_add_adds_repos_to_a_project_and_projects_lists_them_after_a_restart() {
+    let node = Node::new();
+    let daemon = node.start_daemon();
+    let (backend, frontend) = add_crm(&node);
+    assert!(daemon.terminate().success());
+    let _daemon = node.start_daemon();
+
+    let stdout = stdout_of_success(&node.cy("projects").output().unwrap());
+
+    assert_eq!(
+        stdout,
+        format!(
+            "crm  crm-backend   {}   gitlab.example.com/crm/backend\n\
+             crm  crm-frontend  {}  gitlab.example.com/crm/frontend\n",
+            backend.display(),
+            frontend.display()
+        )
+    );
+}
+
+#[test]
+fn repo_add_names_the_project_path_remote_or_name_it_cannot_take() {
+    let node = Node::new();
+    let notes = node.home.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    let app = repo(&node.home.path().join("app"));
+    let copy = repo(&node.home.path().join("copy").join("crm-backend"));
+    set_origin(&copy, "ssh://git@gitlab.example.com:2222/crm/backend");
+    let other = repo(&node.home.path().join("other").join("crm-backend"));
+    let _daemon = node.start_daemon();
+    add_crm(&node);
+    stdout_of_success(&project_add(&node, &app));
+    let repo_add = |args: &[&OsStr]| {
+        let output = node.cy("repo").arg("add").args(args).output().unwrap();
+        stderr_of_failure(&output)
+    };
+
+    let messages = [
+        repo_add(&["web".as_ref(), other.as_os_str()]),
+        repo_add(&["crm".as_ref(), notes.as_os_str()]),
+        repo_add(&["crm".as_ref(), app.as_os_str()]),
+        repo_add(&["crm".as_ref(), copy.as_os_str()]),
+        repo_add(&["crm".as_ref(), other.as_os_str()]),
+    ];
+
+    assert_eq!(
+        messages,
+        [
+            "error: no project web\n".to_owned(),
+            format!("error: {} is not in a git working tree\n", notes.display()),
+            format!("error: {} is already in project app\n", app.display()),
+            "error: gitlab.example.com/crm/backend is already in project crm as repo crm-backend\n"
+                .to_owned(),
+            "error: project crm already has a repo crm-backend\n".to_owned(),
+        ]
     );
 }
 
@@ -317,6 +446,30 @@ fn project_add_names_the_project_that_has_the_repo_already() {
     assert_eq!(
         stderr_of_failure(&output),
         format!("error: {} is already in project app\n", app.display())
+    );
+}
+
+#[test]
+fn project_add_names_the_project_and_the_repo_that_have_the_remote_already() {
+    let node = Node::new();
+    let first = repo(&node.home.path().join("app"));
+    set_origin(&first, "git@github.com:acme/app.git");
+    let second = repo(&node.home.path().join("work").join("app"));
+    set_origin(&second, "https://github.com/acme/app");
+    let _daemon = node.start_daemon();
+    stdout_of_success(&project_add(&node, &first));
+
+    let output = node
+        .cy("project")
+        .arg("add")
+        .arg(&second)
+        .args(["--name", "other"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: github.com/acme/app is already in project app as repo app\n"
     );
 }
 

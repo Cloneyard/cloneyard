@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use rustix::termios::LocalModes;
 
 use common::{
-    Daemon, LOG_IN, NODE_TOML, Node, account_add, bin_path, claude_dir, fake_claude, project_add,
-    stderr_of_failure, stdout_of_success, wait_until,
+    Daemon, LOG_IN, NODE_TOML, Node, account_add, add_crm, bin_path, claude_dir, fake_claude,
+    project_add, stderr_of_failure, stdout_of_success, wait_until,
 };
 
 mod common;
@@ -272,12 +272,12 @@ fn clone_run_prints_the_handle_and_clones_shows_it_working_then_idle() {
     assert_eq!(stdout, "CT-0001\n");
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  working  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  working  0 in  0 out  0 cache  $0.0000",
     );
     fs::write(node.home.path().join("go"), "").unwrap();
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     assert_eq!(stdout_of_success(&run(&node, "Again")), "CT-0002\n");
 }
@@ -299,7 +299,7 @@ fn the_clone_runs_claude_headless_on_its_session_and_account_in_its_checkout() {
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let shown = show(&node, "ct-1");
@@ -343,7 +343,7 @@ fn clone_show_lists_the_clone_with_its_checkout_and_session() {
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let shown = show(&node, "CT-0001");
@@ -353,11 +353,12 @@ fn clone_show_lists_the_clone_with_its_checkout_and_session() {
     assert_eq!(
         keys,
         [
-            "handle", "id", "project", "account", "mode", "state", "sandbox", "branch", "checkout",
-            "session", "usage"
+            "handle", "id", "project", "repo", "account", "mode", "state", "sandbox", "branch",
+            "checkout", "session", "usage"
         ]
     );
     assert_eq!(field(&shown, "handle"), "CT-0001");
+    assert_eq!(field(&shown, "repo"), "app");
     assert_eq!(field(&shown, "usage"), "0 in  0 out  0 cache  $0.0000");
     assert_eq!(field(&shown, "state"), "idle");
     assert_eq!(field(&shown, "sandbox"), "on");
@@ -389,7 +390,7 @@ fn a_commit_the_clone_makes_stays_in_its_checkout() {
     stdout_of_success(&run(&node, "Commit something"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let checkout = PathBuf::from(field(&show(&node, "CT-0001"), "checkout"));
@@ -426,14 +427,14 @@ fn a_clone_whose_result_is_an_error_or_that_ends_without_one_is_error_with_the_r
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
     );
     fake_headless(&node, "echo 'Not logged in' >&2\nexit 1");
 
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0002  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
+        "CT-0002  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
     );
 
     assert_eq!(
@@ -463,7 +464,7 @@ fn clone_stop_ends_a_working_clone_with_its_children_and_refuses_one_that_is_not
     assert_eq!(stopped, "stopped CT-0001\n");
     assert_eq!(
         clones(&node),
-        "CT-0001  app  personal  headless  stopped  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  app  personal  headless  stopped  0 in  0 out  0 cache  $0.0000\n"
     );
     assert_eq!(again, "error: clone CT-0001 is stopped, not running\n");
     wait_for_gone(&child);
@@ -485,7 +486,7 @@ fn a_clone_in_a_turn_when_the_daemon_gets_sigterm_is_error_after_the_start_and_t
     wait_for_gone(&pid);
     assert_eq!(
         clones(&node),
-        "CT-0001  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
     );
     assert_eq!(
         field(&show(&node, "CT-0001"), "reason"),
@@ -495,7 +496,7 @@ fn a_clone_in_a_turn_when_the_daemon_gets_sigterm_is_error_after_the_start_and_t
     stdout_of_success(&send(&node, "CT-0001", "Go on"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     assert!(
         show(&node, "CT-0001")
@@ -528,7 +529,7 @@ fn the_process_of_a_clone_that_a_killed_daemon_left_is_gone_once_the_daemon_star
     wait_for_gone(&child);
     assert_eq!(
         clones(&node),
-        "CT-0001  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
     );
     assert_eq!(
         field(&show(&node, "CT-0001"), "reason"),
@@ -538,7 +539,7 @@ fn the_process_of_a_clone_that_a_killed_daemon_left_is_gone_once_the_daemon_star
     stdout_of_success(&send(&node, "CT-0001", "Go on"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     assert_ne!(recorded(&node, &session, "pid"), pid);
 }
@@ -562,7 +563,7 @@ fn a_turn_that_ends_while_the_daemon_is_down_leaves_the_clone_idle_once_the_daem
 
     assert_eq!(
         clones(&node),
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000\n"
     );
     assert_eq!(events(&node, "CT-0001"), ["Stop"]);
 }
@@ -599,13 +600,90 @@ fn clone_commands_name_the_project_account_or_clone_they_do_not_know() {
 }
 
 #[test]
+fn clone_run_says_that_a_project_without_a_repo_has_none() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    stdout_of_success(&node.cy("project").args(["add", "crm"]).output().unwrap());
+
+    let output = node
+        .cy("clone")
+        .args(["run", "--project", "crm", "--account", "personal", "Hi"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: project crm has no repo on this node\n"
+    );
+    assert_eq!(clones(&node), "");
+}
+
+#[test]
+fn clone_run_in_a_project_with_several_repos_names_them_and_starts_in_a_checkout_of_the_one_asked_for()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    let (_, frontend) = add_crm(&node);
+    fs::write(frontend.join("index.html"), "<p>crm</p>\n").unwrap();
+    git(&frontend, &["add", "index.html"]);
+    git(&frontend, &["commit", "--quiet", "-m", "Add the page"]);
+    fake_headless(&node, ANSWER);
+    let run = |repo: Option<&str>| {
+        let mut command = node.cy("clone");
+        command.args(["run", "--project", "crm", "--account", "personal"]);
+        if let Some(repo) = repo {
+            command.args(["--repo", repo]);
+        }
+        command.arg("Hi").output().unwrap()
+    };
+
+    let several = stderr_of_failure(&run(None));
+    let unknown = stderr_of_failure(&run(Some("crm-docs")));
+    let handle = stdout_of_success(&run(Some("crm-frontend")));
+
+    assert_eq!(
+        several,
+        "error: project crm has several repos, pick one: crm-backend, crm-frontend\n"
+    );
+    assert_eq!(unknown, "error: no repo crm-docs in project crm\n");
+    assert_eq!(handle, "CT-0001\n");
+    wait_for_state(
+        &node,
+        "CT-0001  crm  crm-frontend  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let shown = show(&node, "CT-0001");
+    assert_eq!(field(&shown, "repo"), "crm-frontend");
+    let checkout = PathBuf::from(field(&shown, "checkout"));
+    assert_eq!(
+        fs::read_to_string(checkout.join("index.html")).unwrap(),
+        "<p>crm</p>\n"
+    );
+}
+
+#[test]
+fn clone_run_takes_the_only_repo_of_a_project_also_when_named() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, ANSWER);
+
+    let handle = stdout_of_success(
+        &node
+            .cy("clone")
+            .args(["run", "--project", "app", "--repo", "app"])
+            .args(["--account", "personal", "Hi"])
+            .output()
+            .unwrap(),
+    );
+
+    assert_eq!(handle, "CT-0001\n");
+    assert_eq!(field(&show(&node, "CT-0001"), "repo"), "app");
+}
+
+#[test]
 fn clone_send_gets_a_second_answer_from_the_same_process_on_the_same_session() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{HOOK}\n{ANSWER_EACH}"));
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let sent = stdout_of_success(&send(&node, "ct-1", "And again"));
@@ -614,7 +692,7 @@ fn clone_send_gets_a_second_answer_from_the_same_process_on_the_same_session() {
     wait_until("the second answer", || events(&node, "CT-0001") == turns);
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     let shown = show(&node, "CT-0001");
     let sessions: Vec<&String> = shown
@@ -648,7 +726,7 @@ fn a_clone_idle_when_the_daemon_stops_is_idle_after_the_start_and_takes_a_messag
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     let shown = show(&node, "CT-0001");
     let session = field(&shown, "session");
@@ -664,13 +742,13 @@ fn a_clone_idle_when_the_daemon_stops_is_idle_after_the_start_and_takes_a_messag
     wait_until("the second answer", || events(&node, "CT-0001") == turns);
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     let args = recorded(&node, &session, "args");
     let args: Vec<&str> = args.lines().collect();
     assert_eq!(
         restarted,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000\n"
     );
     assert_eq!(sent, "working CT-0001\n");
     assert_eq!(
@@ -706,7 +784,7 @@ fn a_headless_clone_starts_in_its_trusted_checkout_and_trusts_it_again_when_it_r
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{CONFIG_AT_START}\n{HOOK}\n{ANSWER_EACH}"));
     stdout_of_success(&run(&node, "Say pong"));
-    let idle = "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000";
+    let idle = "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000";
     wait_for_state(&node, idle);
     let shown = show(&node, "CT-0001");
     let session = field(&shown, "session");
@@ -744,7 +822,7 @@ fn clone_stop_ends_a_clone_whose_process_ended_with_the_daemon_and_refuses_it_on
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     daemon.terminate();
     let _daemon = start_daemon(&node);
@@ -756,7 +834,7 @@ fn clone_stop_ends_a_clone_whose_process_ended_with_the_daemon_and_refuses_it_on
     assert_eq!(again, "error: clone CT-0001 is stopped, not running\n");
     assert_eq!(
         clones(&node),
-        "CT-0001  app  personal  headless  stopped  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  app  personal  headless  stopped  0 in  0 out  0 cache  $0.0000\n"
     );
 }
 
@@ -811,7 +889,7 @@ fn clone_run_prints_the_handle_and_fails_with_the_reason_when_claude_does_not_st
     );
     assert_eq!(
         clones(&node),
-        "CT-0001  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
     );
 }
 
@@ -841,7 +919,7 @@ git log -1 --format=%s > "$out/commit"
     stdout_of_success(&run(&node, "Print the secrets"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let session = field(&show(&node, "CT-0001"), "session");
@@ -884,7 +962,7 @@ echo $? > "$out/push"
     stdout_of_success(&run(&node, "Break out"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let session = field(&show(&node, "CT-0001"), "session");
@@ -925,7 +1003,7 @@ fn with_unsandboxed_in_node_toml_a_clone_runs_in_its_trusted_checkout_without_th
 
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000  unsandboxed",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000  unsandboxed",
     );
     let shown = show(&node, "CT-0001");
     let config = fs::read_to_string(claude_dir(&node, "personal").join(".claude.json")).unwrap();
@@ -978,17 +1056,17 @@ hook PostToolUse ',"tool_name":"Bash"'
 
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  blocked  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  blocked  0 in  0 out  0 cache  $0.0000",
     );
     fs::write(node.home.path().join("answered"), "").unwrap();
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  working  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  working  0 in  0 out  0 cache  $0.0000",
     );
     fs::write(node.home.path().join("go"), "").unwrap();
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 }
 
@@ -999,7 +1077,7 @@ fn a_clone_cannot_write_into_the_spool_of_another_clone() {
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     let first = Path::new(&field(&show(&node, "CT-0001"), "checkout")).with_file_name("spool");
     let forged = first.join("00000000000000000001-1-Stop.json");
@@ -1016,7 +1094,7 @@ fn a_clone_cannot_write_into_the_spool_of_another_clone() {
     stdout_of_success(&run(&node, "Forge an event"));
     wait_for_state(
         &node,
-        "CT-0002  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0002  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let session = field(&show(&node, "CT-0002"), "session");
@@ -1058,7 +1136,7 @@ hook Stop
     stdout_of_success(&run(&node, "Run the tests"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
 
     let expected = [
@@ -1078,7 +1156,7 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
     stdout_of_success(&run(&node, "Say pong"));
     wait_for_state(
         &node,
-        "CT-0001  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
     );
     let shown = show(&node, "CT-0001");
     let session = field(&shown, "session");
@@ -1117,7 +1195,7 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
 fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores_no_email() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{RECORD}\n{SEND_TELEMETRY}\n{ANSWER}"));
-    let used = "CT-0001  app  personal  headless  idle  2 in  10 out  34.2k cache  $0.0067";
+    let used = "CT-0001  app  app  personal  headless  idle  2 in  10 out  34.2k cache  $0.0067";
 
     stdout_of_success(&run(&node, "Say pong"));
 
@@ -1337,7 +1415,7 @@ fn run_interactive(node: &Node, prompt: Option<&str>) -> std::process::Output {
 }
 
 fn interactive(state: &str) -> String {
-    format!("CT-0001  app  personal  interactive  {state}  0 in  0 out  0 cache  $0.0000")
+    format!("CT-0001  app  app  personal  interactive  {state}  0 in  0 out  0 cache  $0.0000")
 }
 
 #[test]
@@ -1631,7 +1709,7 @@ fn with_a_fixed_telemetry_port_what_an_adopted_clone_sends_after_the_start_is_co
 
     wait_for_state(
         &node,
-        "CT-0001  app  personal  interactive  idle  2 in  10 out  34.2k cache  $0.0067",
+        "CT-0001  app  app  personal  interactive  idle  2 in  10 out  34.2k cache  $0.0067",
     );
     assert_eq!(recorded(&node, &session, "telemetry"), "{}");
 }

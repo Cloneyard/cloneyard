@@ -389,7 +389,7 @@ pub(crate) mod tests {
 
     use super::{LIMIT, dir, pass, write};
     use crate::node::Node;
-    use crate::router::tests::open_node;
+    use crate::router::tests::{new_repo, open_node};
 
     /// A working clone whose directory is `clones/<id>` in the node's data dir, on session `session`.
     pub(crate) async fn add_clone(node: &Node, data_dir: &Path, session: &str) -> (Clone, PathBuf) {
@@ -407,7 +407,7 @@ pub(crate) mod tests {
             Some(project) => project,
             None => node
                 .store
-                .add_project(node.id, "app", "app", "/code/app")
+                .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
                 .await
                 .unwrap()
                 .unwrap(),
