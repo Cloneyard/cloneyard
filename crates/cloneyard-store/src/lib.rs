@@ -10,5 +10,5 @@ mod write;
 
 pub use clone::NewClone;
 pub use hook::{NewHookEvent, Refused};
-pub use store::{NewRepo, Store};
+pub use store::{NewRepo, RemoteOwner, Store};
 pub use telemetry::{ApiError, ApiRequest, NewTelemetry, TelemetryEvent, ToolDecision, ToolResult};

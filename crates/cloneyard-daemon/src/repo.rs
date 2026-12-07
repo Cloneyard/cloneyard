@@ -4,8 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context as _, bail};
-use cloneyard_store::NewRepo;
+use cloneyard_store::{NewRepo, Store};
 use tokio::process::Command;
+use ulid::Ulid;
 
 /// Why a path gives no repo.
 #[derive(Debug, PartialEq, Eq)]
@@ -35,6 +36,41 @@ pub(crate) async fn find(path: &str) -> anyhow::Result<Result<NewRepo, NotFound>
         path: top_level.to_owned(),
         remote: remote(&canonical).await?,
     }))
+}
+
+/// Gives each repo with a path on node `node_id` and no remote the remote of its `origin`, as repos added before remotes were recorded have none; one whose path is gone or whose remote another repo has keeps none, with a warning.
+pub(crate) async fn fill_remotes(store: &Store, node_id: Ulid) -> anyhow::Result<()> {
+    for project in store.projects(node_id).await? {
+        for repo in project
+            .repos
+            .into_iter()
+            .filter(|repo| repo.remote.is_none())
+        {
+            let remote = match remote(Path::new(&repo.path)).await {
+                Ok(Some(remote)) => remote,
+                Ok(None) => continue,
+                Err(error) => {
+                    tracing::warn!(
+                        project = %project.name,
+                        repo = %repo.name,
+                        "cannot fill in the remote of a repo: {error:#}"
+                    );
+                    continue;
+                }
+            };
+            if let Err(owner) = store.set_repo_remote(repo.id, &remote).await? {
+                tracing::warn!(
+                    project = %project.name,
+                    repo = %repo.name,
+                    remote,
+                    "the remote is already in project {} as repo {}",
+                    owner.project,
+                    owner.repo
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The top level of the git working tree that holds `path`, or `None` when no working tree does.
@@ -127,7 +163,8 @@ pub(crate) mod tests {
 
     use tempfile::TempDir;
 
-    use super::{NotFound, find, normalize, remote};
+    use super::{NotFound, fill_remotes, find, normalize, remote};
+    use crate::router::tests::{new_repo, open_node};
 
     /// A git repo at `path` with `origin` at `url`, when there is one.
     pub(crate) fn repo(path: &Path, origin: Option<&str>) -> PathBuf {
@@ -292,6 +329,49 @@ pub(crate) mod tests {
                 .to_string()
                 .starts_with(&format!("cannot read the origin of {}: ", notes.display())),
             "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn fills_in_the_remotes_of_older_repos_but_not_a_taken_one_or_one_that_is_gone() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let ssh = "git@github.com:acme/app.git";
+        let older = repo(&dir.path().join("app"), Some(ssh));
+        let second = repo(&dir.path().join("app-2"), Some(ssh));
+        let gone = dir.path().join("gone");
+        let local = repo(&dir.path().join("local"), None);
+        for (name, path) in [
+            ("app", older.as_path()),
+            ("app-2", second.as_path()),
+            ("gone", gone.as_path()),
+            ("local", local.as_path()),
+        ] {
+            node.store
+                .add_project(node.id, name, new_repo(name, path.to_str().unwrap()))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        fill_remotes(&node.store, node.id).await.unwrap();
+
+        let remotes: Vec<(String, Option<String>)> = node
+            .store
+            .projects(node.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|project| (project.name, project.repos[0].remote.clone()))
+            .collect();
+        assert_eq!(
+            remotes,
+            [
+                ("app".to_owned(), Some("github.com/acme/app".to_owned())),
+                ("app-2".to_owned(), None),
+                ("gone".to_owned(), None),
+                ("local".to_owned(), None),
+            ]
         );
     }
 }

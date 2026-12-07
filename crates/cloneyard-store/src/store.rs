@@ -31,6 +31,13 @@ pub struct NewRepo {
     pub remote: Option<String>,
 }
 
+/// The project and the repo that have a remote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoteOwner {
+    pub project: String,
+    pub repo: String,
+}
+
 /// A SQLite database on a thread of its own: the node's, or a Restricted project's.
 pub struct Store {
     jobs: Option<mpsc::Sender<Job>>,
@@ -124,12 +131,12 @@ impl Store {
                 }));
             }
             if let Some(remote) = &repo.remote
-                && let Some((project, repo)) = remote_owner(changes, remote)?
+                && let Some(owner) = remote_owner(changes, remote)?
             {
                 return Ok(Err(AddError::RemoteTaken {
                     remote: remote.clone(),
-                    project,
-                    repo,
+                    project: owner.project,
+                    repo: owner.repo,
                 }));
             }
             let taken: bool = changes.query_row(
@@ -167,6 +174,31 @@ impl Store {
         })
         .await
         .with_context(|| format!("cannot add project {name}"))
+    }
+
+    /// Gives repo `id` its `remote`, or writes nothing when another repo has it.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written, or has no repo `id`.
+    pub async fn set_repo_remote(
+        &self,
+        id: Ulid,
+        remote: &str,
+    ) -> anyhow::Result<Result<(), RemoteOwner>> {
+        let remote = remote.to_owned();
+        self.write(move |changes| {
+            if let Some(owner) = remote_owner(changes, &remote)? {
+                return Ok(Err(owner));
+            }
+            changes.update(
+                Entity::Repo,
+                &[("id", json!(id)), ("remote_url", json!(remote))],
+            )?;
+            Ok(Ok(()))
+        })
+        .await
+        .with_context(|| format!("cannot set the remote of repo {id}"))
     }
 
     /// The projects sorted by name, each with its repos that have a path on node `node_id`.
@@ -353,14 +385,19 @@ impl Store {
 }
 
 /// The project and the repo that have `remote`, if a repo has it.
-fn remote_owner(changes: &Changes<'_>, remote: &str) -> rusqlite::Result<Option<(String, String)>> {
+fn remote_owner(changes: &Changes<'_>, remote: &str) -> rusqlite::Result<Option<RemoteOwner>> {
     changes
         .query_row(
             "SELECT project.name, repo.name FROM repo \
              JOIN project ON project.id = repo.project_id \
              WHERE repo.remote_url = ?1",
             [remote],
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            |row| {
+                Ok(RemoteOwner {
+                    project: row.get(0)?,
+                    repo: row.get(1)?,
+                })
+            },
         )
         .optional()
 }
@@ -396,7 +433,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::{NewRepo, Store};
+    use super::{NewRepo, RemoteOwner, Store};
     use crate::write::Entity;
 
     pub(crate) const NOW: i64 = 1_790_000_000_000;
@@ -637,6 +674,70 @@ pub(crate) mod tests {
         let result = add(&store, node_id, "web", "/code/web").await;
 
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn sets_the_remote_of_a_repo_and_logs_it() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let node_id = store.node_id().await.unwrap();
+        let project = add(&store, node_id, "app", "/code/app").await.unwrap();
+        let repo_id = project.repos[0].id;
+
+        let set = store
+            .set_repo_remote(repo_id, "github.com/acme/app")
+            .await
+            .unwrap();
+
+        let listed = store.projects(node_id).await.unwrap();
+        assert_eq!(set, Ok(()));
+        assert_eq!(
+            listed[0].repos[0].remote.as_deref(),
+            Some("github.com/acme/app")
+        );
+        let last = change_log(&dir).pop().unwrap();
+        assert_eq!(
+            (last.entity.as_str(), last.op.as_str(), last.fields),
+            (
+                "repo",
+                "upsert",
+                json!({"id": repo_id.to_string(), "remote_url": "github.com/acme/app"})
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_to_set_a_remote_that_another_repo_has_and_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let node_id = store.node_id().await.unwrap();
+        store
+            .add_project(
+                node_id,
+                "crm",
+                with_remote("/code/backend", "github.com/acme/backend"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let other = add(&store, node_id, "other", "/work/backend")
+            .await
+            .unwrap();
+
+        let set = store
+            .set_repo_remote(other.repos[0].id, "github.com/acme/backend")
+            .await
+            .unwrap();
+
+        assert_eq!(
+            set,
+            Err(RemoteOwner {
+                project: "crm".to_owned(),
+                repo: "backend".to_owned()
+            })
+        );
+        assert_eq!(store.projects(node_id).await.unwrap()[1], other);
+        assert_eq!(change_log(&dir).len(), 6);
     }
 
     #[tokio::test]

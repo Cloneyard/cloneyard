@@ -285,6 +285,24 @@ fn projects_lists_the_projects_with_their_paths_and_remotes_after_a_restart() {
 }
 
 #[test]
+fn projects_lists_the_remote_that_a_repo_got_while_the_daemon_was_down() {
+    let node = Node::new();
+    let app = repo(&node.home.path().join("app"));
+    let daemon = node.start_daemon();
+    stdout_of_success(&project_add(&node, &app));
+    assert!(daemon.terminate().success());
+    set_origin(&app, "https://github.com/acme/app.git");
+    let _daemon = node.start_daemon();
+
+    let stdout = stdout_of_success(&node.cy("projects").output().unwrap());
+
+    assert_eq!(
+        stdout,
+        format!("app  {}  github.com/acme/app\n", app.display())
+    );
+}
+
+#[test]
 fn projects_prints_nothing_without_projects() {
     let node = Node::new();
     let _daemon = node.start_daemon();
