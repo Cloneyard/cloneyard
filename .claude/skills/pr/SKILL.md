@@ -1,6 +1,6 @@
 ---
 name: pr
-description: Opens a pull request from the current branch, assigned to its author, with the milestone and number of the linked issue and no AI attribution. Use it for every PR in this repo instead of mattpocock-skills:pr.
+description: Opens a pull request from the current branch, assigned to its author, with the milestone and number of the linked issue and no AI attribution, and moves the issue's board card to Review. Use it for every PR in this repo instead of mattpocock-skills:pr.
 argument-hint: "[issue number]"
 ---
 
@@ -33,7 +33,15 @@ The argument is optional: `$ARGUMENTS` is the number of the issue the PR closes.
    ```bash
    gh pr view <number> --json milestone,assignees,baseRefName
    ```
-9. **Get CI green.** `gh pr checks <number> --watch --interval 15`, and for a red job `gh run view --job <id> --log-failed`. A PR without green CI is not finished.
+9. **Move the issue's card to Review** on the Cloneyard board (org project 3). Without it the merge takes the card straight to Done. Skip this step when step 3 found no issue; if the issue has no card, say so instead of adding one.
+   ```bash
+   n=<issue number>
+   project=$(gh project view 3 --owner Cloneyard --format json --jq .id)
+   item=$(gh project item-list 3 --owner Cloneyard --limit 500 --format json --jq ".items[] | select(.content.number == $n) | .id")
+   read -r field option < <(gh project field-list 3 --owner Cloneyard --format json --jq '.fields[] | select(.name == "Status") | "\(.id) \(.options[] | select(.name == "Review") | .id)"')
+   gh project item-edit --project-id "$project" --id "$item" --field-id "$field" --single-select-option-id "$option"
+   ```
+10. **Get CI green.** `gh pr checks <number> --watch --interval 15`, and for a red job `gh run view --job <id> --log-failed`. A PR without green CI is not finished.
 
 ## What not to do
 
