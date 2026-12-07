@@ -1,20 +1,28 @@
+use anyhow::Context as _;
 use cloneyard_api::project::{AddError, AddParams, ListResult, Project};
 
 use crate::node::Node;
 use crate::repo::{self, NotFound};
 
-/// Adds the repo whose working tree holds the path, at its top level with symlinks resolved.
+/// Adds a project, with the repo whose working tree holds the path, at its top level with symlinks resolved, when there is a path.
 pub(crate) async fn add(
     node: &Node,
     params: AddParams,
 ) -> anyhow::Result<Result<Project, AddError>> {
     let AddParams { path, name } = params;
-    let repo = match repo::find(&path).await? {
-        Ok(repo) => repo,
-        Err(NotFound::PathNotAbsolute) => return Ok(Err(AddError::PathNotAbsolute { path })),
-        Err(NotFound::NotInWorkTree) => return Ok(Err(AddError::NotInWorkTree { path })),
+    let repo = match path {
+        None => None,
+        Some(path) => match repo::find(&path).await? {
+            Ok(repo) => Some(repo),
+            Err(NotFound::PathNotAbsolute) => {
+                return Ok(Err(AddError::PathNotAbsolute { path }));
+            }
+            Err(NotFound::NotInWorkTree) => return Ok(Err(AddError::NotInWorkTree { path })),
+        },
     };
-    let name = name.unwrap_or_else(|| repo.name.clone());
+    let name = name
+        .or_else(|| repo.as_ref().map(|repo| repo.name.clone()))
+        .context("a project needs a name or a path")?;
     node.store.add_project(node.id, &name, repo).await
 }
 
@@ -44,7 +52,7 @@ mod tests {
 
     fn params(path: &Path, name: Option<&str>) -> AddParams {
         AddParams {
-            path: path.to_str().unwrap().to_owned(),
+            path: Some(path.to_str().unwrap().to_owned()),
             name: name.map(str::to_owned),
         }
     }
@@ -94,6 +102,48 @@ mod tests {
 
         assert_eq!(project.name, "web");
         assert_eq!(project.repos[0].name, "app");
+    }
+
+    #[tokio::test]
+    async fn adds_a_project_without_a_repo_from_a_name_alone() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+
+        let project = client
+            .request::<Add>(AddParams {
+                path: None,
+                name: Some("crm".to_owned()),
+            })
+            .await
+            .unwrap();
+
+        let listed = client.request::<List>(()).await.unwrap();
+        assert_eq!((project.name.as_str(), project.repos.len()), ("crm", 0));
+        assert_eq!(listed.projects, [project]);
+    }
+
+    #[tokio::test]
+    async fn refuses_params_without_a_name_or_a_path_as_invalid() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+
+        let result = client
+            .request::<Add>(AddParams {
+                path: None,
+                name: None,
+            })
+            .await;
+
+        match result {
+            Err(ClientError::Rpc(error)) => assert_eq!(
+                (error.code, error.data),
+                (
+                    Error::INVALID_PARAMS,
+                    Some("a project needs a name or a path".into())
+                )
+            ),
+            other => panic!("expected invalid params, got {other:?}"),
+        }
     }
 
     #[tokio::test]

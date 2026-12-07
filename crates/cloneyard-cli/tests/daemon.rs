@@ -248,6 +248,47 @@ fn project_add_adds_the_current_directory_and_prints_the_name_and_id_of_the_proj
 }
 
 #[test]
+fn project_add_adds_a_project_without_a_repo_from_a_name_and_projects_lists_it() {
+    let node = Node::new();
+    let crm = node.home.path().join("crm");
+    fs::create_dir(&crm).unwrap();
+    let _daemon = node.start_daemon();
+
+    let output = node
+        .cy("project")
+        .args(["add", "crm"])
+        .current_dir(node.home.path())
+        .output()
+        .unwrap();
+
+    let stdout = stdout_of_success(&output);
+    assert!(
+        stdout.starts_with("added project crm (") && stdout.ends_with(")\n"),
+        "{stdout:?}"
+    );
+    assert_eq!(
+        stdout_of_success(&node.cy("projects").output().unwrap()),
+        "crm\n"
+    );
+}
+
+#[test]
+fn project_add_refuses_a_name_with_another_name() {
+    let node = Node::new();
+
+    let output = node
+        .cy("project")
+        .args(["add", "crm", "--name", "web"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: --name goes with a path, and crm is a name; write ./crm for the directory\n"
+    );
+}
+
+#[test]
 fn projects_lists_the_projects_with_their_paths_and_remotes_after_a_restart() {
     let node = Node::new();
     let web = repo(&node.home.path().join("web"));

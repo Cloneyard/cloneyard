@@ -105,7 +105,7 @@ fn describes_the_params_of_project_add_by_name() {
         params,
         [
             (&json!("name"), &Value::Null, &json!(["string", "null"])),
-            (&json!("path"), &json!(true), &json!("string")),
+            (&json!("path"), &Value::Null, &json!(["string", "null"])),
         ]
     );
 }
@@ -281,6 +281,11 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!(1207),
                 json!("No prompt for a headless clone"),
                 json!(["mode"])
+            ),
+            (
+                json!(1210),
+                json!("Project has no repo on this node"),
+                json!(["project"])
             ),
         ]
     );

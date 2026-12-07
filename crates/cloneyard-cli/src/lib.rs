@@ -83,7 +83,7 @@ enum Command {
     },
     /// Check that the daemon answers, and how fast
     Ping,
-    /// Add a project
+    /// Add a project, with or without a repo
     Project {
         #[command(subcommand)]
         command: ProjectCommand,
@@ -157,10 +157,10 @@ enum CloneCommand {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Add the git repo at a path as a project
+    /// Add a project without a repo, or one with the git repo at a path
     Add {
-        /// A path in the repo's working tree
-        path: PathBuf,
+        /// The name of a project without a repo, or a path in the repo's working tree: `.`, `..` or anything with a `/`
+        project: PathBuf,
         /// The name of the project, instead of the name of the repo's directory
         #[arg(long)]
         name: Option<String>,
@@ -232,8 +232,8 @@ pub fn run() -> ExitCode {
         Command::Hook { event } => return hook::run(&event),
         Command::Ping => ping::run(),
         Command::Project {
-            command: ProjectCommand::Add { path, name },
-        } => project::add(&path, name),
+            command: ProjectCommand::Add { project, name },
+        } => project::add(&project, name),
         Command::Projects => project::list(),
         Command::Rpc {
             command: RpcCommand::Schema,

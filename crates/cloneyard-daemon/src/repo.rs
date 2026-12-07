@@ -348,7 +348,7 @@ pub(crate) mod tests {
             ("local", local.as_path()),
         ] {
             node.store
-                .add_project(node.id, name, new_repo(name, path.to_str().unwrap()))
+                .add_project(node.id, name, Some(new_repo(name, path.to_str().unwrap())))
                 .await
                 .unwrap()
                 .unwrap();

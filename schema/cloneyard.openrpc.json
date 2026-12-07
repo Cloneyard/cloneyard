@@ -40,12 +40,12 @@
     },
     {
       "name": "project.add",
-      "summary": "Adds the git repo at a path as a project with that one repo",
+      "summary": "Adds a project, with the git repo at a path when there is one",
       "params": [
         {
           "name": "name",
           "schema": {
-            "description": "The name of the project, or the name of the repo's directory when left out.",
+            "description": "The name of the project, which a project without a path needs; the name of the repo's directory when left out.",
             "type": [
               "string",
               "null"
@@ -54,10 +54,12 @@
         },
         {
           "name": "path",
-          "required": true,
           "schema": {
-            "description": "An absolute path in the repo's working tree, such as its top level or a directory inside it.",
-            "type": "string"
+            "description": "An absolute path in the working tree of the repo to add with the project, such as its top level or a directory inside it.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       ],
@@ -391,6 +393,21 @@
             },
             "required": [
               "mode"
+            ]
+          }
+        },
+        {
+          "code": 1210,
+          "message": "Project has no repo on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project"
             ]
           }
         }

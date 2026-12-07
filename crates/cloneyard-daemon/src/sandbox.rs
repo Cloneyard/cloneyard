@@ -186,7 +186,7 @@ mod tests {
         let node = open_node(&dir).await;
         for (name, path) in [("app", "/code/app"), ("web", "/code/web")] {
             node.store
-                .add_project(node.id, name, new_repo(name, path))
+                .add_project(node.id, name, Some(new_repo(name, path)))
                 .await
                 .unwrap()
                 .unwrap();

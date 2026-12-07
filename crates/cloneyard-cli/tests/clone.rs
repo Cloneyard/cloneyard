@@ -599,6 +599,24 @@ fn clone_commands_name_the_project_account_or_clone_they_do_not_know() {
 }
 
 #[test]
+fn clone_run_says_that_a_project_without_a_repo_has_none() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    stdout_of_success(&node.cy("project").args(["add", "crm"]).output().unwrap());
+
+    let output = node
+        .cy("clone")
+        .args(["run", "--project", "crm", "--account", "personal", "Hi"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: project crm has no repo on this node\n"
+    );
+    assert_eq!(clones(&node), "");
+}
+
+#[test]
 fn clone_send_gets_a_second_answer_from_the_same_process_on_the_same_session() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{HOOK}\n{ANSWER_EACH}"));

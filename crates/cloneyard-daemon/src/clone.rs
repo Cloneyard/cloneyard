@@ -81,10 +81,11 @@ pub(crate) async fn run(
             config: config_file.display().to_string(),
         }));
     }
-    let repo = project
-        .repos
-        .first()
-        .with_context(|| format!("project {} has no repo on this node", project.name))?;
+    let Some(repo) = project.repos.first() else {
+        return Ok(Err(RunError::NoRepo {
+            project: project.name,
+        }));
+    };
     let account_dir = account
         .dir
         .as_deref()
@@ -710,7 +711,7 @@ mod tests {
     async fn with_clone_in(node: &Node, state: State, mode: Mode) -> Clone {
         let project = node
             .store
-            .add_project(node.id, "app", new_repo("app", "/code/app"))
+            .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
             .await
             .unwrap()
             .unwrap();
@@ -784,7 +785,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         node.store
-            .add_project(node.id, "app", new_repo("app", "/code/app"))
+            .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
             .await
             .unwrap()
             .unwrap();
@@ -812,6 +813,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn run_refuses_a_project_without_a_repo_and_records_no_clone() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        node.store
+            .add_project(node.id, "crm", None)
+            .await
+            .unwrap()
+            .unwrap();
+        node.store
+            .add_account(node.id, "personal", Provider::ClaudeCode, "/data/personal")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut client = connect(Arc::clone(&node));
+
+        let result = client.request::<Run>(params("crm", "personal")).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ClientError::Method(RunError::NoRepo { project })) if project == "crm"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
+    #[tokio::test]
     async fn run_refuses_on_a_kernel_without_landlock_and_records_no_clone() {
         let dir = TempDir::new().unwrap();
         let node = Arc::new(
@@ -827,7 +856,7 @@ mod tests {
             .unwrap(),
         );
         node.store
-            .add_project(node.id, "app", new_repo("app", "/code/app"))
+            .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
             .await
             .unwrap()
             .unwrap();

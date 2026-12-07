@@ -401,7 +401,7 @@ mod tests {
         let store = open(&dir).await;
         let app = fixture(&store).await;
         let web = store
-            .add_project(app.node, "web", new_repo("/code/web"))
+            .add_project(app.node, "web", Some(new_repo("/code/web")))
             .await
             .unwrap()
             .unwrap();

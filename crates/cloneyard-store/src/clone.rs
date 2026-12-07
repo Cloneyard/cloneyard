@@ -467,7 +467,7 @@ pub(crate) mod tests {
     pub(crate) async fn fixture(store: &Store) -> Fixture {
         let node_id = store.node_id().await.unwrap();
         let project = store
-            .add_project(node_id, "app", new_repo("/code/app"))
+            .add_project(node_id, "app", Some(new_repo("/code/app")))
             .await
             .unwrap()
             .unwrap();

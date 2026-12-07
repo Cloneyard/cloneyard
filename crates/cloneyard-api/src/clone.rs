@@ -46,11 +46,19 @@ pub enum RunError {
     /// A headless clone starts from its prompt, so it can't do without one.
     #[error("a {mode} clone needs a prompt")]
     NoPrompt { mode: Mode },
+    #[error("project {project} has no repo on this node")]
+    NoRepo { project: String },
 }
 
 impl MethodError for RunError {
     // clone.* has the codes 1200 to 1299.
-    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT, UNKNOWN_ACCOUNT, NO_SANDBOX, NO_PROMPT];
+    const ERRORS: &'static [ErrorCode] = &[
+        UNKNOWN_PROJECT,
+        UNKNOWN_ACCOUNT,
+        NO_SANDBOX,
+        NO_PROMPT,
+        NO_REPO,
+    ];
 }
 
 const UNKNOWN_PROJECT: ErrorCode = ErrorCode {
@@ -111,6 +119,12 @@ const NOT_STARTED: ErrorCode = ErrorCode {
     variant: "NotStarted",
     code: 1209,
     message: "Clone did not start again",
+};
+
+const NO_REPO: ErrorCode = ErrorCode {
+    variant: "NoRepo",
+    code: 1210,
+    message: "Project has no repo on this node",
 };
 
 pub struct List;

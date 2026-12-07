@@ -79,6 +79,10 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
             mode: Mode::Headless,
         }
         .encode(),
+        RunError::NoRepo {
+            project: "crm".to_owned(),
+        }
+        .encode(),
         StopError::UnknownClone { handle }.encode(),
         StopError::NotRunning {
             handle,
@@ -131,6 +135,7 @@ fn each_clone_error_has_its_own_code_and_its_fields_as_data() {
                 json!({"config": "/home/me/.config/cloneyard/node.toml"})
             ),
             (1207, json!({"mode": "headless"})),
+            (1210, json!({"project": "crm"})),
             (1202, json!({"handle": "CT-0001"})),
             (1203, json!({"handle": "CT-0001", "state": "done"})),
             (1202, json!({"handle": "CT-0001"})),
@@ -169,6 +174,10 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
         .to_string(),
         RunError::NoPrompt {
             mode: Mode::Headless,
+        }
+        .to_string(),
+        RunError::NoRepo {
+            project: "crm".to_owned(),
         }
         .to_string(),
         StopError::UnknownClone { handle }.to_string(),
@@ -213,6 +222,7 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             "this kernel has no Landlock, so clones can't run in the sandbox; \
              set unsandboxed = true in /home/me/.config/cloneyard/node.toml to run them without it",
             "a headless clone needs a prompt",
+            "project crm has no repo on this node",
             "no clone CT-0007",
             "clone CT-0007 is stopped, not running",
             "clone CT-0007 is blocked, so it takes a message only once its turn has ended",

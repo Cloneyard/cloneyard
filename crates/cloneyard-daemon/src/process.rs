@@ -537,7 +537,7 @@ mod tests {
             Some(project) => project,
             None => node
                 .store
-                .add_project(node.id, "app", new_repo("app", "/code/app"))
+                .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
                 .await
                 .unwrap()
                 .unwrap(),

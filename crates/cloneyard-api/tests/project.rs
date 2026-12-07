@@ -87,14 +87,27 @@ fn the_errors_of_project_add_name_the_path_or_the_project() {
 }
 
 #[test]
-fn the_params_of_project_add_leave_out_a_missing_name() {
-    let params = AddParams {
-        path: "/code/app".to_owned(),
-        name: None,
-    };
+fn the_params_of_project_add_leave_out_a_missing_name_or_path() {
+    let params = [
+        AddParams {
+            path: Some("/code/app".to_owned()),
+            name: None,
+        },
+        AddParams {
+            path: None,
+            name: Some("crm".to_owned()),
+        },
+    ];
 
     assert_eq!(
-        serde_json::to_value(params).unwrap(),
-        json!({"path": "/code/app"})
+        params.map(|params| serde_json::to_value(params).unwrap()),
+        [json!({"path": "/code/app"}), json!({"name": "crm"})]
     );
+}
+
+#[test]
+fn the_params_of_project_add_need_a_name_or_a_path() {
+    let error = serde_json::from_value::<AddParams>(json!({})).unwrap_err();
+
+    assert_eq!(error.to_string(), "a project needs a name or a path");
 }

@@ -91,7 +91,7 @@ impl Store {
         self.call(|connection| write::node_id(connection)).await
     }
 
-    /// Adds project `name` with `repo` and its path on node `node_id`, or writes nothing when the path, the remote or the name is taken.
+    /// Adds project `name`, with `repo` and its path on node `node_id` when there is one, or writes nothing when the path, the remote or the name is taken.
     ///
     /// # Errors
     ///
@@ -100,44 +100,48 @@ impl Store {
         &self,
         node_id: Ulid,
         name: &str,
-        repo: NewRepo,
+        repo: Option<NewRepo>,
     ) -> anyhow::Result<Result<Project, AddError>> {
         let project = Project {
             id: Ulid::generate(),
             name: name.to_owned(),
-            repos: vec![Repo {
-                id: Ulid::generate(),
-                name: repo.name,
-                path: repo.path,
-                remote: repo.remote,
-            }],
+            repos: repo
+                .into_iter()
+                .map(|repo| Repo {
+                    id: Ulid::generate(),
+                    name: repo.name,
+                    path: repo.path,
+                    remote: repo.remote,
+                })
+                .collect(),
         };
         self.write(move |changes| {
-            let repo = &project.repos[0];
-            let owner: Option<String> = changes
-                .query_row(
-                    "SELECT project.name FROM repo_path \
-                     JOIN repo ON repo.id = repo_path.repo_id \
-                     JOIN project ON project.id = repo.project_id \
-                     WHERE repo_path.node_id = ?1 AND repo_path.path = ?2",
-                    (node_id.to_string(), &repo.path),
-                    |row| row.get(0),
-                )
-                .optional()?;
-            if let Some(owner) = owner {
-                return Ok(Err(AddError::RepoTaken {
-                    path: repo.path.clone(),
-                    project: owner,
-                }));
-            }
-            if let Some(remote) = &repo.remote
-                && let Some(owner) = remote_owner(changes, remote)?
-            {
-                return Ok(Err(AddError::RemoteTaken {
-                    remote: remote.clone(),
-                    project: owner.project,
-                    repo: owner.repo,
-                }));
+            if let Some(repo) = project.repos.first() {
+                let owner: Option<String> = changes
+                    .query_row(
+                        "SELECT project.name FROM repo_path \
+                         JOIN repo ON repo.id = repo_path.repo_id \
+                         JOIN project ON project.id = repo.project_id \
+                         WHERE repo_path.node_id = ?1 AND repo_path.path = ?2",
+                        (node_id.to_string(), &repo.path),
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(owner) = owner {
+                    return Ok(Err(AddError::RepoTaken {
+                        path: repo.path.clone(),
+                        project: owner,
+                    }));
+                }
+                if let Some(remote) = &repo.remote
+                    && let Some(owner) = remote_owner(changes, remote)?
+                {
+                    return Ok(Err(AddError::RemoteTaken {
+                        remote: remote.clone(),
+                        project: owner.project,
+                        repo: owner.repo,
+                    }));
+                }
             }
             let taken: bool = changes.query_row(
                 "SELECT EXISTS (SELECT 1 FROM project WHERE name = ?1)",
@@ -153,23 +157,25 @@ impl Store {
                 Entity::Project,
                 &[("id", json!(project.id)), ("name", json!(project.name))],
             )?;
-            changes.insert(
-                Entity::Repo,
-                &[
-                    ("id", json!(repo.id)),
-                    ("project_id", json!(project.id)),
-                    ("name", json!(repo.name)),
-                    ("remote_url", json!(repo.remote)),
-                ],
-            )?;
-            changes.insert(
-                Entity::RepoPath,
-                &[
-                    ("repo_id", json!(repo.id)),
-                    ("node_id", json!(node_id)),
-                    ("path", json!(repo.path)),
-                ],
-            )?;
+            for repo in &project.repos {
+                changes.insert(
+                    Entity::Repo,
+                    &[
+                        ("id", json!(repo.id)),
+                        ("project_id", json!(project.id)),
+                        ("name", json!(repo.name)),
+                        ("remote_url", json!(repo.remote)),
+                    ],
+                )?;
+                changes.insert(
+                    Entity::RepoPath,
+                    &[
+                        ("repo_id", json!(repo.id)),
+                        ("node_id", json!(node_id)),
+                        ("path", json!(repo.path)),
+                    ],
+                )?;
+            }
             Ok(Ok(project))
         })
         .await
@@ -511,7 +517,7 @@ pub(crate) mod tests {
         path: &str,
     ) -> Result<Project, AddError> {
         store
-            .add_project(node_id, name, new_repo(path))
+            .add_project(node_id, name, Some(new_repo(path)))
             .await
             .unwrap()
     }
@@ -526,7 +532,7 @@ pub(crate) mod tests {
             .add_project(
                 node_id,
                 "web",
-                with_remote("/code/app", "github.com/acme/app"),
+                Some(with_remote("/code/app", "github.com/acme/app")),
             )
             .await
             .unwrap()
@@ -636,7 +642,7 @@ pub(crate) mod tests {
             .add_project(
                 node_id,
                 "crm",
-                with_remote("/code/backend", "github.com/acme/backend"),
+                Some(with_remote("/code/backend", "github.com/acme/backend")),
             )
             .await
             .unwrap()
@@ -646,7 +652,7 @@ pub(crate) mod tests {
             .add_project(
                 node_id,
                 "other",
-                with_remote("/work/backend", "github.com/acme/backend"),
+                Some(with_remote("/work/backend", "github.com/acme/backend")),
             )
             .await
             .unwrap()
@@ -715,7 +721,7 @@ pub(crate) mod tests {
             .add_project(
                 node_id,
                 "crm",
-                with_remote("/code/backend", "github.com/acme/backend"),
+                Some(with_remote("/code/backend", "github.com/acme/backend")),
             )
             .await
             .unwrap()
@@ -751,7 +757,7 @@ pub(crate) mod tests {
             .add_project(
                 node_id,
                 "web",
-                with_remote("/code/app", "github.com/acme/app"),
+                Some(with_remote("/code/app", "github.com/acme/app")),
             )
             .await
             .unwrap()
@@ -874,7 +880,7 @@ pub(crate) mod tests {
             .unwrap();
 
         let error = store
-            .add_project(node_id, "web", new_repo("/code/app"))
+            .add_project(node_id, "web", Some(new_repo("/code/app")))
             .await
             .unwrap_err();
 
