@@ -1,13 +1,7 @@
-use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
-use std::path::{Path, PathBuf};
-use std::process::Stdio;
-
-use anyhow::Context as _;
 use cloneyard_api::project::{AddError, AddParams, ListResult, Project};
-use tokio::process::Command;
 
 use crate::node::Node;
+use crate::repo::{self, NotFound};
 
 /// Adds the repo whose working tree holds the path, at its top level with symlinks resolved.
 pub(crate) async fn add(
@@ -15,49 +9,19 @@ pub(crate) async fn add(
     params: AddParams,
 ) -> anyhow::Result<Result<Project, AddError>> {
     let AddParams { path, name } = params;
-    if !Path::new(&path).is_absolute() {
-        return Ok(Err(AddError::PathNotAbsolute { path }));
-    }
-    let Some(canonical) = top_level(Path::new(&path)).await? else {
-        return Ok(Err(AddError::NotInWorkTree { path }));
+    let repo = match repo::find(&path).await? {
+        Ok(repo) => repo,
+        Err(NotFound::PathNotAbsolute) => return Ok(Err(AddError::PathNotAbsolute { path })),
+        Err(NotFound::NotInWorkTree) => return Ok(Err(AddError::NotInWorkTree { path })),
     };
-    let top_level = canonical
-        .to_str()
-        .with_context(|| format!("{} is not valid UTF-8", canonical.display()))?;
-    // Only / has no file name.
-    let repo = canonical
-        .file_name()
-        .and_then(OsStr::to_str)
-        .unwrap_or(top_level);
-    let name = name.as_deref().unwrap_or(repo);
-    node.store.add_project(node.id, name, repo, top_level).await
+    let name = name.unwrap_or_else(|| repo.name.clone());
+    node.store.add_project(node.id, &name, repo).await
 }
 
 pub(crate) async fn list(node: &Node) -> anyhow::Result<ListResult> {
     Ok(ListResult {
         projects: node.store.projects(node.id).await?,
     })
-}
-
-/// The top level of the git working tree that holds `path`, or `None` when no working tree does.
-async fn top_level(path: &Path) -> anyhow::Result<Option<PathBuf>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel"])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .with_context(|| format!("cannot run git in {}", path.display()))?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let printed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-    let top_level = Path::new(OsStr::from_bytes(printed));
-    let canonical = tokio::fs::canonicalize(top_level)
-        .await
-        .with_context(|| format!("cannot resolve {}", top_level.display()))?;
-    Ok(Some(canonical))
 }
 
 #[cfg(test)]
@@ -67,7 +31,6 @@ mod tests {
     use std::os::unix::ffi::OsStrExt as _;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
-    use std::process::Command;
 
     use cloneyard_api::project::{Add, AddError, AddParams, List, ListResult, Project};
     use cloneyard_rpc::{ClientError, Error};
@@ -76,13 +39,7 @@ mod tests {
     use crate::router::tests::{TestClient, connect, open_node};
 
     fn repo(path: &Path) -> PathBuf {
-        let status = Command::new("git")
-            .args(["init", "--quiet"])
-            .arg(path)
-            .status()
-            .unwrap();
-        assert!(status.success());
-        fs::canonicalize(path).unwrap()
+        crate::repo::tests::repo(path, None)
     }
 
     fn params(path: &Path, name: Option<&str>) -> AddParams {
@@ -206,6 +163,32 @@ mod tests {
             AddError::RepoTaken {
                 path: top_level.to_str().unwrap().to_owned(),
                 project: "app".to_owned()
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn adds_the_remote_of_the_repo_and_refuses_a_second_checkout_of_it() {
+        let dir = TempDir::new().unwrap();
+        let ssh = "git@github.com:acme/app.git";
+        let first = crate::repo::tests::repo(&dir.path().join("app"), Some(ssh));
+        let https = "https://github.com/acme/app";
+        let second = crate::repo::tests::repo(&dir.path().join("app-2"), Some(https));
+        let mut client = client(&dir).await;
+
+        let project = add(&mut client, &first).await;
+        let error = error_of(&mut client, params(&second, None)).await;
+
+        assert_eq!(
+            project.repos[0].remote.as_deref(),
+            Some("github.com/acme/app")
+        );
+        assert_eq!(
+            error,
+            AddError::RemoteTaken {
+                remote: "github.com/acme/app".to_owned(),
+                project: "app".to_owned(),
+                repo: "app".to_owned()
             }
         );
     }

@@ -678,7 +678,7 @@ mod tests {
 
     use super::make_checkout;
     use crate::node::Node;
-    use crate::router::tests::{connect, open_node};
+    use crate::router::tests::{connect, new_repo, open_node};
     use crate::sandbox::Sandboxing;
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -710,7 +710,7 @@ mod tests {
     async fn with_clone_in(node: &Node, state: State, mode: Mode) -> Clone {
         let project = node
             .store
-            .add_project(node.id, "app", "app", "/code/app")
+            .add_project(node.id, "app", new_repo("app", "/code/app"))
             .await
             .unwrap()
             .unwrap();
@@ -784,7 +784,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         node.store
-            .add_project(node.id, "app", "app", "/code/app")
+            .add_project(node.id, "app", new_repo("app", "/code/app"))
             .await
             .unwrap()
             .unwrap();
@@ -827,7 +827,7 @@ mod tests {
             .unwrap(),
         );
         node.store
-            .add_project(node.id, "app", "app", "/code/app")
+            .add_project(node.id, "app", new_repo("app", "/code/app"))
             .await
             .unwrap()
             .unwrap();

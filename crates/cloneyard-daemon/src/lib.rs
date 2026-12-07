@@ -11,6 +11,7 @@ mod otlp;
 pub mod paths;
 mod process;
 mod project;
+mod repo;
 mod router;
 mod run;
 mod sandbox;

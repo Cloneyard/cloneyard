@@ -123,6 +123,7 @@ pub(crate) mod tests {
 
     use cloneyard_api::system::Ping;
     use cloneyard_rpc::Client;
+    use cloneyard_store::NewRepo;
     use tempfile::TempDir;
     use tokio::io::{DuplexStream, ReadHalf, WriteHalf, duplex, split};
 
@@ -137,6 +138,14 @@ pub(crate) mod tests {
         Node::open(dir.path(), &runtime_dir, Sandboxing::On, 0)
             .await
             .unwrap()
+    }
+
+    pub(crate) fn new_repo(name: &str, path: &str) -> NewRepo {
+        NewRepo {
+            name: name.to_owned(),
+            path: path.to_owned(),
+            remote: None,
+        }
     }
 
     pub(crate) fn connect(node: Arc<Node>) -> TestClient {

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 
 use common::{
     LOG_IN, Node, account_add, accounts_dir, claude_dir, fake_claude, fake_claude_with_status,
-    project_add, repo, stderr_of_failure, stdout_of_success, wait_until,
+    project_add, repo, set_origin, stderr_of_failure, stdout_of_success, wait_until,
 };
 
 mod common;
@@ -248,9 +248,10 @@ fn project_add_adds_the_current_directory_and_prints_the_name_and_id_of_the_proj
 }
 
 #[test]
-fn projects_lists_the_projects_with_their_paths_after_a_restart() {
+fn projects_lists_the_projects_with_their_paths_and_remotes_after_a_restart() {
     let node = Node::new();
     let web = repo(&node.home.path().join("web"));
+    set_origin(&web, "git@github.com:acme/web.git");
     let api = repo(&node.home.path().join("code").join("api"));
     let daemon = node.start_daemon();
     stdout_of_success(&project_add(&node, &web));
@@ -268,9 +269,18 @@ fn projects_lists_the_projects_with_their_paths_after_a_restart() {
 
     let stdout = stdout_of_success(&node.cy("projects").output().unwrap());
 
+    let width = api
+        .display()
+        .to_string()
+        .len()
+        .max(web.display().to_string().len());
     assert_eq!(
         stdout,
-        format!("backend  {}\nweb      {}\n", api.display(), web.display())
+        format!(
+            "backend  {}\nweb      {:width$}  github.com/acme/web\n",
+            api.display(),
+            web.display().to_string()
+        )
     );
 }
 
@@ -317,6 +327,30 @@ fn project_add_names_the_project_that_has_the_repo_already() {
     assert_eq!(
         stderr_of_failure(&output),
         format!("error: {} is already in project app\n", app.display())
+    );
+}
+
+#[test]
+fn project_add_names_the_project_and_the_repo_that_have_the_remote_already() {
+    let node = Node::new();
+    let first = repo(&node.home.path().join("app"));
+    set_origin(&first, "git@github.com:acme/app.git");
+    let second = repo(&node.home.path().join("work").join("app"));
+    set_origin(&second, "https://github.com/acme/app");
+    let _daemon = node.start_daemon();
+    stdout_of_success(&project_add(&node, &first));
+
+    let output = node
+        .cy("project")
+        .arg("add")
+        .arg(&second)
+        .args(["--name", "other"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: github.com/acme/app is already in project app as repo app\n"
     );
 }
 

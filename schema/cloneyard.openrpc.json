@@ -133,6 +133,32 @@
               "name"
             ]
           }
+        },
+        {
+          "code": 1004,
+          "message": "Repo's remote is already in a project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "description": "The name of the project whose repo has that remote.",
+                "type": "string"
+              },
+              "remote": {
+                "description": "The remote of the repo at the path.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The name of that repo.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "remote",
+              "project",
+              "repo"
+            ]
+          }
         }
       ],
       "paramStructure": "by-name"
@@ -1160,6 +1186,13 @@
           "path": {
             "description": "The top level of the repo's working tree on this node.",
             "type": "string"
+          },
+          "remote": {
+            "description": "The host and path of the repo's `origin`, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS URLs alike, or null when it has no `origin` or only a local one; unique among the repos.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [

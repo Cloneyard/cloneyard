@@ -150,6 +150,11 @@ fn lists_the_errors_of_project_add_with_their_codes_and_fields() {
                 &json!("Project name is taken"),
                 &json!(["name"])
             ),
+            (
+                &json!(1004),
+                &json!("Repo's remote is already in a project"),
+                &json!(["remote", "project", "repo"])
+            ),
         ]
     );
 }

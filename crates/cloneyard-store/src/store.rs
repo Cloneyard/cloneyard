@@ -22,6 +22,15 @@ type Job = Box<dyn FnOnce(&mut Database) + Send>;
 
 const STOPPED: &str = "the database thread has stopped";
 
+/// A repo to add, with its path on the node that adds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewRepo {
+    pub name: String,
+    /// The top level of its working tree.
+    pub path: String,
+    pub remote: Option<String>,
+}
+
 /// A SQLite database on a thread of its own: the node's, or a Restricted project's.
 pub struct Store {
     jobs: Option<mpsc::Sender<Job>>,
@@ -75,7 +84,7 @@ impl Store {
         self.call(|connection| write::node_id(connection)).await
     }
 
-    /// Adds project `name` with one repo, `repo`, at `path` on node `node_id`, or writes nothing when the path or the name is taken.
+    /// Adds project `name` with `repo` and its path on node `node_id`, or writes nothing when the path, the remote or the name is taken.
     ///
     /// # Errors
     ///
@@ -84,16 +93,16 @@ impl Store {
         &self,
         node_id: Ulid,
         name: &str,
-        repo: &str,
-        path: &str,
+        repo: NewRepo,
     ) -> anyhow::Result<Result<Project, AddError>> {
         let project = Project {
             id: Ulid::generate(),
             name: name.to_owned(),
             repos: vec![Repo {
                 id: Ulid::generate(),
-                name: repo.to_owned(),
-                path: path.to_owned(),
+                name: repo.name,
+                path: repo.path,
+                remote: repo.remote,
             }],
         };
         self.write(move |changes| {
@@ -112,6 +121,15 @@ impl Store {
                 return Ok(Err(AddError::RepoTaken {
                     path: repo.path.clone(),
                     project: owner,
+                }));
+            }
+            if let Some(remote) = &repo.remote
+                && let Some((project, repo)) = remote_owner(changes, remote)?
+            {
+                return Ok(Err(AddError::RemoteTaken {
+                    remote: remote.clone(),
+                    project,
+                    repo,
                 }));
             }
             let taken: bool = changes.query_row(
@@ -134,6 +152,7 @@ impl Store {
                     ("id", json!(repo.id)),
                     ("project_id", json!(project.id)),
                     ("name", json!(repo.name)),
+                    ("remote_url", json!(repo.remote)),
                 ],
             )?;
             changes.insert(
@@ -158,14 +177,14 @@ impl Store {
     pub async fn projects(&self, node_id: Ulid) -> anyhow::Result<Vec<Project>> {
         self.call(move |connection| {
             let mut statement = connection.prepare(
-                "SELECT project.id, project.name, repo.id, repo.name, repo_path.path FROM project \
+                "SELECT project.id, project.name, repo.id, repo.name, repo_path.path, repo.remote_url FROM project \
                  LEFT JOIN (repo JOIN repo_path ON repo_path.repo_id = repo.id AND repo_path.node_id = ?1) \
                  ON repo.project_id = project.id \
                  ORDER BY project.name, repo.name",
             )?;
             let rows = statement.query_map([node_id.to_string()], |row| {
-                let repo: Option<(String, String, String)> = match row.get(2)? {
-                    Some(id) => Some((id, row.get(3)?, row.get(4)?)),
+                let repo: Option<(String, String, String, Option<String>)> = match row.get(2)? {
+                    Some(id) => Some((id, row.get(3)?, row.get(4)?, row.get(5)?)),
                     None => None,
                 };
                 Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, repo))
@@ -181,11 +200,13 @@ impl Store {
                         repos: Vec::new(),
                     });
                 }
-                if let (Some(project), Some((id, name, path))) = (projects.last_mut(), repo) {
+                if let (Some(project), Some((id, name, path, remote))) = (projects.last_mut(), repo)
+                {
                     project.repos.push(Repo {
                         id: ulid(&id)?,
                         name,
                         path,
+                        remote,
                     });
                 }
             }
@@ -331,6 +352,19 @@ impl Store {
     }
 }
 
+/// The project and the repo that have `remote`, if a repo has it.
+fn remote_owner(changes: &Changes<'_>, remote: &str) -> rusqlite::Result<Option<(String, String)>> {
+    changes
+        .query_row(
+            "SELECT project.name, repo.name FROM repo \
+             JOIN project ON project.id = repo.project_id \
+             WHERE repo.remote_url = ?1",
+            [remote],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+}
+
 pub(crate) fn ulid(id: &str) -> anyhow::Result<Ulid> {
     Ulid::from_string(id).with_context(|| format!("invalid id {id:?}"))
 }
@@ -362,7 +396,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::Store;
+    use super::{NewRepo, Store};
     use crate::write::Entity;
 
     pub(crate) const NOW: i64 = 1_790_000_000_000;
@@ -418,24 +452,45 @@ pub(crate) mod tests {
         change_log(dir).into_iter().map(|row| row.hlc).collect()
     }
 
+    pub(crate) fn new_repo(path: &str) -> NewRepo {
+        NewRepo {
+            name: path.rsplit('/').next().unwrap().to_owned(),
+            path: path.to_owned(),
+            remote: None,
+        }
+    }
+
+    fn with_remote(path: &str, remote: &str) -> NewRepo {
+        NewRepo {
+            remote: Some(remote.to_owned()),
+            ..new_repo(path)
+        }
+    }
+
     async fn add(
         store: &Store,
         node_id: Ulid,
         name: &str,
         path: &str,
     ) -> Result<Project, AddError> {
-        let repo = path.rsplit('/').next().unwrap();
-        store.add_project(node_id, name, repo, path).await.unwrap()
+        store
+            .add_project(node_id, name, new_repo(path))
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
-    async fn adds_a_project_with_its_repo_and_its_path_and_keeps_them_after_reopening() {
+    async fn adds_a_project_with_its_repo_its_remote_and_its_path_and_keeps_them_after_reopening() {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let node_id = store.node_id().await.unwrap();
 
         let project = store
-            .add_project(node_id, "web", "app", "/code/app")
+            .add_project(
+                node_id,
+                "web",
+                with_remote("/code/app", "github.com/acme/app"),
+            )
             .await
             .unwrap()
             .unwrap();
@@ -447,8 +502,12 @@ pub(crate) mod tests {
         };
         assert_eq!(project.name, "web");
         assert_eq!(
-            (repo.name.as_str(), repo.path.as_str()),
-            ("app", "/code/app")
+            (
+                repo.name.as_str(),
+                repo.path.as_str(),
+                repo.remote.as_deref()
+            ),
+            ("app", "/code/app", Some("github.com/acme/app"))
         );
         assert_ne!(repo.id, project.id);
         assert_eq!(listed, [project]);
@@ -532,13 +591,70 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
+    async fn refuses_a_remote_that_another_repo_has_and_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let node_id = store.node_id().await.unwrap();
+        let first = store
+            .add_project(
+                node_id,
+                "crm",
+                with_remote("/code/backend", "github.com/acme/backend"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+        let error = store
+            .add_project(
+                node_id,
+                "other",
+                with_remote("/work/backend", "github.com/acme/backend"),
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+
+        assert_eq!(
+            error,
+            AddError::RemoteTaken {
+                remote: "github.com/acme/backend".to_owned(),
+                project: "crm".to_owned(),
+                repo: "backend".to_owned()
+            }
+        );
+        assert_eq!(store.projects(node_id).await.unwrap(), [first]);
+        assert_eq!(change_log(&dir).len(), 3);
+    }
+
+    #[tokio::test]
+    async fn adds_repos_without_a_remote_side_by_side() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let node_id = store.node_id().await.unwrap();
+        add(&store, node_id, "app", "/code/app").await.unwrap();
+
+        let result = add(&store, node_id, "web", "/code/web").await;
+
+        assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
     async fn logs_each_entity_of_a_new_project_as_an_upsert_by_this_node() {
         let dir = TempDir::new().unwrap();
         let now = Arc::new(AtomicI64::new(NOW));
         let store = open_at(&dir, &now).await;
         let node_id = store.node_id().await.unwrap();
 
-        let project = add(&store, node_id, "web", "/code/app").await.unwrap();
+        let project = store
+            .add_project(
+                node_id,
+                "web",
+                with_remote("/code/app", "github.com/acme/app"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
 
         let node = node_id.to_string();
         let project_id = project.id.to_string();
@@ -564,7 +680,12 @@ pub(crate) mod tests {
                     1,
                     "repo",
                     &repo_id,
-                    json!({"id": repo_id, "project_id": project_id, "name": "app"})
+                    json!({
+                        "id": repo_id,
+                        "project_id": project_id,
+                        "name": "app",
+                        "remote_url": "github.com/acme/app"
+                    })
                 ),
                 logged(
                     2,
@@ -652,7 +773,7 @@ pub(crate) mod tests {
             .unwrap();
 
         let error = store
-            .add_project(node_id, "web", "app", "/code/app")
+            .add_project(node_id, "web", new_repo("/code/app"))
             .await
             .unwrap_err();
 

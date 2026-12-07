@@ -2,7 +2,7 @@ use cloneyard_api::MethodError;
 use cloneyard_api::project::{AddError, AddParams};
 use serde_json::{Value, json};
 
-fn errors() -> [AddError; 4] {
+fn errors() -> [AddError; 5] {
     [
         AddError::PathNotAbsolute {
             path: "app".to_owned(),
@@ -16,6 +16,11 @@ fn errors() -> [AddError; 4] {
         },
         AddError::NameTaken {
             name: "app".to_owned(),
+        },
+        AddError::RemoteTaken {
+            remote: "github.com/acme/app".to_owned(),
+            project: "web".to_owned(),
+            repo: "app".to_owned(),
         },
     ]
 }
@@ -45,6 +50,11 @@ fn each_error_of_project_add_has_its_own_code_and_its_fields_as_data() {
                 json!({"path": "/code/app", "project": "web"})
             ),
             (1003, "Project name is taken", json!({"name": "app"})),
+            (
+                1004,
+                "Repo's remote is already in a project",
+                json!({"remote": "github.com/acme/app", "project": "web", "repo": "app"})
+            ),
         ]
     );
 }
@@ -71,6 +81,7 @@ fn the_errors_of_project_add_name_the_path_or_the_project() {
             "/tmp/notes is not in a git working tree",
             "/code/app is already in project web",
             "project app already exists",
+            "github.com/acme/app is already in project web as repo app",
         ]
     );
 }

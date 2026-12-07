@@ -180,6 +180,17 @@ pub fn repo(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap()
 }
 
+/// Gives the repo at `path` its `origin` at `url`.
+pub fn set_origin(path: &Path, url: &str) {
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["remote", "add", "origin", url])
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
 pub fn project_add(node: &Node, path: &Path) -> Output {
     node.cy("project").arg("add").arg(path).output().unwrap()
 }

@@ -39,6 +39,15 @@ pub enum AddError {
     },
     #[error("project {name} already exists")]
     NameTaken { name: String },
+    #[error("{remote} is already in project {project} as repo {repo}")]
+    RemoteTaken {
+        /// The remote of the repo at the path.
+        remote: String,
+        /// The name of the project whose repo has that remote.
+        project: String,
+        /// The name of that repo.
+        repo: String,
+    },
 }
 
 impl MethodError for AddError {
@@ -63,6 +72,11 @@ impl MethodError for AddError {
             variant: "NameTaken",
             code: 1003,
             message: "Project name is taken",
+        },
+        ErrorCode {
+            variant: "RemoteTaken",
+            code: 1004,
+            message: "Repo's remote is already in a project",
         },
     ];
 }
@@ -102,4 +116,6 @@ pub struct Repo {
     pub name: String,
     /// The top level of the repo's working tree on this node.
     pub path: String,
+    /// The host and path of the repo's `origin`, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS URLs alike, or null when it has no `origin` or only a local one; unique among the repos.
+    pub remote: Option<String>,
 }

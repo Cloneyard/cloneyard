@@ -523,7 +523,7 @@ mod tests {
 
     use super::{signal, watch, watch_holder};
     use crate::node::Node;
-    use crate::router::tests::open_node;
+    use crate::router::tests::{new_repo, open_node};
     use crate::{paths, spool};
 
     const INIT: &str = r#"echo '{"type":"system","subtype":"init","session_id":"s1"}'"#;
@@ -537,7 +537,7 @@ mod tests {
             Some(project) => project,
             None => node
                 .store
-                .add_project(node.id, "app", "app", "/code/app")
+                .add_project(node.id, "app", new_repo("app", "/code/app"))
                 .await
                 .unwrap()
                 .unwrap(),

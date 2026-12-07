@@ -455,7 +455,7 @@ pub(crate) mod tests {
     use super::NewClone;
     use crate::Store;
     use crate::hook::Refused;
-    use crate::store::tests::{Logged, NOW, change_log, open, open_at, sql};
+    use crate::store::tests::{Logged, NOW, change_log, new_repo, open, open_at, sql};
 
     pub(crate) struct Fixture {
         pub(crate) node: Ulid,
@@ -467,7 +467,7 @@ pub(crate) mod tests {
     pub(crate) async fn fixture(store: &Store) -> Fixture {
         let node_id = store.node_id().await.unwrap();
         let project = store
-            .add_project(node_id, "app", "app", "/code/app")
+            .add_project(node_id, "app", new_repo("/code/app"))
             .await
             .unwrap()
             .unwrap();
