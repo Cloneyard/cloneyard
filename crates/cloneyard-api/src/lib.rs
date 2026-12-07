@@ -15,6 +15,7 @@ use crate::rpc::{
 pub mod account;
 pub mod clone;
 pub mod project;
+pub mod repo;
 pub mod rpc;
 pub mod system;
 pub mod usage;
@@ -103,6 +104,7 @@ pub fn document() -> Document {
         method::<rpc::Discover>(&mut generator),
         method::<project::Add>(&mut generator),
         method::<project::List>(&mut generator),
+        method::<repo::Add>(&mut generator),
         method::<account::Add>(&mut generator),
         method::<account::List>(&mut generator),
         method::<clone::Run>(&mut generator),

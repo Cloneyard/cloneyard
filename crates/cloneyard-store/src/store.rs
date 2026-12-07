@@ -5,6 +5,7 @@ use std::thread::{self, JoinHandle};
 use anyhow::Context as _;
 use cloneyard_api::account::{self, Account, Provider};
 use cloneyard_api::project::{AddError, Project, Repo};
+use cloneyard_api::repo;
 use rusqlite::{Connection, OptionalExtension as _};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
@@ -117,30 +118,21 @@ impl Store {
         };
         self.write(move |changes| {
             if let Some(repo) = project.repos.first() {
-                let owner: Option<String> = changes
-                    .query_row(
-                        "SELECT project.name FROM repo_path \
-                         JOIN repo ON repo.id = repo_path.repo_id \
-                         JOIN project ON project.id = repo.project_id \
-                         WHERE repo_path.node_id = ?1 AND repo_path.path = ?2",
-                        (node_id.to_string(), &repo.path),
-                        |row| row.get(0),
-                    )
-                    .optional()?;
-                if let Some(owner) = owner {
-                    return Ok(Err(AddError::RepoTaken {
-                        path: repo.path.clone(),
-                        project: owner,
-                    }));
-                }
-                if let Some(remote) = &repo.remote
-                    && let Some(owner) = remote_owner(changes, remote)?
-                {
-                    return Ok(Err(AddError::RemoteTaken {
-                        remote: remote.clone(),
-                        project: owner.project,
-                        repo: owner.repo,
-                    }));
+                match taken(changes, node_id, repo)? {
+                    Some(Taken::Path { project }) => {
+                        return Ok(Err(AddError::RepoTaken {
+                            path: repo.path.clone(),
+                            project,
+                        }));
+                    }
+                    Some(Taken::Remote { remote, owner }) => {
+                        return Ok(Err(AddError::RemoteTaken {
+                            remote,
+                            project: owner.project,
+                            repo: owner.repo,
+                        }));
+                    }
+                    None => {}
                 }
             }
             let taken: bool = changes.query_row(
@@ -158,28 +150,73 @@ impl Store {
                 &[("id", json!(project.id)), ("name", json!(project.name))],
             )?;
             for repo in &project.repos {
-                changes.insert(
-                    Entity::Repo,
-                    &[
-                        ("id", json!(repo.id)),
-                        ("project_id", json!(project.id)),
-                        ("name", json!(repo.name)),
-                        ("remote_url", json!(repo.remote)),
-                    ],
-                )?;
-                changes.insert(
-                    Entity::RepoPath,
-                    &[
-                        ("repo_id", json!(repo.id)),
-                        ("node_id", json!(node_id)),
-                        ("path", json!(repo.path)),
-                    ],
-                )?;
+                insert_repo(changes, node_id, project.id, repo)?;
             }
             Ok(Ok(project))
         })
         .await
         .with_context(|| format!("cannot add project {name}"))
+    }
+
+    /// Adds `repo` and its path on node `node_id` to project `project`, or writes nothing when there is no such project or the path, the remote or the name in the project is taken.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written.
+    pub async fn add_repo(
+        &self,
+        node_id: Ulid,
+        project: &str,
+        repo: NewRepo,
+    ) -> anyhow::Result<Result<Repo, repo::AddError>> {
+        let name = project.to_owned();
+        let repo = Repo {
+            id: Ulid::generate(),
+            name: repo.name,
+            path: repo.path,
+            remote: repo.remote,
+        };
+        self.write(move |changes| {
+            let project_id: Option<String> = changes
+                .query_row("SELECT id FROM project WHERE name = ?1", [&name], |row| {
+                    row.get(0)
+                })
+                .optional()?;
+            let Some(project_id) = project_id else {
+                return Ok(Err(repo::AddError::UnknownProject { name }));
+            };
+            match taken(changes, node_id, &repo)? {
+                Some(Taken::Path { project }) => {
+                    return Ok(Err(repo::AddError::RepoTaken {
+                        path: repo.path,
+                        project,
+                    }));
+                }
+                Some(Taken::Remote { remote, owner }) => {
+                    return Ok(Err(repo::AddError::RemoteTaken {
+                        remote,
+                        project: owner.project,
+                        repo: owner.repo,
+                    }));
+                }
+                None => {}
+            }
+            let taken: bool = changes.query_row(
+                "SELECT EXISTS (SELECT 1 FROM repo WHERE project_id = ?1 AND name = ?2)",
+                (&project_id, &repo.name),
+                |row| row.get(0),
+            )?;
+            if taken {
+                return Ok(Err(repo::AddError::NameTaken {
+                    project: name,
+                    name: repo.name,
+                }));
+            }
+            insert_repo(changes, node_id, ulid(&project_id)?, &repo)?;
+            Ok(Ok(repo))
+        })
+        .await
+        .with_context(|| format!("cannot add a repo to project {project}"))
     }
 
     /// Gives repo `id` its `remote`, or writes nothing when another repo has it.
@@ -390,6 +427,68 @@ impl Store {
     }
 }
 
+/// What another repo already has of a repo to add.
+enum Taken {
+    /// Its path on the node, in `project`.
+    Path {
+        project: String,
+    },
+    Remote {
+        remote: String,
+        owner: RemoteOwner,
+    },
+}
+
+/// Whether another repo has the path of `repo` on node `node_id` or its remote.
+fn taken(changes: &Changes<'_>, node_id: Ulid, repo: &Repo) -> rusqlite::Result<Option<Taken>> {
+    let owner: Option<String> = changes
+        .query_row(
+            "SELECT project.name FROM repo_path \
+             JOIN repo ON repo.id = repo_path.repo_id \
+             JOIN project ON project.id = repo.project_id \
+             WHERE repo_path.node_id = ?1 AND repo_path.path = ?2",
+            (node_id.to_string(), &repo.path),
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(project) = owner {
+        return Ok(Some(Taken::Path { project }));
+    }
+    let Some(remote) = &repo.remote else {
+        return Ok(None);
+    };
+    Ok(remote_owner(changes, remote)?.map(|owner| Taken::Remote {
+        remote: remote.clone(),
+        owner,
+    }))
+}
+
+/// Writes `repo` of project `project_id` and its path on node `node_id`.
+fn insert_repo(
+    changes: &mut Changes<'_>,
+    node_id: Ulid,
+    project_id: Ulid,
+    repo: &Repo,
+) -> anyhow::Result<()> {
+    changes.insert(
+        Entity::Repo,
+        &[
+            ("id", json!(repo.id)),
+            ("project_id", json!(project_id)),
+            ("name", json!(repo.name)),
+            ("remote_url", json!(repo.remote)),
+        ],
+    )?;
+    changes.insert(
+        Entity::RepoPath,
+        &[
+            ("repo_id", json!(repo.id)),
+            ("node_id", json!(node_id)),
+            ("path", json!(repo.path)),
+        ],
+    )
+}
+
 /// The project and the repo that have `remote`, if a repo has it.
 fn remote_owner(changes: &Changes<'_>, remote: &str) -> rusqlite::Result<Option<RemoteOwner>> {
     changes
@@ -434,6 +533,7 @@ pub(crate) mod tests {
 
     use cloneyard_api::account::{self, Account, Provider};
     use cloneyard_api::project::{AddError, Project, Repo};
+    use cloneyard_api::repo;
     use rusqlite::Connection;
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -680,6 +780,161 @@ pub(crate) mod tests {
         let result = add(&store, node_id, "web", "/code/web").await;
 
         assert!(result.is_ok(), "{result:?}");
+    }
+
+    #[tokio::test]
+    async fn adds_repos_to_a_project_and_lists_them_by_name_after_reopening() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let node_id = store.node_id().await.unwrap();
+        let crm = store
+            .add_project(node_id, "crm", None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let frontend = store
+            .add_repo(
+                node_id,
+                "crm",
+                with_remote("/code/frontend", "github.com/acme/frontend"),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let backend = store
+            .add_repo(node_id, "crm", new_repo("/code/backend"))
+            .await
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let listed = open(&dir).await.projects(node_id).await.unwrap();
+
+        assert_eq!(
+            (
+                frontend.name.as_str(),
+                frontend.path.as_str(),
+                frontend.remote.as_deref()
+            ),
+            (
+                "frontend",
+                "/code/frontend",
+                Some("github.com/acme/frontend")
+            )
+        );
+        assert_eq!(
+            listed,
+            [Project {
+                repos: vec![backend, frontend],
+                ..crm
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn logs_an_added_repo_and_its_path_as_upserts() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let node_id = store.node_id().await.unwrap();
+        let crm = store
+            .add_project(node_id, "crm", None)
+            .await
+            .unwrap()
+            .unwrap();
+
+        let repo = store
+            .add_repo(node_id, "crm", new_repo("/code/backend"))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let node = node_id.to_string();
+        let repo_id = repo.id.to_string();
+        let logged: Vec<(String, String, Value)> = change_log(&dir)
+            .into_iter()
+            .skip(1)
+            .map(|row| (row.entity, row.entity_id, row.fields))
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                (
+                    "repo".to_owned(),
+                    repo_id.clone(),
+                    json!({
+                        "id": repo_id,
+                        "project_id": crm.id.to_string(),
+                        "name": "backend",
+                        "remote_url": null
+                    })
+                ),
+                (
+                    "repo_path".to_owned(),
+                    format!("{repo_id}:{node}"),
+                    json!({"repo_id": repo_id, "node_id": node, "path": "/code/backend"})
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_repo_for_an_unknown_project_or_whose_path_remote_or_name_is_taken_and_writes_nothing()
+     {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let node_id = store.node_id().await.unwrap();
+        store
+            .add_project(
+                node_id,
+                "crm",
+                Some(with_remote("/code/backend", "github.com/acme/backend")),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let before = change_log(&dir).len();
+
+        let mut errors = Vec::new();
+        for (project, repo) in [
+            ("web", new_repo("/code/web")),
+            ("crm", new_repo("/code/backend")),
+            (
+                "crm",
+                with_remote("/work/backend", "github.com/acme/backend"),
+            ),
+            ("crm", new_repo("/work/backend")),
+        ] {
+            errors.push(
+                store
+                    .add_repo(node_id, project, repo)
+                    .await
+                    .unwrap()
+                    .unwrap_err(),
+            );
+        }
+
+        assert_eq!(
+            errors,
+            [
+                repo::AddError::UnknownProject {
+                    name: "web".to_owned()
+                },
+                repo::AddError::RepoTaken {
+                    path: "/code/backend".to_owned(),
+                    project: "crm".to_owned()
+                },
+                repo::AddError::RemoteTaken {
+                    remote: "github.com/acme/backend".to_owned(),
+                    project: "crm".to_owned(),
+                    repo: "backend".to_owned()
+                },
+                repo::AddError::NameTaken {
+                    project: "crm".to_owned(),
+                    name: "backend".to_owned()
+                },
+            ]
+        );
+        assert_eq!(change_log(&dir).len(), before);
     }
 
     #[tokio::test]

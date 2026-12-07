@@ -4,9 +4,32 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::{Context as _, bail};
+use cloneyard_api::project::Repo;
+use cloneyard_api::repo::{AddError, AddParams};
 use cloneyard_store::{NewRepo, Store};
 use tokio::process::Command;
 use ulid::Ulid;
+
+use crate::node::Node;
+
+/// Adds the repo whose working tree holds the path to the project, at its top level with symlinks resolved.
+pub(crate) async fn add(node: &Node, params: AddParams) -> anyhow::Result<Result<Repo, AddError>> {
+    let AddParams {
+        project,
+        path,
+        name,
+    } = params;
+    let repo = match find(&path).await? {
+        Ok(repo) => repo,
+        Err(NotFound::PathNotAbsolute) => return Ok(Err(AddError::PathNotAbsolute { path })),
+        Err(NotFound::NotInWorkTree) => return Ok(Err(AddError::NotInWorkTree { path })),
+    };
+    let repo = NewRepo {
+        name: name.unwrap_or(repo.name),
+        ..repo
+    };
+    node.store.add_repo(node.id, &project, repo).await
+}
 
 /// Why a path gives no repo.
 #[derive(Debug, PartialEq, Eq)]
@@ -163,8 +186,12 @@ pub(crate) mod tests {
 
     use tempfile::TempDir;
 
+    use cloneyard_api::project::{self, List, Project};
+    use cloneyard_api::repo::{Add, AddError, AddParams};
+    use cloneyard_rpc::ClientError;
+
     use super::{NotFound, fill_remotes, find, normalize, remote};
-    use crate::router::tests::{new_repo, open_node};
+    use crate::router::tests::{TestClient, connect, new_repo, open_node};
 
     /// A git repo at `path` with `origin` at `url`, when there is one.
     pub(crate) fn repo(path: &Path, origin: Option<&str>) -> PathBuf {
@@ -371,6 +398,132 @@ pub(crate) mod tests {
                 ("app-2".to_owned(), None),
                 ("gone".to_owned(), None),
                 ("local".to_owned(), None),
+            ]
+        );
+    }
+
+    fn params(project: &str, path: &Path, name: Option<&str>) -> AddParams {
+        AddParams {
+            project: project.to_owned(),
+            path: path.to_str().unwrap().to_owned(),
+            name: name.map(str::to_owned),
+        }
+    }
+
+    async fn crm(dir: &TempDir) -> (TestClient, Project) {
+        let mut client = connect(open_node(dir).await);
+        let crm = client
+            .request::<project::Add>(project::AddParams {
+                path: None,
+                name: Some("crm".to_owned()),
+            })
+            .await
+            .unwrap();
+        (client, crm)
+    }
+
+    async fn error_of(client: &mut TestClient, params: AddParams) -> AddError {
+        match client.request::<Add>(params).await {
+            Err(ClientError::Method(error)) => error,
+            other => panic!("expected an error of repo.add, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn adds_the_repos_of_paths_to_a_project_named_as_asked_or_after_their_directories() {
+        let dir = TempDir::new().unwrap();
+        let backend = repo(
+            &dir.path().join("crm-backend"),
+            Some("git@github.com:acme/crm-backend.git"),
+        );
+        let frontend = repo(&dir.path().join("crm-frontend"), None);
+        fs::create_dir(frontend.join("src")).unwrap();
+        let (mut client, crm) = crm(&dir).await;
+
+        let added_backend = client
+            .request::<Add>(params("crm", &backend, Some("api")))
+            .await
+            .unwrap();
+        let added_frontend = client
+            .request::<Add>(params("crm", &frontend.join("src"), None))
+            .await
+            .unwrap();
+
+        let listed = client.request::<List>(()).await.unwrap().projects;
+        assert_eq!(
+            (added_backend.name.as_str(), added_backend.remote.as_deref()),
+            ("api", Some("github.com/acme/crm-backend"))
+        );
+        assert_eq!(
+            (
+                added_frontend.name.as_str(),
+                Path::new(&added_frontend.path)
+            ),
+            ("crm-frontend", frontend.as_path())
+        );
+        assert_eq!(
+            listed,
+            [Project {
+                repos: vec![added_backend, added_frontend],
+                ..crm
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_path_that_gives_no_repo_and_names_what_is_taken() {
+        let dir = TempDir::new().unwrap();
+        let ssh = "git@github.com:acme/crm-backend.git";
+        let backend = repo(&dir.path().join("crm-backend"), Some(ssh));
+        let second = repo(
+            &dir.path().join("work").join("crm-backend"),
+            Some("https://github.com/acme/crm-backend"),
+        );
+        let other = repo(&dir.path().join("other").join("crm-backend"), None);
+        let notes = dir.path().join("notes");
+        fs::create_dir(&notes).unwrap();
+        let (mut client, _) = crm(&dir).await;
+        client
+            .request::<Add>(params("crm", &backend, None))
+            .await
+            .unwrap();
+
+        let mut errors = Vec::new();
+        for params in [
+            params("web", &other, None),
+            params("crm", Path::new("crm-backend"), None),
+            params("crm", &notes, None),
+            params("crm", &backend.join("."), Some("again")),
+            params("crm", &second, Some("again")),
+            params("crm", &other, None),
+        ] {
+            errors.push(error_of(&mut client, params).await);
+        }
+
+        let path = |path: &Path| path.to_str().unwrap().to_owned();
+        assert_eq!(
+            errors,
+            [
+                AddError::UnknownProject {
+                    name: "web".to_owned()
+                },
+                AddError::PathNotAbsolute {
+                    path: "crm-backend".to_owned()
+                },
+                AddError::NotInWorkTree { path: path(&notes) },
+                AddError::RepoTaken {
+                    path: path(&backend),
+                    project: "crm".to_owned()
+                },
+                AddError::RemoteTaken {
+                    remote: "github.com/acme/crm-backend".to_owned(),
+                    project: "crm".to_owned(),
+                    repo: "crm-backend".to_owned()
+                },
+                AddError::NameTaken {
+                    project: "crm".to_owned(),
+                    name: "crm-backend".to_owned()
+                },
             ]
         );
     }

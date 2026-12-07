@@ -177,6 +177,158 @@
       }
     },
     {
+      "name": "repo.add",
+      "summary": "Adds the git repo at a path to a project",
+      "params": [
+        {
+          "name": "name",
+          "schema": {
+            "description": "The name of the repo in its project, or the name of its directory when left out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "An absolute path in the repo's working tree, such as its top level or a directory inside it.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "project",
+          "required": true,
+          "schema": {
+            "description": "The name of the project the repo goes into.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Repo",
+        "schema": {
+          "$ref": "#/components/schemas/Repo"
+        }
+      },
+      "errors": [
+        {
+          "code": 1400,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1401,
+          "message": "Path is not absolute",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "code": 1402,
+          "message": "Path is not in a git working tree",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "code": 1403,
+          "message": "Repo is already in a project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "description": "The top level of the repo.",
+                "type": "string"
+              },
+              "project": {
+                "description": "The name of the project the repo is in.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "project"
+            ]
+          }
+        },
+        {
+          "code": 1404,
+          "message": "Repo's remote is already in a project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "description": "The name of the project whose repo has that remote.",
+                "type": "string"
+              },
+              "remote": {
+                "description": "The remote of the repo at the path.",
+                "type": "string"
+              },
+              "repo": {
+                "description": "The name of that repo.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "remote",
+              "project",
+              "repo"
+            ]
+          }
+        },
+        {
+          "code": 1405,
+          "message": "Repo name is taken in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [
