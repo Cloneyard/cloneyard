@@ -8,8 +8,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use common::{
-    LOG_IN, Node, account_add, accounts_dir, claude_dir, fake_claude, fake_claude_with_status,
-    project_add, repo, set_origin, stderr_of_failure, stdout_of_success, wait_until,
+    LOG_IN, Node, account_add, accounts_dir, add_crm, claude_dir, fake_claude,
+    fake_claude_with_status, project_add, repo, set_origin, stderr_of_failure, stdout_of_success,
+    wait_until,
 };
 
 mod common;
@@ -318,7 +319,7 @@ fn projects_lists_the_projects_with_their_paths_and_remotes_after_a_restart() {
     assert_eq!(
         stdout,
         format!(
-            "backend  {}\nweb      {:width$}  github.com/acme/web\n",
+            "backend  api  {}\nweb      web  {:width$}  github.com/acme/web\n",
             api.display(),
             web.display().to_string()
         )
@@ -339,7 +340,66 @@ fn projects_lists_the_remote_that_a_repo_got_while_the_daemon_was_down() {
 
     assert_eq!(
         stdout,
-        format!("app  {}  github.com/acme/app\n", app.display())
+        format!("app  app  {}  github.com/acme/app\n", app.display())
+    );
+}
+
+#[test]
+fn repo_add_adds_repos_to_a_project_and_projects_lists_them_after_a_restart() {
+    let node = Node::new();
+    let daemon = node.start_daemon();
+    let (backend, frontend) = add_crm(&node);
+    assert!(daemon.terminate().success());
+    let _daemon = node.start_daemon();
+
+    let stdout = stdout_of_success(&node.cy("projects").output().unwrap());
+
+    assert_eq!(
+        stdout,
+        format!(
+            "crm  crm-backend   {}   gitlab.example.com/crm/backend\n\
+             crm  crm-frontend  {}  gitlab.example.com/crm/frontend\n",
+            backend.display(),
+            frontend.display()
+        )
+    );
+}
+
+#[test]
+fn repo_add_names_the_project_path_remote_or_name_it_cannot_take() {
+    let node = Node::new();
+    let notes = node.home.path().join("notes");
+    fs::create_dir(&notes).unwrap();
+    let app = repo(&node.home.path().join("app"));
+    let copy = repo(&node.home.path().join("copy").join("crm-backend"));
+    set_origin(&copy, "ssh://git@gitlab.example.com:2222/crm/backend");
+    let other = repo(&node.home.path().join("other").join("crm-backend"));
+    let _daemon = node.start_daemon();
+    add_crm(&node);
+    stdout_of_success(&project_add(&node, &app));
+    let repo_add = |args: &[&OsStr]| {
+        let output = node.cy("repo").arg("add").args(args).output().unwrap();
+        stderr_of_failure(&output)
+    };
+
+    let messages = [
+        repo_add(&["web".as_ref(), other.as_os_str()]),
+        repo_add(&["crm".as_ref(), notes.as_os_str()]),
+        repo_add(&["crm".as_ref(), app.as_os_str()]),
+        repo_add(&["crm".as_ref(), copy.as_os_str()]),
+        repo_add(&["crm".as_ref(), other.as_os_str()]),
+    ];
+
+    assert_eq!(
+        messages,
+        [
+            "error: no project web\n".to_owned(),
+            format!("error: {} is not in a git working tree\n", notes.display()),
+            format!("error: {} is already in project app\n", app.display()),
+            "error: gitlab.example.com/crm/backend is already in project crm as repo crm-backend\n"
+                .to_owned(),
+            "error: project crm already has a repo crm-backend\n".to_owned(),
+        ]
     );
 }
 

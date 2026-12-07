@@ -19,6 +19,7 @@ mod hook;
 mod output;
 mod ping;
 mod project;
+mod repo;
 mod rpc;
 mod usage;
 
@@ -88,8 +89,13 @@ enum Command {
         #[command(subcommand)]
         command: ProjectCommand,
     },
-    /// List the projects with the paths of their repos
+    /// List the projects with the names, paths and remotes of their repos
     Projects,
+    /// Add a repo to a project
+    Repo {
+        #[command(subcommand)]
+        command: RepoCommand,
+    },
     /// Look at the daemon's API
     Rpc {
         #[command(subcommand)]
@@ -168,6 +174,20 @@ enum ProjectCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum RepoCommand {
+    /// Add the git repo at a path to a project
+    Add {
+        /// The project the repo goes into
+        project: String,
+        /// A path in the repo's working tree
+        path: PathBuf,
+        /// The name of the repo in its project, instead of the name of its directory
+        #[arg(long)]
+        name: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum UsageCommand {
     /// List the tool calls of the clones per tool and command or path, with the average result, the errors, the retries after an error and the denials
     Tools {
@@ -235,6 +255,14 @@ pub fn run() -> ExitCode {
             command: ProjectCommand::Add { project, name },
         } => project::add(&project, name),
         Command::Projects => project::list(),
+        Command::Repo {
+            command:
+                RepoCommand::Add {
+                    project,
+                    path,
+                    name,
+                },
+        } => repo::add(&project, &path, name),
         Command::Rpc {
             command: RpcCommand::Schema,
         } => rpc::schema(),

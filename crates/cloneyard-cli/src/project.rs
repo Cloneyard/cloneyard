@@ -10,9 +10,7 @@ use crate::{connection, output};
 pub(crate) fn add(argument: &Path, name: Option<String>) -> anyhow::Result<()> {
     let params = if is_path(argument) {
         AddParams {
-            path: Some(utf_8(&path::absolute(argument).with_context(|| {
-                format!("cannot resolve {}", argument.display())
-            })?)?),
+            path: Some(absolute(argument)?),
             name,
         }
     } else if name.is_some() {
@@ -38,6 +36,11 @@ fn is_path(argument: &Path) -> bool {
     bytes == b"." || bytes == b".." || bytes.contains(&b'/')
 }
 
+/// `path` made absolute, as the daemon takes it.
+pub(crate) fn absolute(path: &Path) -> anyhow::Result<String> {
+    utf_8(&path::absolute(path).with_context(|| format!("cannot resolve {}", path.display()))?)
+}
+
 fn utf_8(path: &Path) -> anyhow::Result<String> {
     Ok(path
         .to_str()
@@ -58,7 +61,7 @@ pub(crate) fn list() -> anyhow::Result<()> {
                 .repos
                 .iter()
                 .map(|repo| {
-                    let mut row = vec![project.name.clone(), repo.path.clone()];
+                    let mut row = vec![project.name.clone(), repo.name.clone(), repo.path.clone()];
                     row.extend(repo.remote.clone());
                     row
                 })
