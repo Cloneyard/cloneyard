@@ -88,3 +88,32 @@ impl MethodError for AddError {
         },
     ];
 }
+
+/// What a scan read from a repo's last commit and its history, without running anything from the repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "RepoScanResult")]
+pub struct ScanResult {
+    /// When the scan ran, in milliseconds since the Unix epoch.
+    pub at: i64,
+    /// The remote the scan is kept under, or null when it is kept with its repo or not at all.
+    pub remote: Option<String>,
+    /// The commit the scan read, or null when the repo has none.
+    pub head: Option<String>,
+    /// The branch `HEAD` is on, or null when it is detached.
+    pub branch: Option<String>,
+    pub history: History,
+    /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
+    pub agent_files: Vec<String>,
+}
+
+/// The commits reachable from `HEAD`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct History {
+    pub commits: u64,
+    /// The earliest author date, in milliseconds since the Unix epoch, or null without commits.
+    pub first_commit_at: Option<i64>,
+    /// The distinct author emails, lowercased.
+    pub authors: u64,
+    /// Whether the repo is shallow, so its history is cut short.
+    pub shallow: bool,
+}
