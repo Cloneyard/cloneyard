@@ -39,5 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy repo scan` of a URL clones the repo into a temporary directory with your git and removes it afterwards ([#55](https://github.com/Cloneyard/cloneyard/issues/55)).
 - `cy rules edit` opens your rules, a project's or a repo's in `$VISUAL` or `$EDITOR`, and `cy rules show` prints the briefing they compile to with the size of each layer, warning over a budget of 2,000 tokens ([#54](https://github.com/Cloneyard/cloneyard/issues/54)).
 - Every clone starts with its briefing as an appended system prompt, from a file outside its checkout that it reads and can't write, and a resumed clone keeps the rules of its session's first start until a compaction ([#54](https://github.com/Cloneyard/cloneyard/issues/54)).
+- `cy prop set`, `cy prop unset` and `cy prop show` set, remove and show the properties of your profile, a project or a repo, where a repo takes its project's value and a project yours unless it sets its own ([#56](https://github.com/Cloneyard/cloneyard/issues/56)).
+- `cy clone run` without `--account` runs on the `account` property, and a project's `allowed-accounts` refuses every other account ([#56](https://github.com/Cloneyard/cloneyard/issues/56)).
+- The `branch` property names the local or remote-tracking branch of the repo that a clone's branch starts from ([#56](https://github.com/Cloneyard/cloneyard/issues/56)).
+- A repo's `install`, `test`, `lint` and `build` properties reach its clones in a section of the briefing before the rules ([#56](https://github.com/Cloneyard/cloneyard/issues/56)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
