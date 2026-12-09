@@ -1,0 +1,73 @@
+---
+title: Rules
+description: Your rules, a project's and a repo's, which clones start with as their briefing, with cy rules edit, cy rules show and the token budget.
+---
+
+Rules are text you give Cloneyard for its clones to follow, such as the language to answer in or how the repos of a project fit together. They come in three layers: your profile's, for every project, a project's and a repo's. A clone starts with the rules of all three, compiled into its briefing.
+
+## Editing
+
+```bash
+cy rules edit
+cy rules edit --project app
+cy rules edit --project app --repo web
+```
+
+`cy rules edit` opens your profile's rules, a project's or a repo's in `$VISUAL`, else `$EDITOR`, else `vi`, and saves them once the editor ends:
+
+```text frame="terminal" title="cy rules edit --project app"
+saved the rules of project app (17 tokens)
+```
+
+The editor runs through `sh`, so `VISUAL="code --wait"` works. An editor that ends with an error saves nothing, and a text left as it was prints `rules unchanged`. Blank lines at the start and the end are dropped, and an empty text clears the layer. `--repo` names a repo of the project, so it needs `--project`.
+
+## The briefing
+
+```bash
+cy rules show --project app --repo web
+```
+
+```text frame="terminal" title="cy rules show --project app --repo web"
+# Rules
+
+Cloneyard gives you these rules on top of the repo's own instructions. Where two of them disagree, the later section wins.
+
+## Profile
+
+Answer in Polish.
+
+## Project app
+
+The API contract between the repos is `docs/api.md` in the backend.
+
+## Repo web
+
+Tests: `npm test`.
+
+profile       5 tokens
+project app  17 tokens
+repo web      5 tokens
+briefing     71 of 2,000 tokens
+```
+
+`cy rules show` prints the briefing of the layers it is given, as a clone of that repo gets it, then the size of each layer with rules and of the whole. A layer without rules is left out, and without any it prints `no rules`. A size is the text's bytes divided by 4, so it is an estimate.
+
+The budget is 2,000 tokens. Over it, `cy rules edit` and `cy rules show` warn on stderr, and the daemon logs a warning at each start of a clone, but nothing is cut:
+
+```text frame="terminal" title="cy rules show"
+warning: the briefing has 2,062 tokens, over its budget of 2,000; clones still get all of it
+```
+
+## What a clone gets
+
+At every start of a clone, new or resumed, headless or interactive, the daemon writes its briefing to `briefings/<clone id>.md` in the data directory and passes it to Claude Code as an appended system prompt, an empty one when there are no rules. The clone reads the file and can't write it. Nothing goes into the checkout, so `git status` stays clean, and the repo's own `CLAUDE.md` loads as it always does.
+
+## When a change reaches a clone
+
+- A clone started after the change gets it at once.
+- A clone that already has a session keeps the rules it started with, also when its `claude` starts again on that session, as after a [restart of the daemon](/cloneyard/clones#when-the-daemon-restarts). Claude Code keeps the system prompt of a session's first start until the session is compacted.
+- A `/compact` gives the session the rules its current `claude` started with, so the change reaches it at the first compaction after its `claude` starts again.
+
+<Aside type="caution">
+`cy rules show` prints the rules as they are now, and nothing shows which ones a running clone started with.
+</Aside>

@@ -20,15 +20,22 @@ const TERMINAL: &[&str] = &[
     "WT_SESSION",
 ];
 
-/// `claude` for the account in `dir`, on `session` with `settings`, with `prompt`, when there is one, as its first message; on a 256-colour terminal of its own, and in the account's own permission mode.
+/// `claude` for the account in `dir`, on `session` with `settings` and the system prompt that `briefing` appends, with `prompt`, when there is one, as its first message; on a 256-colour terminal of its own, and in the account's own permission mode.
 #[must_use]
-pub fn command(dir: &Path, session: Session<'_>, settings: &str, prompt: Option<&str>) -> Command {
+pub fn command(
+    dir: &Path,
+    session: Session<'_>,
+    settings: &str,
+    briefing: &Path,
+    prompt: Option<&str>,
+) -> Command {
     let mut claude = crate::command(dir);
     match session {
         Session::New(id) => claude.arg("--session-id").arg(id.to_string()),
         Session::Resume(id) => claude.args(["--resume", id]),
     };
     claude.args(["--settings", settings]);
+    claude.arg("--append-system-prompt-file").arg(briefing);
     if let Some(prompt) = prompt {
         // A prompt that starts with `-` would be read as an option.
         claude.args(["--", prompt]);
@@ -57,6 +64,7 @@ mod tests {
             Path::new("/data/accounts/personal/claude"),
             session,
             r#"{"hooks":{}}"#,
+            Path::new("/data/briefings/01K.md"),
             prompt,
         )
         .as_std()
@@ -66,7 +74,8 @@ mod tests {
     }
 
     #[test]
-    fn a_new_session_starts_with_its_id_its_settings_and_the_prompt_after_the_options() {
+    fn a_new_session_starts_with_its_id_its_settings_its_briefing_and_the_prompt_after_the_options()
+    {
         let id = Uuid::new_v4();
 
         let with = args(Session::New(id), Some("-v is a flag"));
@@ -80,18 +89,27 @@ mod tests {
                 &session,
                 "--settings",
                 r#"{"hooks":{}}"#,
+                "--append-system-prompt-file",
+                "/data/briefings/01K.md",
                 "--",
                 "-v is a flag"
             ]
         );
         assert_eq!(
             without,
-            ["--session-id", &session, "--settings", r#"{"hooks":{}}"#]
+            [
+                "--session-id",
+                &session,
+                "--settings",
+                r#"{"hooks":{}}"#,
+                "--append-system-prompt-file",
+                "/data/briefings/01K.md"
+            ]
         );
     }
 
     #[test]
-    fn a_resumed_session_has_no_session_id_and_may_have_a_message() {
+    fn a_resumed_session_has_no_session_id_but_its_briefing_and_may_have_a_message() {
         let with = args(Session::Resume("2f6c"), Some("Go on"));
         let without = args(Session::Resume("2f6c"), None);
 
@@ -102,13 +120,22 @@ mod tests {
                 "2f6c",
                 "--settings",
                 r#"{"hooks":{}}"#,
+                "--append-system-prompt-file",
+                "/data/briefings/01K.md",
                 "--",
                 "Go on"
             ]
         );
         assert_eq!(
             without,
-            ["--resume", "2f6c", "--settings", r#"{"hooks":{}}"#]
+            [
+                "--resume",
+                "2f6c",
+                "--settings",
+                r#"{"hooks":{}}"#,
+                "--append-system-prompt-file",
+                "/data/briefings/01K.md"
+            ]
         );
     }
 
@@ -118,6 +145,7 @@ mod tests {
             Path::new("/data/claude"),
             Session::Resume("2f6c"),
             "{}",
+            Path::new("/data/briefings/01K.md"),
             None,
         );
 

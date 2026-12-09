@@ -173,4 +173,18 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
 
     Claude Code opens in your terminal, in the clone's own checkout and sandbox, and Ctrl+] detaches. [Clones](/cloneyard/clones#interactive-clones) says what an interactive clone does differently.
 
+13. Give your clones rules to follow:
+
+    ```bash
+    ./target/release/cy rules edit
+    ```
+
+    Your `$EDITOR` opens your profile's rules. Write one, such as `Answer in Polish.`, then save and close the file:
+
+    ```text frame="terminal" title="cy rules edit"
+    saved the rules of your profile (5 tokens)
+    ```
+
+    Every clone you run from now on starts with them, on top of the repo's own `CLAUDE.md`. A project and a repo can have [rules](/cloneyard/rules) of their own.
+
 </Steps>

@@ -21,6 +21,7 @@ mod ping;
 mod project;
 mod repo;
 mod rpc;
+mod rules;
 mod usage;
 
 // A fixed name, so `cy --version` also prints "cloneyard <version>".
@@ -100,6 +101,11 @@ enum Command {
     Rpc {
         #[command(subcommand)]
         command: RpcCommand,
+    },
+    /// Edit or show the rules clones start with: yours, a project's and a repo's
+    Rules {
+        #[command(subcommand)]
+        command: RulesCommand,
     },
     /// Enter a clone's sandbox and run a program in it, as the daemon does for every clone
     #[command(hide = true)]
@@ -196,6 +202,28 @@ enum RepoCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum RulesCommand {
+    /// Open your rules in $VISUAL or $EDITOR, or a project's or a repo's, and save them once the editor ends
+    Edit {
+        /// Edit the rules of this project instead
+        #[arg(long)]
+        project: Option<String>,
+        /// Edit the rules of this repo in the project instead
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
+    /// Print the briefing a clone starts with, compiled from your rules, a project's and a repo's, with the size of each in tokens
+    Show {
+        /// Add the rules of this project
+        #[arg(long)]
+        project: Option<String>,
+        /// Add the rules of this repo in the project
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum UsageCommand {
     /// List the tool calls of the clones per tool and command or path, with the average result, the errors, the retries after an error and the denials
     Tools {
@@ -278,6 +306,12 @@ pub fn run() -> ExitCode {
         Command::Rpc {
             command: RpcCommand::Schema,
         } => rpc::schema(),
+        Command::Rules {
+            command: RulesCommand::Edit { project, repo },
+        } => rules::edit(project, repo),
+        Command::Rules {
+            command: RulesCommand::Show { project, repo },
+        } => rules::show(project, repo),
         Command::Sandbox { policy, command } => sandbox(&policy, &command),
         Command::Usage {
             command: UsageCommand::Tools { since, project },

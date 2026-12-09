@@ -3,7 +3,7 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,7 +31,7 @@ use uuid::Uuid;
 use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::sandbox::{self, Sandboxing};
-use crate::{adoption, paths, scope, spool};
+use crate::{adoption, paths, rules, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -220,11 +220,12 @@ async fn resume(node: &Arc<Node>, clone: &Clone, message: Option<String>) -> Res
     }
 }
 
-/// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, with its spool and its telemetry, in the sandbox unless the clone is unsandboxed, the clone's directory and its telemetry token.
+/// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, with its spool and its telemetry, in the sandbox, which reads its `briefing`, unless the clone is unsandboxed, the clone's directory and its telemetry token.
 async fn prepare<'a>(
     node: &Node,
     clone: &'a Clone,
     account_dir: &Path,
+    briefing: &Path,
     mut claude: Command,
 ) -> Result<(Command, &'a Path, String), String> {
     let checkout = Path::new(&clone.checkout);
@@ -244,15 +245,28 @@ async fn prepare<'a>(
     if clone.unsandboxed {
         return Ok((claude, clone_dir, token));
     }
-    let policy = sandbox::policy(node, env::home_dir().as_deref(), clone_dir, account_dir)
-        .await
-        .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
+    let policy = sandbox::policy(
+        node,
+        env::home_dir().as_deref(),
+        clone_dir,
+        account_dir,
+        briefing,
+    )
+    .await
+    .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
     provider::inside_sandbox(&mut claude);
     sandbox::use_caches(&mut claude, &node.data_dir);
     let command = cloneyard_sandbox::command(Path::new(sandbox::ENTER), &policy, claude.as_std())
         .map(Command::from)
         .map_err(|error| format!("cannot start claude: {error}"))?;
     Ok((command, clone_dir, token))
+}
+
+/// The file of the clone's briefing, written anew from the rules as they are now.
+async fn briefing(node: &Node, clone: &Clone) -> Result<PathBuf, String> {
+    rules::write_briefing(node, clone)
+        .await
+        .map_err(|error| format!("cannot write its briefing: {error:#}"))
 }
 
 /// Starts a headless `claude` on `session`, with `message` as its first one.
@@ -264,9 +278,10 @@ async fn spawn(
     message: String,
     sessions: Vec<String>,
 ) -> Result<(), String> {
+    let briefing = briefing(node, clone).await?;
     let settings = provider::settings(&node.program, !clone.unsandboxed);
-    let claude = headless::command(account_dir, session, &settings);
-    let (mut command, clone_dir, _) = prepare(node, clone, account_dir, claude).await?;
+    let claude = headless::command(account_dir, session, &settings, &briefing);
+    let (mut command, clone_dir, _) = prepare(node, clone, account_dir, &briefing, claude).await?;
     node.spools
         .watch(clone.id, clone_dir)
         .map_err(|error| format!("cannot set up the spool: {error:#}"))?;
@@ -302,9 +317,10 @@ async fn hold(
         .mode(0o700)
         .create(&holders)
         .map_err(|error| format!("cannot create {}: {error}", holders.display()))?;
+    let briefing = briefing(node, clone).await?;
     let settings = provider::settings(&node.program, !clone.unsandboxed);
-    let claude = interactive::command(account_dir, session, &settings, prompt);
-    let (claude, clone_dir, token) = prepare(node, clone, account_dir, claude).await?;
+    let claude = interactive::command(account_dir, session, &settings, &briefing, prompt);
+    let (claude, clone_dir, token) = prepare(node, clone, account_dir, &briefing, claude).await?;
     let files = paths::holder(&node.runtime_dir, clone.handle);
     adoption::keep_token(&files.token, &token).map_err(|error| format!("{error:#}"))?;
     let holder = cloneyard_holder::command(

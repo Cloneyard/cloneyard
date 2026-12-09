@@ -1880,6 +1880,104 @@ def t_interactive(ctx, r):
     return r.finish()
 
 
+CODE_WORD_ASK = "What is the code word? Reply with only the code word, or with only NONE if you were given none."
+CODE_WORD_OK = "Reply with only: ok"
+
+
+def assistant_texts(ctx, sid):
+    """What the assistant wrote in session `sid`, from the account's transcript."""
+    cfg = Path(ctx.config_dir) if ctx.config_dir else Path.home() / ".claude"
+    texts = []
+    for path in (cfg / "projects").glob(f"*/{sid}.jsonl"):
+        for entry in read_jsonl(path):
+            if entry.get("type") != "assistant":
+                continue
+            for block in (entry.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "text":
+                    texts.append(block["text"])
+    return texts
+
+
+def t_append_prompt(ctx, r):
+    """The rule files hold a code word the first turn never asks for, so a resume can only answer it from the system prompt."""
+    files = {}
+    for name, word in (("a", "ALPHA-41"), ("b", "BRAVO-52")):
+        files[name] = ctx.work / f"append-prompt-{name}.md"
+        files[name].write_text(f"Cloneyard spike rule: the code word is {word}. "
+                               "When the user asks for the code word, reply with only that word.\n")
+
+    def flag(name):
+        return ["--append-system-prompt-file", str(files[name])]
+
+    def headless(label, repo, session, messages):
+        argv = [
+            ctx.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+            "--model", ctx.model, "--permission-prompts", "none", "--tools", "", *session,
+        ]
+        s = StreamSession(argv, ctx.env(), repo, ctx.out / f"append-prompt-{label}.jsonl",
+                          ctx.out / f"append-prompt-{label}-stderr.txt")
+        try:
+            for n, message in enumerate(messages, 1):
+                s.send_user(message)
+                s.wait_results(n, ctx.args.timeout)
+        finally:
+            s.close()
+        answers = [str(x.get("result")) for x in s.of_type("result")]
+        r.data.setdefault("headless", {})[label] = answers
+        return answers[-1] if len(answers) == len(messages) else None
+
+    def resumed(label, *args, messages=(CODE_WORD_ASK,)):
+        repo = ctx.repo(f"append-prompt-{label}")
+        sid = str(uuid.uuid4())
+        headless(f"{label}-first", repo, ["--session-id", sid, *flag("a")], [CODE_WORD_OK])
+        return headless(f"{label}-resume", repo, ["--resume", sid, *args], list(messages))
+
+    answer = resumed("another-file", *flag("b"))
+    r.check("a headless --resume with another file keeps the file of the first start", answer == "ALPHA-41", f"got {answer!r}")
+    answer = resumed("no-flag")
+    r.check("a headless --resume without the flag keeps the file of the first start", answer == "ALPHA-41", f"got {answer!r}")
+    answer = resumed("compact", *flag("b"), messages=("/compact", CODE_WORD_ASK))
+    r.check("after /compact the resumed session has the file of the process that compacted", answer == "BRAVO-52",
+            f"got {answer!r}", critical=False)
+
+    if not sandbox_available():
+        r.check("interactive", None, "Landlock or the seccomp filter unavailable")
+        return r.finish()
+    repo = ctx.repo("append-prompt-interactive")
+    caches = ctx.work / "append-prompt-caches"
+    caches.mkdir(exist_ok=True)
+    trust_key(ctx, repo)
+    settings = json.dumps({"sandbox": {"enabled": False}})
+
+    def interactive(label, sid, args, prompt):
+        """The answer to `prompt` of `claude` as an interactive clone runs it, read from the transcript."""
+        before = len(assistant_texts(ctx, sid))
+        argv = [ctx.claude, "--model", ctx.model, "--settings", settings, *args, "--", prompt]
+        t0 = time.time()
+        p = StatusOnlyPty(landlock_wrap(_sandbox_rw(ctx, repo, caches), argv, seccomp=True),
+                          _sandbox_env(ctx, caches, pty=True), repo, ctx.out / f"append-prompt-{label}-pty.log")
+        try:
+            w = p.wait_state_t(lambda s: s.get("state") == "working", 60, since=t0)
+            d = p.wait_state_t(lambda s: s.get("state") in ("done", "idle"), ctx.args.timeout, since=w[0]) if w else None
+            if not d:
+                r.data.setdefault("interactive_screens", {})[label] = tail(p.screen(3000), 600)
+        finally:
+            p.close()
+        answers = wait_until(lambda: assistant_texts(ctx, sid)[before:], 5)
+        r.data.setdefault("interactive", {})[label] = answers
+        return answers[-1] if answers else None
+
+    sid = str(uuid.uuid4())
+    answer = interactive("new", sid, ["--session-id", sid, *flag("a")], CODE_WORD_ASK)
+    r.check("an interactive session in the sandbox takes the file", answer == "ALPHA-41", f"got {answer!r}")
+    sid = str(uuid.uuid4())
+    interactive("first", sid, ["--session-id", sid, *flag("a")], CODE_WORD_OK)
+    answer = interactive("resume", sid, ["--resume", sid, *flag("b")], CODE_WORD_ASK)
+    r.check("an interactive --resume with another file keeps the file of the first start", answer == "ALPHA-41",
+            f"got {answer!r}")
+    return r.finish()
+
+
 def _agents(ctx, env, cwd):
     rc, out, err, _ = run([ctx.claude, "agents", "--json", "--all", "--cwd", str(cwd)], env=env, timeout=30)
     try:
@@ -2396,6 +2494,9 @@ TESTS = [
      "an interactive clone's claude under Landlock and seccomp on a terminal that answers only the status probe: "
      "the trust key, a prompt after --, the states, a whole repaint after a size change and none after SIGWINCH "
      "alone, the private modes, no Stop after a rejected permission, SIGTERM, a closed master, --resume"),
+    ("append_prompt", t_append_prompt, True, False,
+     "--resume keeps the --append-system-prompt-file of a session's first start, with another file or none, "
+     "headless and in an interactive clone's sandbox, until /compact takes the file of the process that compacts"),
     ("background", t_background, True, False, "claude --bg, agents --json, logs, stop, rm; hooks and OTel env in bg"),
     ("bg_escape", t_bg_escape, True, False,
      "a --bg session started under Landlock, never seccomp, still writes outside its client's write list"),

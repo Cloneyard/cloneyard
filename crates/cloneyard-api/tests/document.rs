@@ -56,6 +56,8 @@ fn lists_every_method_and_which_of_them_take_params() {
             "project.list",
             "repo.add",
             "repo.scan",
+            "rules.show",
+            "rules.set",
             "account.add",
             "account.list",
             "clone.run",
@@ -80,6 +82,8 @@ fn lists_every_method_and_which_of_them_take_params() {
             "project.add",
             "repo.add",
             "repo.scan",
+            "rules.show",
+            "rules.set",
             "account.add",
             "clone.run",
             "clone.show",
@@ -203,6 +207,57 @@ fn describes_repo_add_with_its_params_its_result_and_its_errors() {
             (&json!(1405), &json!(["project", "name"])),
         ]
     );
+}
+
+#[test]
+fn describes_the_rules_methods_with_their_params_their_result_and_their_errors() {
+    let document = document();
+    let show = method(&document, "rules.show");
+
+    let params: Vec<(&Value, &Value)> = show["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            (&json!("project"), &Value::Null),
+            (&json!("repo"), &Value::Null),
+        ]
+    );
+    let set: Vec<(&Value, &Value)> = method(&document, "rules.set")["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
+    assert_eq!(
+        set,
+        [
+            (&json!("project"), &Value::Null),
+            (&json!("repo"), &Value::Null),
+            (&json!("text"), &json!(true)),
+        ]
+    );
+    for name in ["rules.show", "rules.set"] {
+        assert_eq!(
+            method(&document, name)["result"]["schema"],
+            json!({"$ref": "#/components/schemas/Briefing"})
+        );
+        assert_eq!(
+            errors(&document, name),
+            [
+                (json!(1500), json!("No such project"), json!(["name"])),
+                (
+                    json!(1501),
+                    json!("No such repo in the project"),
+                    json!(["project", "name"])
+                ),
+            ]
+        );
+    }
 }
 
 #[test]
@@ -504,6 +559,7 @@ fn results_refer_to_shared_schemas_in_components() {
         [
             "Account",
             "AccountListResult",
+            "Briefing",
             "Capped_CodeDir",
             "Capped_Doc",
             "Capped_Manifest",
@@ -520,6 +576,8 @@ fn results_refer_to_shared_schemas_in_components() {
             "Handle",
             "History",
             "HookEvent",
+            "Layer",
+            "LayerKind",
             "Licence",
             "ListResult",
             "Manifest",

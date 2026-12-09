@@ -7,9 +7,9 @@ use tokio::process::Command;
 
 use crate::Session;
 
-/// `claude -p` for the account in `dir`, on `session` with `settings`, which denies at once any tool that would ask for permission.
+/// `claude -p` for the account in `dir`, on `session` with `settings`, which denies at once any tool that would ask for permission, and with the system prompt that `briefing` appends.
 #[must_use]
-pub fn command(dir: &Path, session: Session<'_>, settings: &str) -> Command {
+pub fn command(dir: &Path, session: Session<'_>, settings: &str, briefing: &Path) -> Command {
     let mut claude = crate::command(dir);
     claude.args([
         "-p",
@@ -25,6 +25,7 @@ pub fn command(dir: &Path, session: Session<'_>, settings: &str) -> Command {
         Session::Resume(id) => claude.args(["--resume", id]),
     };
     claude.args(["--permission-prompts", "none", "--settings", settings]);
+    claude.arg("--append-system-prompt-file").arg(briefing);
     claude
 }
 
@@ -105,6 +106,7 @@ mod tests {
             Path::new("/data/accounts/personal/claude"),
             session,
             r#"{"hooks":{}}"#,
+            Path::new("/data/briefings/01K.md"),
         )
         .as_std()
         .get_args()
@@ -113,7 +115,7 @@ mod tests {
     }
 
     #[test]
-    fn the_command_reads_and_writes_stream_json_on_the_given_session_with_its_settings_and_without_permission_prompts()
+    fn the_command_reads_and_writes_stream_json_on_the_given_session_with_its_settings_and_briefing_and_without_permission_prompts()
      {
         let session_id = Uuid::new_v4();
 
@@ -134,12 +136,14 @@ mod tests {
                 "none",
                 "--settings",
                 r#"{"hooks":{}}"#,
+                "--append-system-prompt-file",
+                "/data/briefings/01K.md",
             ]
         );
     }
 
     #[test]
-    fn the_command_resumes_a_session_without_a_session_id() {
+    fn the_command_resumes_a_session_without_a_session_id_and_with_the_briefing() {
         let args = args(Session::Resume("2f6c"));
 
         assert_eq!(
@@ -157,6 +161,8 @@ mod tests {
                 "none",
                 "--settings",
                 r#"{"hooks":{}}"#,
+                "--append-system-prompt-file",
+                "/data/briefings/01K.md",
             ]
         );
     }

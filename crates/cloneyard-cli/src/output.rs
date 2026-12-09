@@ -48,9 +48,30 @@ pub(crate) fn tokens(count: u64) -> String {
     }
 }
 
+/// A number with its thousands apart, such as `2,000`.
+pub(crate) fn grouped(number: u64) -> String {
+    let digits = number.to_string();
+    let mut grouped = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{table, tokens};
+    use super::{grouped, table, tokens};
+
+    #[test]
+    fn a_grouped_number_has_a_comma_before_each_three_digits_from_the_right() {
+        assert_eq!(
+            [0, 999, 1000, 76_543, 1_234_567].map(grouped),
+            ["0", "999", "1,000", "76,543", "1,234,567"]
+        );
+    }
 
     #[test]
     fn tokens_read_as_a_count_then_thousands_then_millions() {
