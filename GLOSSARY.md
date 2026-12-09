@@ -24,6 +24,10 @@ _Avoid_: repository, clone, checkout
 The host and path of the server a repo is cloned from, such as `github.com/Cloneyard/cloneyard`, the same over SSH and HTTPS; no two repos have the same remote, and a repo cloned from a path on a machine has none.
 _Avoid_: remote URL, origin, upstream
 
+**Scan**:
+A description of a repo read from its last commit and its history without running anything from it; a repo keeps its last scan.
+_Avoid_: analysis, audit, index
+
 **Restricted project**:
 A project whose data never leaves its node, except through a manual export.
 _Avoid_: private project, company project, offline project
