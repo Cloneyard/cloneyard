@@ -106,6 +106,7 @@ pub struct ScanResult {
     pub stack: Capped<Manifest>,
     /// The install, test, lint and build commands, by the file they come from.
     pub commands: Capped<RepoCommand>,
+    pub ci: Ci,
     /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
     pub agent_files: Vec<String>,
 }
@@ -172,4 +173,26 @@ pub enum CommandKind {
     Test,
     Lint,
     Build,
+}
+
+/// The CI of a repo: its GitHub-style workflows, and the files of other CI services by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Ci {
+    /// In `.github/workflows/`, `.forgejo/workflows/` and `.gitea/workflows/`, by path.
+    pub workflows: Capped<Workflow>,
+    /// The first line of the `run` of each step of every workflow, without repeats, cut to 80 characters.
+    pub runs: Capped<String>,
+    /// The files of other CI services, such as `.gitlab-ci.yml` or `Jenkinsfile`.
+    pub other: Vec<String>,
+}
+
+/// A GitHub-style workflow; one that doesn't parse gives its path only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Workflow {
+    pub path: String,
+    pub name: Option<String>,
+    /// The events of its `on`, such as `push`.
+    pub events: Vec<String>,
+    /// The ids of its jobs.
+    pub jobs: Capped<String>,
 }

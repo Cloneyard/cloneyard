@@ -3,11 +3,12 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cloneyard_api::repo::{Capped, History, ScanResult};
+use cloneyard_api::repo::{Capped, Ci, History, ScanResult};
 
 use crate::files::Files;
 use crate::git::Git;
 
+mod ci;
 mod commands;
 mod files;
 mod git;
@@ -35,6 +36,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
         history: History::default(),
         stack: Capped::default(),
         commands: Capped::default(),
+        ci: Ci::default(),
         agent_files: Vec::new(),
     };
     let Some(head) = git.head()? else {
@@ -49,6 +51,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
     scan.agent_files = agent_files(&files);
     scan.stack = stack::stack(&mut files)?;
     scan.commands = commands::commands(&mut files)?;
+    scan.ci = ci::ci(&mut files)?;
     Ok(Ok(scan))
 }
 
