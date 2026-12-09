@@ -3,7 +3,7 @@ title: Rules
 description: Your rules, a project's and a repo's, which clones start with as their briefing, with cy rules edit, cy rules show and the token budget.
 ---
 
-Rules are text you give Cloneyard for its clones to follow, such as the language to answer in or how the repos of a project fit together. They come in three layers: your profile's, for every project, a project's and a repo's. A clone starts with the rules of all three, compiled into its briefing.
+Rules are text you give Cloneyard for its clones to follow, such as the language to answer in or how the repos of a project fit together. They come in three layers: your profile's, for every project, a project's and a repo's. A clone starts with the rules of all three, compiled into its briefing after its repo's commands.
 
 ## Editing
 
@@ -28,6 +28,13 @@ cy rules show --project app --repo web
 ```
 
 ```text frame="terminal" title="cy rules show --project app --repo web"
+# Commands
+
+Cloneyard has these commands for repo web:
+
+- install: npm ci
+- test: npm test
+
 # Rules
 
 Cloneyard gives you these rules on top of the repo's own instructions. Where two of them disagree, the later section wins.
@@ -42,15 +49,16 @@ The API contract between the repos is `docs/api.md` in the backend.
 
 ## Repo web
 
-Tests: `npm test`.
+Put new components in `src/components`.
 
+commands     23 tokens
 profile       5 tokens
 project app  17 tokens
-repo web      5 tokens
-briefing     71 of 2,000 tokens
+repo web     10 tokens
+briefing     99 of 2,000 tokens
 ```
 
-`cy rules show` prints the briefing of the layers it is given, as a clone of that repo gets it, then the size of each layer with rules and of the whole. A layer without rules is left out, and without any it prints `no rules`. A size is the text's bytes divided by 4, so it is an estimate.
+`cy rules show` prints the briefing of the layers it is given, as a clone of that repo gets it, then the size of the repo's commands, of each layer with rules and of the whole. The commands are the repo's `install`, `test`, `lint` and `build` [properties](/cloneyard/properties#commands-in-the-briefing), so they come only with `--repo`. A layer without rules is left out, and with neither rules nor commands it prints `no rules`. A size is the text's bytes divided by 4, so it is an estimate.
 
 The budget is 2,000 tokens. Over it, `cy rules edit` and `cy rules show` warn on stderr, and the daemon logs a warning at each start of a clone, but nothing is cut:
 
@@ -60,7 +68,7 @@ warning: the briefing has 2,062 tokens, over its budget of 2,000; clones still g
 
 ## What a clone gets
 
-At every start of a clone, new or resumed, headless or interactive, the daemon writes its briefing to `briefings/<clone id>.md` in the data directory and passes it to Claude Code as an appended system prompt, an empty one when there are no rules. The clone reads the file and can't write it. Nothing goes into the checkout, so `git status` stays clean, and the repo's own `CLAUDE.md` loads as it always does.
+At every start of a clone, new or resumed, headless or interactive, the daemon writes its briefing to `briefings/<clone id>.md` in the data directory and passes it to Claude Code as an appended system prompt, an empty one when there are neither rules nor commands. The clone reads the file and can't write it. Nothing goes into the checkout, so `git status` stays clean, and the repo's own `CLAUDE.md` loads as it always does.
 
 ## When a change reaches a clone
 

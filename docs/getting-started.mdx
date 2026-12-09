@@ -86,6 +86,16 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
 
    Before these lines, `claude auth login` opens your browser to sign in. It logs in to a config directory of the account's own, `accounts/personal/claude` in the data directory, never to `~/.claude`, and Cloneyard marks Claude Code's theme picker and welcome screen as seen there. A taken name fails before the login, and a cancelled or failed login adds nothing.
 
+   Make it the account your clones run on unless you name another:
+
+   ```bash
+   ./target/release/cy prop set account personal
+   ```
+
+   ```text frame="terminal" title="cy prop set account personal"
+   account = personal (profile)
+   ```
+
 7. List the accounts:
 
    ```bash
@@ -96,15 +106,17 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
    personal  claude-code  /home/you/.local/share/cloneyard/accounts/personal/claude
    ```
 
-8. Run a clone on the project and the account:
+8. Run a clone on the project:
 
    ```bash
-   ./target/release/cy clone run --project cloneyard --account personal "Say pong"
+   ./target/release/cy clone run --project cloneyard "Say pong"
    ```
 
-   ```text frame="terminal" title="cy clone run --project cloneyard --account personal"
+   ```text frame="terminal" title="cy clone run --project cloneyard"
    CT-0001
    ```
+
+   It runs on your default account, and `--account` names another.
 
    The clone is a headless `claude -p` in a checkout of its own: a `git clone --shared` of the repo's last commit on branch `cloneyard/ct-0001`, which never writes to the repo. Your uncommitted changes stay out of it. Claude Code keeps the clone's answer in its transcript in the account's directory.
 
@@ -167,7 +179,7 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
 12. Run an interactive clone and attach to it:
 
     ```bash
-    ./target/release/cy clone run --interactive --project cloneyard --account personal
+    ./target/release/cy clone run --interactive --project cloneyard
     ./target/release/cy attach CT-0002
     ```
 
