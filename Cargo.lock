@@ -253,6 +253,7 @@ dependencies = [
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
+ "cloneyard-scan",
  "cloneyard-store",
  "rustix",
  "serde",

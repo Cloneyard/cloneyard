@@ -5,7 +5,7 @@ use std::process::Stdio;
 
 use anyhow::{Context as _, bail};
 use cloneyard_api::project::Repo;
-use cloneyard_api::repo::{AddError, AddParams};
+use cloneyard_api::repo::{AddError, AddParams, ScanError, ScanParams, ScanResult};
 use cloneyard_store::{NewRepo, Store};
 use tokio::process::Command;
 use ulid::Ulid;
@@ -29,6 +29,30 @@ pub(crate) async fn add(node: &Node, params: AddParams) -> anyhow::Result<Result
         ..repo
     };
     node.store.add_repo(node.id, &project, repo).await
+}
+
+/// Scans the repo whose working tree holds the path and keeps the scan, as `Store::keep_scan` decides, with the remote of the path's `origin`.
+pub(crate) async fn scan(
+    node: &Node,
+    params: ScanParams,
+) -> anyhow::Result<Result<ScanResult, ScanError>> {
+    let ScanParams { path } = params;
+    let repo = match find(&path).await? {
+        Ok(repo) => repo,
+        Err(NotFound::PathNotAbsolute) => return Ok(Err(ScanError::PathNotAbsolute { path })),
+        Err(NotFound::NotInWorkTree) => return Ok(Err(ScanError::NotInWorkTree { path })),
+    };
+    let top_level = PathBuf::from(&repo.path);
+    let scanned = tokio::task::spawn_blocking(move || cloneyard_scan::scan(&top_level))
+        .await
+        .context("the scan stopped")??;
+    let Ok(scan) = scanned else {
+        return Ok(Err(ScanError::FilesMissing { path }));
+    };
+    node.store
+        .keep_scan(node.id, &repo.path, repo.remote, scan)
+        .await
+        .map(Ok)
 }
 
 /// Why a path gives no repo.
@@ -187,7 +211,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
 
     use cloneyard_api::project::{self, List, Project};
-    use cloneyard_api::repo::{Add, AddError, AddParams};
+    use cloneyard_api::repo::{Add, AddError, AddParams, Scan, ScanError, ScanParams};
     use cloneyard_rpc::ClientError;
 
     use super::{NotFound, fill_remotes, find, normalize, remote};
@@ -523,6 +547,156 @@ pub(crate) mod tests {
                 AddError::NameTaken {
                     project: "crm".to_owned(),
                     name: "crm-backend".to_owned()
+                },
+            ]
+        );
+    }
+
+    /// Commits `files` to the repo at `path` with a fixed author and no config but the repo's own.
+    fn commit(path: &Path, files: &[(&str, &str)]) {
+        for (file, content) in files {
+            fs::write(path.join(file), content).unwrap();
+        }
+        for args in [
+            &["add", "--all"][..],
+            &["commit", "--quiet", "--allow-empty", "-m", "first"],
+        ] {
+            let status = Command::new("git")
+                .arg("-C")
+                .arg(path)
+                .args(args)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_AUTHOR_NAME", "Ada")
+                .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+                .env("GIT_COMMITTER_NAME", "Ada")
+                .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+                .status()
+                .unwrap();
+            assert!(status.success(), "git {args:?}");
+        }
+    }
+
+    fn scan_params(path: &Path) -> ScanParams {
+        ScanParams {
+            path: path.to_str().unwrap().to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn scans_a_repo_in_a_project_and_keeps_the_scan_with_it_or_under_its_remote() {
+        let dir = TempDir::new().unwrap();
+        let local = repo(&dir.path().join("local"), None);
+        commit(&local, &[("CLAUDE.md", "# Local\n")]);
+        let app = repo(&dir.path().join("app"), Some("git@github.com:acme/app.git"));
+        commit(&app, &[("Cargo.toml", "[package]\nedition = \"2024\"\n")]);
+        fs::create_dir(app.join("src")).unwrap();
+        let (mut client, _) = crm(&dir).await;
+        let mut repos = Vec::new();
+        for path in [&local, &app] {
+            repos.push(
+                client
+                    .request::<Add>(params("crm", path, None))
+                    .await
+                    .unwrap(),
+            );
+        }
+
+        let local_scan = client.request::<Scan>(scan_params(&local)).await.unwrap();
+        let app_scan = client
+            .request::<Scan>(scan_params(&app.join("src")))
+            .await
+            .unwrap();
+
+        let node = open_node(&dir).await;
+        assert_eq!(
+            (
+                local_scan.remote.as_deref(),
+                local_scan.agent_files.as_slice()
+            ),
+            (None, ["CLAUDE.md".to_owned()].as_slice())
+        );
+        assert_eq!(app_scan.remote.as_deref(), Some("github.com/acme/app"));
+        assert_eq!(app_scan.stack.items[0].language, "Rust");
+        assert_eq!(
+            node.store.last_scan(&repos[0]).await.unwrap(),
+            Some(local_scan)
+        );
+        assert_eq!(
+            node.store.last_scan(&repos[1]).await.unwrap(),
+            Some(app_scan)
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_the_scan_of_a_path_in_no_project_under_its_origin_and_of_one_without_nowhere() {
+        let dir = TempDir::new().unwrap();
+        let tool = repo(
+            &dir.path().join("tool"),
+            Some("https://github.com/acme/tool"),
+        );
+        commit(&tool, &[]);
+        let notes = repo(&dir.path().join("notes"), None);
+        commit(&notes, &[]);
+        let mut client = connect(open_node(&dir).await);
+
+        let tool_scan = client.request::<Scan>(scan_params(&tool)).await.unwrap();
+        let notes_scan = client.request::<Scan>(scan_params(&notes)).await.unwrap();
+
+        assert_eq!(tool_scan.remote.as_deref(), Some("github.com/acme/tool"));
+        assert_eq!(notes_scan.remote, None);
+        let node = open_node(&dir).await;
+        let later = project::Repo {
+            id: ulid::Ulid::generate(),
+            name: "tool".to_owned(),
+            path: tool.to_str().unwrap().to_owned(),
+            remote: Some("github.com/acme/tool".to_owned()),
+        };
+        assert_eq!(node.store.last_scan(&later).await.unwrap(), Some(tool_scan));
+    }
+
+    #[tokio::test]
+    async fn refuses_a_path_that_gives_no_repo_or_a_partial_clone_without_its_files() {
+        let dir = TempDir::new().unwrap();
+        let origin = repo(&dir.path().join("origin"), None);
+        commit(&origin, &[("README.md", "# App\n")]);
+        git(&[
+            "-C",
+            origin.to_str().unwrap(),
+            "config",
+            "uploadpack.allowFilter",
+            "true",
+        ]);
+        let partial = dir.path().join("partial");
+        git(&[
+            "clone",
+            "--quiet",
+            "--filter=blob:none",
+            "--no-checkout",
+            &format!("file://{}", origin.display()),
+            partial.to_str().unwrap(),
+        ]);
+        let notes = dir.path().join("notes");
+        fs::create_dir(&notes).unwrap();
+        let mut client = connect(open_node(&dir).await);
+
+        let mut errors = Vec::new();
+        for path in [Path::new("app"), &notes, &partial] {
+            match client.request::<Scan>(scan_params(path)).await {
+                Err(ClientError::Method(error)) => errors.push(error),
+                other => panic!("expected an error of repo.scan, got {other:?}"),
+            }
+        }
+
+        let path = |path: &Path| path.to_str().unwrap().to_owned();
+        assert_eq!(
+            errors,
+            [
+                ScanError::PathNotAbsolute {
+                    path: "app".to_owned()
+                },
+                ScanError::NotInWorkTree { path: path(&notes) },
+                ScanError::FilesMissing {
+                    path: path(&partial)
                 },
             ]
         );

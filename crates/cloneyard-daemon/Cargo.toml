@@ -14,6 +14,7 @@ cloneyard-holder.workspace = true
 cloneyard-provider-claude.workspace = true
 cloneyard-rpc.workspace = true
 cloneyard-sandbox.workspace = true
+cloneyard-scan.workspace = true
 cloneyard-store.workspace = true
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 serde.workspace = true

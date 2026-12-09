@@ -329,6 +329,75 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "repo.scan",
+      "summary": "Scans the git repo at a path and keeps the result",
+      "description": "Reads the repo's last commit and its history through git, without running anything from the repo or reading its working tree. The scan is kept under the repo's remote, or with the repo when it is in a project and has none, and replaces the one kept before.",
+      "params": [
+        {
+          "name": "path",
+          "required": true,
+          "schema": {
+            "description": "An absolute path in the repo's working tree, such as its top level or a directory inside it.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "RepoScanResult",
+        "schema": {
+          "$ref": "#/components/schemas/RepoScanResult"
+        }
+      },
+      "errors": [
+        {
+          "code": 1401,
+          "message": "Path is not absolute",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "code": 1402,
+          "message": "Path is not in a git working tree",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        },
+        {
+          "code": 1406,
+          "message": "Repo lacks files of its commit",
+          "data": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [
@@ -1172,6 +1241,172 @@
         ],
         "type": "object"
       },
+      "Capped_CodeDir": {
+        "description": "The first items of a list, with how many more it has.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CodeDir"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "The items left out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "more"
+        ],
+        "type": "object"
+      },
+      "Capped_Doc": {
+        "description": "The first items of a list, with how many more it has.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Doc"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "The items left out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "more"
+        ],
+        "type": "object"
+      },
+      "Capped_Manifest": {
+        "description": "The first items of a list, with how many more it has.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Manifest"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "The items left out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "more"
+        ],
+        "type": "object"
+      },
+      "Capped_RepoCommand": {
+        "description": "The first items of a list, with how many more it has.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/RepoCommand"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "The items left out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "more"
+        ],
+        "type": "object"
+      },
+      "Capped_Workflow": {
+        "description": "The first items of a list, with how many more it has.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/Workflow"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "The items left out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "more"
+        ],
+        "type": "object"
+      },
+      "Capped_string": {
+        "description": "The first items of a list, with how many more it has.",
+        "properties": {
+          "items": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "more": {
+            "description": "The items left out.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "more"
+        ],
+        "type": "object"
+      },
+      "Ci": {
+        "description": "The CI of a repo: its GitHub-style workflows, and the files of other CI services by name.",
+        "properties": {
+          "other": {
+            "description": "The files of other CI services, such as `.gitlab-ci.yml` or `Jenkinsfile`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "runs": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_string"
+              }
+            ],
+            "description": "The first line of the `run` of each step of every workflow, without repeats, cut to 80 characters."
+          },
+          "workflows": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_Workflow"
+              }
+            ],
+            "description": "In `.github/workflows/`, `.forgejo/workflows/` and `.gitea/workflows/`, by path."
+          }
+        },
+        "required": [
+          "workflows",
+          "runs",
+          "other"
+        ],
+        "type": "object"
+      },
       "Clone": {
         "description": "A coding agent that Cloneyard runs on an account, in a checkout of its own.",
         "properties": {
@@ -1281,10 +1516,107 @@
         ],
         "type": "object"
       },
+      "CodeDir": {
+        "description": "The source files in one top-level directory of a repo, or at its top level.",
+        "properties": {
+          "dir": {
+            "description": "The directory, or `.` for the files at the top level.",
+            "type": "string"
+          },
+          "files": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lines": {
+            "description": "Their lines that aren't blank.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "dir",
+          "lines",
+          "files"
+        ],
+        "type": "object"
+      },
+      "CommandKind": {
+        "enum": [
+          "install",
+          "test",
+          "lint",
+          "build"
+        ],
+        "type": "string"
+      },
+      "Doc": {
+        "description": "A Markdown file of a repo.",
+        "properties": {
+          "headings": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_string"
+              }
+            ],
+            "description": "Its `##` headings outside code blocks, cut to 50 characters; none for a changelog."
+          },
+          "path": {
+            "type": "string"
+          },
+          "title": {
+            "description": "Its first `#` heading, or the `title` of its front matter.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "headings"
+        ],
+        "type": "object"
+      },
       "Handle": {
         "description": "A clone's short name on its node, such as `CT-0042`.",
         "pattern": "^CT-[0-9]{4,}$",
         "type": "string"
+      },
+      "History": {
+        "description": "The commits reachable from `HEAD`.",
+        "properties": {
+          "authors": {
+            "description": "The distinct author emails, lowercased.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "commits": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "first_commit_at": {
+            "description": "The earliest author date, in milliseconds since the Unix epoch, or null without commits.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "shallow": {
+            "description": "Whether the repo is shallow, so its history is cut short.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "commits",
+          "authors",
+          "shallow"
+        ],
+        "type": "object"
       },
       "HookEvent": {
         "description": "What one hook of a clone's provider reported, such as a tool call or the end of a turn.",
@@ -1322,6 +1654,26 @@
         ],
         "type": "object"
       },
+      "Licence": {
+        "description": "The licence of a repo, from the `license` field of a top-level manifest or else from a licence file there.",
+        "properties": {
+          "file": {
+            "description": "The file it comes from, such as `Cargo.toml` or `LICENSE`.",
+            "type": "string"
+          },
+          "id": {
+            "description": "As the manifest writes it, such as `AGPL-3.0-only`, or the SPDX id of a licence file's text, or null for a text the scan doesn't know.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "file"
+        ],
+        "type": "object"
+      },
       "ListResult": {
         "properties": {
           "projects": {
@@ -1334,6 +1686,48 @@
         },
         "required": [
           "projects"
+        ],
+        "type": "object"
+      },
+      "Manifest": {
+        "description": "A manifest of a language's package manager, such as `Cargo.toml` or `package.json`.",
+        "properties": {
+          "dependencies": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_string"
+              }
+            ],
+            "description": "The names of its direct dependencies, without dev ones, path ones, `php` and `ext-*`, sorted."
+          },
+          "language": {
+            "description": "`Rust`, `PHP`, `JavaScript`, `Go` or `Python`.",
+            "type": "string"
+          },
+          "members": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_string"
+              }
+            ],
+            "description": "The members of a workspace, as its manifest writes them, such as `crates/*`."
+          },
+          "path": {
+            "type": "string"
+          },
+          "version": {
+            "description": "What the manifest asks of its language, as it writes it, such as `1.85`, `edition 2024`, `^8.2`, `node >=20` or `>=3.11`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "path",
+          "language",
+          "members",
+          "dependencies"
         ],
         "type": "object"
       },
@@ -1425,6 +1819,125 @@
           "id",
           "name",
           "path"
+        ],
+        "type": "object"
+      },
+      "RepoCommand": {
+        "description": "A command of a repo, from the tool its manifest belongs to or from a script, recipe or target that names it.",
+        "properties": {
+          "command": {
+            "description": "As you would type it, such as `cargo test` or `npm run lint`.",
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/CommandKind"
+          },
+          "source": {
+            "description": "The file the command comes from, such as `Cargo.toml` or `Makefile`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "command",
+          "source"
+        ],
+        "type": "object"
+      },
+      "RepoScanResult": {
+        "description": "What a scan read from a repo's last commit and its history, without running anything from the repo.",
+        "properties": {
+          "agent_files": {
+            "description": "Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "at": {
+            "description": "When the scan ran, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "branch": {
+            "description": "The branch `HEAD` is on, or null when it is detached.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ci": {
+            "$ref": "#/components/schemas/Ci"
+          },
+          "code": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_CodeDir"
+              }
+            ],
+            "description": "The source files per top-level directory, most lines first."
+          },
+          "commands": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_RepoCommand"
+              }
+            ],
+            "description": "The install, test, lint and build commands, by the file they come from."
+          },
+          "docs": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_Doc"
+              }
+            ],
+            "description": "The Markdown files outside dot-directories: those at the top level, then those in `docs/`, then the rest, each by path."
+          },
+          "head": {
+            "description": "The commit the scan read, or null when the repo has none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "history": {
+            "$ref": "#/components/schemas/History"
+          },
+          "licence": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Licence"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "remote": {
+            "description": "The remote the scan is kept under, or null when it is kept with its repo or not at all.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stack": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_Manifest"
+              }
+            ],
+            "description": "The manifests at the top level and one directory down, top level first."
+          }
+        },
+        "required": [
+          "at",
+          "history",
+          "stack",
+          "commands",
+          "ci",
+          "code",
+          "docs",
+          "agent_files"
         ],
         "type": "object"
       },
@@ -1612,6 +2125,41 @@
         },
         "required": [
           "version"
+        ],
+        "type": "object"
+      },
+      "Workflow": {
+        "description": "A GitHub-style workflow; one that doesn't parse gives its path only.",
+        "properties": {
+          "events": {
+            "description": "The events of its `on`, such as `push`.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "jobs": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Capped_string"
+              }
+            ],
+            "description": "The ids of its jobs."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "events",
+          "jobs"
         ],
         "type": "object"
       }

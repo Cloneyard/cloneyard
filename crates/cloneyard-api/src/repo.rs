@@ -61,16 +61,8 @@ impl MethodError for AddError {
             code: 1400,
             message: "No such project",
         },
-        ErrorCode {
-            variant: "PathNotAbsolute",
-            code: 1401,
-            message: "Path is not absolute",
-        },
-        ErrorCode {
-            variant: "NotInWorkTree",
-            code: 1402,
-            message: "Path is not in a git working tree",
-        },
+        PATH_NOT_ABSOLUTE,
+        NOT_IN_WORK_TREE,
         ErrorCode {
             variant: "RepoTaken",
             code: 1403,
@@ -85,6 +77,60 @@ impl MethodError for AddError {
             variant: "NameTaken",
             code: 1405,
             message: "Repo name is taken in the project",
+        },
+    ];
+}
+
+const PATH_NOT_ABSOLUTE: ErrorCode = ErrorCode {
+    variant: "PathNotAbsolute",
+    code: 1401,
+    message: "Path is not absolute",
+};
+
+const NOT_IN_WORK_TREE: ErrorCode = ErrorCode {
+    variant: "NotInWorkTree",
+    code: 1402,
+    message: "Path is not in a git working tree",
+};
+
+pub struct Scan;
+
+impl Method for Scan {
+    const NAME: &'static str = "repo.scan";
+    const SUMMARY: Option<&'static str> = Some("Scans the git repo at a path and keeps the result");
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Reads the repo's last commit and its history through git, without running anything from the repo or reading its working tree. The scan is kept under the repo's remote, or with the repo when it is in a project and has none, and replaces the one kept before.",
+    );
+    type Params = ScanParams;
+    type Result = ScanResult;
+    type Error = ScanError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScanParams {
+    /// An absolute path in the repo's working tree, such as its top level or a directory inside it.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum ScanError {
+    #[error("{path} is not an absolute path")]
+    PathNotAbsolute { path: String },
+    #[error("{path} is not in a git working tree")]
+    NotInWorkTree { path: String },
+    /// A partial clone lacks blobs it would have to fetch, and a scan fetches nothing.
+    #[error("{path} is a partial clone without the files of its commit")]
+    FilesMissing { path: String },
+}
+
+impl MethodError for ScanError {
+    const ERRORS: &'static [ErrorCode] = &[
+        PATH_NOT_ABSOLUTE,
+        NOT_IN_WORK_TREE,
+        ErrorCode {
+            variant: "FilesMissing",
+            code: 1406,
+            message: "Repo lacks files of its commit",
         },
     ];
 }
@@ -130,6 +176,7 @@ pub struct History {
 
 /// The first items of a list, with how many more it has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "Capped_{T}")]
 pub struct Capped<T> {
     pub items: Vec<T>,
     /// The items left out.
