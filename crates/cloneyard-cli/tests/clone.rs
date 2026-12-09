@@ -33,6 +33,19 @@ IFS= read -r prompt
 printf '%s\n' "$prompt" > "$out/prompt"
 printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session""#;
 
+/// Records the file that `--append-system-prompt-file` names as `briefing-path`, what it holds as `briefing-<pid>` and why the clone can't append to it as `briefing-write-error`.
+const BRIEFING: &str = r#"briefing=
+previous=
+for arg in "$@"; do
+    [ "$previous" = "--append-system-prompt-file" ] && briefing="$arg"
+    previous="$arg"
+done
+out="$CLAUDE_CONFIG_DIR/clones/$session"
+mkdir -p "$out"
+cat "$briefing" > "$out/briefing-$$"
+{ echo planted >> "$briefing"; } 2> "$out/briefing-write-error"
+printf '%s' "$briefing" > "$out/briefing-path""#;
+
 const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 
 /// `hook <event> <fields>` runs `cy hook` as Claude Code does, with the session id and `fields` in the JSON on stdin.
@@ -254,6 +267,34 @@ fn wait_for_gone(pid: &str) {
     wait_until(&format!("process {pid} to end"), || !proc.exists());
 }
 
+/// Sets the rules of the layer that `args` name to `text`, through `cy rules edit`.
+fn set_rules(node: &Node, args: &[&str], text: &str) {
+    let editor = node.home.path().join("rules-editor");
+    fs::write(
+        &editor,
+        format!("#!/bin/sh\nprintf '%s\\n' '{text}' > \"$1\"\n"),
+    )
+    .unwrap();
+    fs::set_permissions(&editor, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = node
+        .cy("rules")
+        .arg("edit")
+        .args(args)
+        .env("EDITOR", &editor)
+        .output()
+        .unwrap();
+    stdout_of_success(&output);
+}
+
+/// Where the daemon writes the briefing of the clone with `handle`: `briefings/<clone id>.md` in its data dir, which holds `clones/<clone id>/checkout`.
+fn briefing_of(node: &Node, handle: &str) -> PathBuf {
+    let checkout = PathBuf::from(field(&show(node, handle), "checkout"));
+    let clone_dir = checkout.parent().unwrap();
+    let id = clone_dir.file_name().unwrap().to_str().unwrap();
+    let data_dir = clone_dir.parent().unwrap().parent().unwrap();
+    data_dir.join("briefings").join(format!("{id}.md"))
+}
+
 /// Whether an account's `.claude.json` marks `checkout` as trusted, by its path without symlinks as Claude Code knows it.
 fn trusts(config: &str, checkout: &str) -> bool {
     let config: serde_json::Value = serde_json::from_str(config).unwrap();
@@ -311,8 +352,10 @@ fn the_clone_runs_claude_headless_on_its_session_and_account_in_its_checkout() {
         recorded(&node, &session, "args"),
         format!(
             "-p\n--input-format\nstream-json\n--output-format\nstream-json\n--verbose\n\
-             --session-id\n{session}\n--permission-prompts\nnone\n--settings\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true)
+             --session-id\n{session}\n--permission-prompts\nnone\n--settings\n{}\n\
+             --append-system-prompt-file\n{}\n",
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            briefing_of(&node, "CT-0001").display()
         )
     );
     assert_eq!(
@@ -816,6 +859,92 @@ fn a_headless_clone_starts_in_its_trusted_checkout_and_trusts_it_again_when_it_r
 }
 
 #[test]
+fn a_headless_clone_starts_with_its_briefing_from_a_file_outside_its_directory_that_it_reads_but_cannot_write()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    set_rules(&node, &["--project", "app"], "Answer in Polish.");
+    fake_headless(&node, &format!("{BRIEFING}\n{RECORD}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let shown = show(&node, "CT-0001");
+    let session = field(&shown, "session");
+    let checkout = PathBuf::from(field(&shown, "checkout"));
+    let briefing = PathBuf::from(recorded(&node, &session, "briefing-path"));
+    let pid = recorded(&node, &session, "pid");
+    let held =
+        fs::read_to_string(record(&node, &session, &format!("briefing-{}", pid.trim()))).unwrap();
+    let write_error = recorded(&node, &session, "briefing-write-error");
+    assert_eq!(briefing, briefing_of(&node, "CT-0001"));
+    assert!(
+        !briefing.starts_with(checkout.parent().unwrap()),
+        "{}",
+        briefing.display()
+    );
+    assert!(
+        held.starts_with("# Rules\n") && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        "{held}"
+    );
+    assert_eq!(fs::read_to_string(&briefing).unwrap(), held);
+    assert!(write_error.contains("Permission denied"), "{write_error}");
+    assert_eq!(git(&checkout, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_clone_without_rules_starts_with_an_empty_briefing_and_after_a_restart_resumes_with_the_rules_as_they_are_then()
+ {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{BRIEFING}\n{HOOK}\n{ANSWER_EACH}"));
+    stdout_of_success(&run(&node, "Say pong"));
+    let idle = "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000";
+    wait_for_state(&node, idle);
+    let session = field(&show(&node, "CT-0001"), "session");
+    let first = recorded(&node, &session, "pids");
+    daemon.terminate();
+    wait_for_gone(&first);
+    let _daemon = start_daemon(&node);
+    set_rules(&node, &["--project", "app"], "Answer in Polish.");
+
+    stdout_of_success(&send(&node, "CT-0001", "And again"));
+
+    let pids = record(&node, &session, "pids");
+    wait_until("the resumed process", || {
+        fs::read_to_string(&pids).unwrap().lines().count() == 2
+    });
+    wait_for_state(&node, idle);
+    let held: Vec<String> = fs::read_to_string(&pids)
+        .unwrap()
+        .lines()
+        .map(|pid| fs::read_to_string(record(&node, &session, &format!("briefing-{pid}"))).unwrap())
+        .collect();
+    let args = recorded(&node, &session, "args");
+    let briefing = briefing_of(&node, "CT-0001");
+    assert!(
+        args.starts_with(&format!(
+            "-p\n--input-format\nstream-json\n--output-format\nstream-json\n--verbose\n--resume\n{session}\n"
+        )),
+        "{args}"
+    );
+    assert!(
+        args.ends_with(&format!(
+            "\n--append-system-prompt-file\n{}\n",
+            briefing.display()
+        )),
+        "{args}"
+    );
+    assert_eq!(held[0], "");
+    assert!(
+        held[1].ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        "{}",
+        held[1]
+    );
+}
+
+#[test]
 fn clone_stop_ends_a_clone_whose_process_ended_with_the_daemon_and_refuses_it_once_stopped() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{HOOK}\n{ANSWER_EACH}"));
@@ -886,6 +1015,29 @@ fn clone_run_prints_the_handle_and_fails_with_the_reason_when_claude_does_not_st
         stderr_of_failure(&output),
         "error: clone CT-0001 did not start: cannot start claude: \
          No such file or directory (os error 2)\n"
+    );
+    assert_eq!(
+        clones(&node),
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000\n"
+    );
+}
+
+#[test]
+fn clone_run_fails_with_the_reason_when_the_briefing_cannot_be_written() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+    let briefings = node.home.path().join("data/cloneyard/briefings");
+    fs::write(&briefings, "").unwrap();
+
+    let output = run(&node, "Say pong");
+
+    assert_eq!(
+        stderr_of_failure(&output),
+        format!(
+            "error: clone CT-0001 did not start: cannot write its briefing: \
+             cannot create {}: File exists (os error 17)\n",
+            briefings.display()
+        )
     );
     assert_eq!(
         clones(&node),
@@ -1472,8 +1624,9 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
-            "--session-id\n{session}\n--settings\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true)
+            "--session-id\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            briefing_of(&node, "CT-0001").display()
         )
     );
     assert_eq!(recorded(&node, &session, "cwd").trim_end(), checkout);
@@ -1500,6 +1653,32 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
         "{connect_error}"
     );
     assert!(!node.home.path().join("cloneyard/holders/planted").exists());
+}
+
+#[test]
+fn an_interactive_clone_starts_with_its_briefing() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    set_rules(&node, &[], "Answer in Polish.");
+    fake_interactive(&node);
+
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    let args = recorded(&node, &session, "args");
+    let briefing = briefing_of(&node, "CT-0001");
+    assert!(
+        args.contains(&format!(
+            "\n--append-system-prompt-file\n{}\n",
+            briefing.display()
+        )),
+        "{args}"
+    );
+    let held = fs::read_to_string(briefing).unwrap();
+    assert!(
+        held.ends_with("\n## Profile\n\nAnswer in Polish.\n"),
+        "{held}"
+    );
 }
 
 #[test]
@@ -1895,8 +2074,9 @@ fn clone_send_to_an_interactive_clone_whose_claude_ended_between_its_turns_resum
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
-            "--resume\n{session}\n--settings\n{}\n--\nAgain\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true)
+            "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n--\nAgain\n",
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            briefing_of(&node, "CT-0001").display()
         )
     );
 }
@@ -2097,8 +2277,9 @@ fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_en
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
-            "--resume\n{session}\n--settings\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true)
+            "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            briefing_of(&node, "CT-0001").display()
         )
     );
     wait_for_state(&node, &interactive("done"));

@@ -1,9 +1,16 @@
 use std::fmt::Write as _;
+use std::fs::{DirBuilder, File};
+use std::io::Write as _;
+use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::path::PathBuf;
 
+use anyhow::Context as _;
+use cloneyard_api::clone::Clone;
 use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, SetParams, ShowParams};
 use cloneyard_store::Rules;
 
 use crate::node::Node;
+use crate::paths;
 
 /// The tokens a briefing should keep to; a longer one still reaches its clones whole.
 pub(crate) const BUDGET: u64 = 2_000;
@@ -35,6 +42,40 @@ pub(crate) async fn set(
         .set_rules(project, repo, tidy(&text))
         .await?
         .map(briefing))
+}
+
+/// Writes the briefing of `clone`, from the rules of its project and repo as they are now, to its file, also when it is empty, and gives the file; warns when it is over its budget.
+pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result<PathBuf> {
+    let rules = node
+        .store
+        .rules(Some(clone.project.clone()), Some(clone.repo.clone()))
+        .await??;
+    let briefing = briefing(rules);
+    if briefing.tokens > briefing.budget {
+        tracing::warn!(
+            handle = %clone.handle,
+            tokens = briefing.tokens,
+            budget = briefing.budget,
+            "the briefing is over its budget, and the clone gets all of it"
+        );
+    }
+    let file = paths::briefing(&node.data_dir, clone.id);
+    if let Some(dir) = file.parent() {
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .with_context(|| format!("cannot create {}", dir.display()))?;
+    }
+    File::options()
+        .create(true)
+        .write(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(&file)
+        .and_then(|mut opened| opened.write_all(briefing.text.as_bytes()))
+        .with_context(|| format!("cannot write {}", file.display()))?;
+    Ok(file)
 }
 
 /// The briefing of the layers in `rules`, with the size of each.

@@ -69,18 +69,19 @@ impl Sandboxing {
     }
 }
 
-/// The sandbox of a clone in `clone_dir` on the account in `account_dir`.
+/// The sandbox of a clone in `clone_dir` on the account in `account_dir`, which reads its `briefing`.
 pub(crate) async fn policy(
     node: &Node,
     home: Option<&Path>,
     clone_dir: &Path,
     account_dir: &Path,
+    briefing: &Path,
 ) -> anyhow::Result<Policy> {
     let Paths {
         hidden,
         visible,
         writable,
-    } = paths(node, home, clone_dir, account_dir).await?;
+    } = paths(node, home, clone_dir, account_dir, briefing).await?;
     Ok(Policy::new(hidden, visible, writable)?)
 }
 
@@ -91,12 +92,13 @@ struct Paths {
     writable: Vec<PathBuf>,
 }
 
-/// A clone can't read the secrets in `home`, the data dir, the holders' directory, the accounts or the repos of the node, apart from its own directory, its account's, the objects its checkout borrows and the daemon's binary, and it writes only there, in the caches, `/tmp` and `/dev`.
+/// A clone can't read the secrets in `home`, the data dir, the holders' directory, the accounts or the repos of the node, apart from its own directory, its account's, the objects its checkout borrows, the daemon's binary and its `briefing`, and it writes only in its own directory, its account's, the caches, `/tmp` and `/dev`.
 async fn paths(
     node: &Node,
     home: Option<&Path>,
     clone_dir: &Path,
     account_dir: &Path,
+    briefing: &Path,
 ) -> anyhow::Result<Paths> {
     let mut hidden: Vec<PathBuf> = home
         .into_iter()
@@ -122,6 +124,7 @@ async fn paths(
     let mut visible = borrowed_objects(&clone_dir.join("checkout"))?;
     // The hooks run it, and it may sit in the `target/` of a repo that is hidden.
     visible.push(PathBuf::from(&node.program));
+    visible.push(briefing.to_owned());
     let writable = vec![
         clone_dir.to_owned(),
         account_dir.to_owned(),
@@ -181,7 +184,8 @@ mod tests {
     use crate::router::tests::{new_repo, open_node};
 
     #[tokio::test]
-    async fn a_clone_reads_neither_the_secrets_nor_the_data_dir_accounts_or_repos_but_its_own() {
+    async fn a_clone_reads_neither_the_secrets_nor_the_data_dir_accounts_or_repos_but_its_own_and_its_briefing()
+     {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         for (name, path) in [("app", "/code/app"), ("web", "/code/web")] {
@@ -206,11 +210,14 @@ mod tests {
         fs::create_dir_all(&info).unwrap();
         fs::write(info.join("alternates"), "/code/app/.git/objects\n").unwrap();
 
+        let briefing = dir.path().join("briefings/01K.md");
+
         let paths = paths(
             &node,
             Some(Path::new("/home/me")),
             &clone_dir,
             Path::new("/accounts/personal"),
+            &briefing,
         )
         .await
         .unwrap();
@@ -237,7 +244,8 @@ mod tests {
             paths.visible,
             [
                 PathBuf::from("/code/app/.git/objects"),
-                PathBuf::from(&node.program)
+                PathBuf::from(&node.program),
+                briefing
             ]
         );
         assert_eq!(
@@ -258,9 +266,15 @@ mod tests {
         let node = open_node(&dir).await;
         let clone_dir = dir.path().join("clones/01K");
 
-        let error = paths(&node, None, &clone_dir, Path::new("/accounts/personal"))
-            .await
-            .unwrap_err();
+        let error = paths(
+            &node,
+            None,
+            &clone_dir,
+            Path::new("/accounts/personal"),
+            &dir.path().join("briefings/01K.md"),
+        )
+        .await
+        .unwrap_err();
 
         assert_eq!(
             format!("{error:#}"),

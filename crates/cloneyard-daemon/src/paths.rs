@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use cloneyard_api::clone::Handle;
+use ulid::Ulid;
 
 /// `$XDG_CONFIG_HOME/cloneyard/node.toml`, or `~/.config/cloneyard/node.toml`.
 ///
@@ -49,6 +50,11 @@ pub fn runtime_dir() -> anyhow::Result<PathBuf> {
 #[must_use]
 pub fn socket(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("daemon.sock")
+}
+
+/// The briefing of the clone with `id`, which the daemon writes at each of its starts: in the data dir, as the clone can write its own directory and a logout clears the runtime dir under an interactive clone.
+pub(crate) fn briefing(data_dir: &Path, id: Ulid) -> PathBuf {
+    data_dir.join("briefings").join(format!("{id}.md"))
 }
 
 /// Where the holders of interactive clones listen, a directory the clones can't write.
