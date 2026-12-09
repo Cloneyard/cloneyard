@@ -13,6 +13,7 @@ mod code;
 mod commands;
 mod files;
 mod git;
+mod licence;
 mod stack;
 
 /// The repo's last commit lacks some of its files, as a partial clone without them does.
@@ -39,6 +40,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
         commands: Capped::default(),
         ci: Ci::default(),
         code: Capped::default(),
+        licence: None,
         agent_files: Vec::new(),
     };
     let Some(head) = git.head()? else {
@@ -55,6 +57,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
     scan.commands = commands::commands(&mut files)?;
     scan.ci = ci::ci(&mut files)?;
     scan.code = code::code(&mut files)?;
+    scan.licence = licence::licence(&mut files)?;
     Ok(Ok(scan))
 }
 

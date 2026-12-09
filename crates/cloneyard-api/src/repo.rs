@@ -109,6 +109,7 @@ pub struct ScanResult {
     pub ci: Ci,
     /// The source files per top-level directory, most lines first.
     pub code: Capped<CodeDir>,
+    pub licence: Option<Licence>,
     /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
     pub agent_files: Vec<String>,
 }
@@ -207,4 +208,13 @@ pub struct CodeDir {
     /// Their lines that aren't blank.
     pub lines: u64,
     pub files: u64,
+}
+
+/// The licence of a repo, from the `license` field of a top-level manifest or else from a licence file there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Licence {
+    /// As the manifest writes it, such as `AGPL-3.0-only`, or the SPDX id of a licence file's text, or null for a text the scan doesn't know.
+    pub id: Option<String>,
+    /// The file it comes from, such as `Cargo.toml` or `LICENSE`.
+    pub file: String,
 }
