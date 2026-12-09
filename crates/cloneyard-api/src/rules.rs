@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::layer::LayerKind;
+use crate::layer::{LayerKind, REPO_WITHOUT_PROJECT};
 use crate::{ErrorCode, Method, MethodError};
 
 pub struct Show;
@@ -48,8 +48,6 @@ impl TryFrom<ShowFields> for ShowParams {
         Ok(Self { project, repo })
     }
 }
-
-const REPO_WITHOUT_PROJECT: &str = "a repo needs its project";
 
 pub struct Set;
 

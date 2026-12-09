@@ -58,6 +58,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "repo.scan",
             "rules.show",
             "rules.set",
+            "property.set",
             "account.add",
             "account.list",
             "clone.run",
@@ -84,6 +85,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "repo.scan",
             "rules.show",
             "rules.set",
+            "property.set",
             "account.add",
             "clone.run",
             "clone.show",
@@ -258,6 +260,76 @@ fn describes_the_rules_methods_with_their_params_their_result_and_their_errors()
             ]
         );
     }
+}
+
+#[test]
+fn describes_property_set_with_its_params_its_result_and_its_errors() {
+    let document = document();
+    let set = method(&document, "property.set");
+
+    let params: Vec<(&Value, &Value)> = set["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            (&json!("key"), &json!(true)),
+            (&json!("project"), &Value::Null),
+            (&json!("repo"), &Value::Null),
+            (&json!("value"), &json!(true)),
+        ]
+    );
+    assert_eq!(
+        set["result"]["schema"],
+        json!({"$ref": "#/components/schemas/Properties"})
+    );
+    assert_eq!(
+        errors(&document, "property.set"),
+        [
+            (json!(1600), json!("No such project"), json!(["name"])),
+            (
+                json!(1601),
+                json!("No such repo in the project"),
+                json!(["project", "name"])
+            ),
+            (
+                json!(1602),
+                json!("No such property"),
+                json!(["key", "known"])
+            ),
+            (
+                json!(1603),
+                json!("Invalid value for the property"),
+                json!(["key", "expected"])
+            ),
+            (
+                json!(1604),
+                json!("Property can't be set on this layer"),
+                json!(["key", "layer", "layers"])
+            ),
+            (json!(1605), json!("No such account"), json!(["name"])),
+        ]
+    );
+    assert_eq!(
+        document["components"]["schemas"]["PropertyKey"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|key| &key["const"])
+            .collect::<Vec<_>>(),
+        [
+            "install",
+            "test",
+            "lint",
+            "build",
+            "branch",
+            "account",
+            "allowed-accounts"
+        ]
+    );
 }
 
 #[test]
@@ -584,6 +656,11 @@ fn results_refer_to_shared_schemas_in_components() {
             "Mode",
             "PingResult",
             "Project",
+            "Properties",
+            "Property",
+            "PropertyKey",
+            "PropertySource",
+            "PropertyValue",
             "Provider",
             "Repo",
             "RepoCommand",

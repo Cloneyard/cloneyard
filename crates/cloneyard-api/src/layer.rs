@@ -9,3 +9,6 @@ pub enum LayerKind {
     Project,
     Repo,
 }
+
+/// Why params that name a repo but not its project are invalid.
+pub(crate) const REPO_WITHOUT_PROJECT: &str = "a repo needs its project";

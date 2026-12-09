@@ -34,7 +34,7 @@ impl Layer {
 
 /// The name of a layer asked for that no project or repo has.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum UnknownLayer {
+pub enum UnknownLayer {
     Project { name: String },
     Repo { project: String, name: String },
 }
