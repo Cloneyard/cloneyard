@@ -1,4 +1,9 @@
-use cloneyard_api::rules::{Briefing, LayerKind, Show, ShowParams};
+use std::env;
+use std::fs;
+use std::process::Command;
+
+use anyhow::{Context as _, bail};
+use cloneyard_api::rules::{Briefing, Layer, LayerKind, Set, SetParams, Show, ShowParams};
 
 use crate::connection;
 use crate::output::{grouped, table};
@@ -18,6 +23,74 @@ pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Res
     }
     warn_over_budget(&briefing);
     Ok(())
+}
+
+/// Opens the rules of a layer in `$VISUAL`, `$EDITOR` or `vi`, and saves them when the editor changed them and ended without an error.
+pub(crate) fn edit(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
+    let params = ShowParams {
+        project: project.clone(),
+        repo: repo.clone(),
+    };
+    let shown = connection::with_client(async |client| Ok(client.request::<Show>(params).await?))?;
+    let before = edited(&shown)?.text.clone();
+    let file = tempfile::Builder::new()
+        .prefix("cloneyard-rules-")
+        .suffix(".md")
+        .tempfile()
+        .context("cannot create a temporary file for the rules")?;
+    let path = file.path();
+    fs::write(path, &before).with_context(|| format!("cannot write {}", path.display()))?;
+    let editor = editor();
+    let status = Command::new("sh")
+        .arg("-c")
+        .arg(format!("{editor} \"$1\""))
+        .arg("sh")
+        .arg(path)
+        .status()
+        .with_context(|| format!("cannot run {editor}"))?;
+    if !status.success() {
+        bail!("{editor} ended with {status}, so the rules are not saved");
+    }
+    let after =
+        fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
+    if after == before {
+        println!("rules unchanged");
+        return Ok(());
+    }
+    let whose = match (&project, &repo) {
+        (None, _) => "your profile".to_owned(),
+        (Some(project), None) => format!("project {project}"),
+        (Some(project), Some(repo)) => format!("repo {repo} in project {project}"),
+    };
+    let params = SetParams {
+        project,
+        repo,
+        text: after,
+    };
+    let saved = connection::with_client(async |client| Ok(client.request::<Set>(params).await?))?;
+    println!(
+        "saved the rules of {whose} ({} tokens)",
+        grouped(edited(&saved)?.tokens)
+    );
+    warn_over_budget(&saved);
+    Ok(())
+}
+
+/// The layer that `cy rules edit` edits: the last one, of the repo, the project or the profile.
+fn edited(briefing: &Briefing) -> anyhow::Result<&Layer> {
+    briefing
+        .layers
+        .last()
+        .context("the daemon gave a briefing without layers")
+}
+
+/// `$VISUAL`, or `$EDITOR`, or `vi`, as a command for `sh`.
+fn editor() -> String {
+    ["VISUAL", "EDITOR"]
+        .into_iter()
+        .filter_map(|variable| env::var(variable).ok())
+        .find(|editor| !editor.trim().is_empty())
+        .unwrap_or_else(|| "vi".to_owned())
 }
 
 /// A line for each layer with rules and one for the whole briefing against its budget.

@@ -102,7 +102,7 @@ enum Command {
         #[command(subcommand)]
         command: RpcCommand,
     },
-    /// Show the rules clones start with: yours, a project's and a repo's
+    /// Edit or show the rules clones start with: yours, a project's and a repo's
     Rules {
         #[command(subcommand)]
         command: RulesCommand,
@@ -203,6 +203,15 @@ enum RepoCommand {
 
 #[derive(Debug, Subcommand)]
 enum RulesCommand {
+    /// Open your rules in $VISUAL or $EDITOR, or a project's or a repo's, and save them once the editor ends
+    Edit {
+        /// Edit the rules of this project instead
+        #[arg(long)]
+        project: Option<String>,
+        /// Edit the rules of this repo in the project instead
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
     /// Print the briefing a clone starts with, compiled from your rules, a project's and a repo's, with the size of each in tokens
     Show {
         /// Add the rules of this project
@@ -297,6 +306,9 @@ pub fn run() -> ExitCode {
         Command::Rpc {
             command: RpcCommand::Schema,
         } => rpc::schema(),
+        Command::Rules {
+            command: RulesCommand::Edit { project, repo },
+        } => rules::edit(project, repo),
         Command::Rules {
             command: RulesCommand::Show { project, repo },
         } => rules::show(project, repo),
