@@ -93,7 +93,7 @@ enum Command {
     },
     /// List the projects with the names, paths and remotes of their repos
     Projects,
-    /// Set or show the properties clones use: yours, a project's and a repo's
+    /// Set, unset or show the properties clones use: yours, a project's and a repo's
     Prop {
         #[command(subcommand)]
         command: PropCommand,
@@ -201,6 +201,17 @@ enum PropCommand {
         #[arg(long)]
         project: Option<String>,
         /// Set the property of this repo in the project instead
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
+    /// Remove a property from your profile, or from a project or a repo, and print what it falls back to
+    Unset {
+        /// The property: install, test, lint, build, branch, account or allowed-accounts
+        key: String,
+        /// Remove the property of this project instead
+        #[arg(long)]
+        project: Option<String>,
+        /// Remove the property of this repo in the project instead
         #[arg(long, requires = "project")]
         repo: Option<String>,
     },
@@ -334,6 +345,9 @@ pub fn run() -> ExitCode {
                     repo,
                 },
         } => property::set(&key, values, project, repo),
+        Command::Prop {
+            command: PropCommand::Unset { key, project, repo },
+        } => property::unset(&key, project, repo),
         Command::Prop {
             command: PropCommand::Show { project, repo },
         } => property::show(project, repo),

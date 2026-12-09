@@ -1,7 +1,7 @@
 use anyhow::Context as _;
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::property::{
-    Key, Properties, Property, Set, SetParams, Show, ShowParams, Source, Value,
+    Key, Properties, Property, Set, SetParams, Show, ShowParams, Source, Unset, UnsetParams, Value,
 };
 
 use crate::connection;
@@ -39,6 +39,23 @@ pub(crate) fn set(
     };
     let properties =
         connection::with_client(async |client| Ok(client.request::<Set>(params).await?))?;
+    println!("{}", line(of(&properties, key)?));
+    Ok(())
+}
+
+/// Removes a property from a layer and prints what the layers resolve it to now.
+pub(crate) fn unset(
+    key: &str,
+    project: Option<String>,
+    repo: Option<String>,
+) -> anyhow::Result<()> {
+    let params = UnsetParams {
+        project,
+        repo,
+        key: key.to_owned(),
+    };
+    let properties =
+        connection::with_client(async |client| Ok(client.request::<Unset>(params).await?))?;
     println!("{}", line(of(&properties, key)?));
     Ok(())
 }

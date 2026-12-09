@@ -265,16 +265,91 @@ fn prop_show_names_the_project_or_the_repo_it_does_not_know() {
 }
 
 #[test]
-fn prop_set_and_prop_show_take_a_repo_only_with_its_project_and_set_needs_a_value() {
+fn prop_unset_prints_what_the_key_falls_back_to_layer_by_layer() {
+    let (node, _daemon) = node_with_app();
+    for args in [
+        &["set", "test", "make test"][..],
+        &["set", "test", "npm test", "--project", "app"],
+        &[
+            "set",
+            "test",
+            "cargo test",
+            "--project",
+            "app",
+            "--repo",
+            "web",
+        ],
+    ] {
+        stdout_of_success(&prop(&node, args));
+    }
+
+    let lines = [
+        prop(
+            &node,
+            &["unset", "test", "--project", "app", "--repo", "web"],
+        ),
+        prop(
+            &node,
+            &["unset", "test", "--project", "app", "--repo", "web"],
+        ),
+        prop(&node, &["unset", "test", "--project", "app"]),
+        prop(&node, &["unset", "test"]),
+    ]
+    .map(|output| stdout_of_success(&output));
+    let shown = prop(&node, &["show", "--project", "app", "--repo", "web"]);
+
+    assert_eq!(
+        lines,
+        [
+            "test = npm test (project app)\n",
+            "test = npm test (project app)\n",
+            "test = make test (profile)\n",
+            "test is not set\n",
+        ]
+    );
+    assert!(
+        stdout_of_success(&shown).contains("\ntest              -\n"),
+        "{shown:?}"
+    );
+}
+
+#[test]
+fn prop_unset_names_the_key_project_or_repo_it_does_not_know() {
+    let (node, _daemon) = node_with_app();
+
+    let errors = [
+        prop(&node, &["unset", "tset"]),
+        prop(&node, &["unset", "test", "--project", "crm"]),
+        prop(
+            &node,
+            &["unset", "test", "--project", "app", "--repo", "api"],
+        ),
+    ]
+    .map(|output| stderr_of_failure(&output));
+
+    assert_eq!(
+        errors,
+        [
+            "error: no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts\n",
+            "error: no project crm\n",
+            "error: no repo api in project app\n",
+        ]
+    );
+}
+
+#[test]
+fn prop_commands_take_a_repo_only_with_its_project_and_set_needs_a_value() {
     let node = Node::new();
 
     let set_without_project = prop(&node, &["set", "test", "npm test", "--repo", "web"]);
     let show_without_project = prop(&node, &["show", "--repo", "web"]);
+    let unset_without_project = prop(&node, &["unset", "test", "--repo", "web"]);
     let without_value = prop(&node, &["set", "test"]);
 
     for (output, missing) in [
         (set_without_project, "--project <PROJECT>"),
         (show_without_project, "--project <PROJECT>"),
+        (unset_without_project, "--project <PROJECT>"),
         (without_value, "<VALUES>..."),
     ] {
         let stderr = String::from_utf8(output.stderr).unwrap();
