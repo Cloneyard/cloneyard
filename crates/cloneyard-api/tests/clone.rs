@@ -102,6 +102,11 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
             allowed: vec!["personal".to_owned(), "ci".to_owned()],
         }
         .encode(),
+        RunError::NoBranch {
+            repo: "web".to_owned(),
+            branch: "origin/main".to_owned(),
+        }
+        .encode(),
     ]
     .into_iter()
     .map(|encoded| {
@@ -131,6 +136,7 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
                 1214,
                 json!({"project": "app", "account": "work", "allowed": ["personal", "ci"]})
             ),
+            (1215, json!({"repo": "web", "branch": "origin/main"})),
         ]
     );
 }
@@ -238,16 +244,6 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             repos: vec!["crm-backend".to_owned(), "crm-frontend".to_owned()],
         }
         .to_string(),
-        RunError::NoAccount {
-            project: "app".to_owned(),
-        }
-        .to_string(),
-        RunError::AccountNotAllowed {
-            project: "app".to_owned(),
-            account: "work".to_owned(),
-            allowed: vec!["personal".to_owned(), "ci".to_owned()],
-        }
-        .to_string(),
         StopError::UnknownClone { handle }.to_string(),
         StopError::NotRunning {
             handle,
@@ -293,9 +289,6 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             "project crm has no repo on this node",
             "no repo web in project crm",
             "project crm has several repos, pick one: crm-backend, crm-frontend",
-            "project app has no default account; name one, \
-             or set the account property of the project or your profile",
-            "project app doesn't allow account work; it allows personal, ci",
             "no clone CT-0007",
             "clone CT-0007 is stopped, not running",
             "clone CT-0007 is blocked, so it takes a message only once its turn has ended",
@@ -305,6 +298,37 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             "clone CT-0007 has no terminal while it runs no process",
             "clone CT-0007 did not start again: cannot start claude: \
              No such file or directory (os error 2)",
+        ]
+    );
+}
+
+#[test]
+fn the_errors_of_clone_run_from_a_projects_properties_name_the_property() {
+    let messages = [
+        RunError::NoAccount {
+            project: "app".to_owned(),
+        }
+        .to_string(),
+        RunError::AccountNotAllowed {
+            project: "app".to_owned(),
+            account: "work".to_owned(),
+            allowed: vec!["personal".to_owned(), "ci".to_owned()],
+        }
+        .to_string(),
+        RunError::NoBranch {
+            repo: "web".to_owned(),
+            branch: "origin/main".to_owned(),
+        }
+        .to_string(),
+    ];
+
+    assert_eq!(
+        messages,
+        [
+            "project app has no default account; name one, \
+             or set the account property of the project or your profile",
+            "project app doesn't allow account work; it allows personal, ci",
+            "repo web has no branch origin/main, which its branch property names",
         ]
     );
 }

@@ -561,6 +561,11 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!("Project doesn't allow the account"),
                 json!(["project", "account", "allowed"])
             ),
+            (
+                json!(1215),
+                json!("Repo has no such branch"),
+                json!(["repo", "branch"])
+            ),
         ]
     );
     assert_eq!(

@@ -73,6 +73,9 @@ pub enum RunError {
         /// The accounts the project allows, as its property lists them.
         allowed: Vec<String>,
     },
+    /// The repo has neither a local nor a remote-tracking branch of the name its `branch` property gives, so the clone's branch has nothing to start from.
+    #[error("repo {repo} has no branch {branch}, which its branch property names")]
+    NoBranch { repo: String, branch: String },
 }
 
 impl MethodError for RunError {
@@ -87,6 +90,7 @@ impl MethodError for RunError {
         SEVERAL_REPOS,
         NO_ACCOUNT,
         ACCOUNT_NOT_ALLOWED,
+        NO_BRANCH,
     ];
 }
 
@@ -178,6 +182,12 @@ const ACCOUNT_NOT_ALLOWED: ErrorCode = ErrorCode {
     variant: "AccountNotAllowed",
     code: 1214,
     message: "Project doesn't allow the account",
+};
+
+const NO_BRANCH: ErrorCode = ErrorCode {
+    variant: "NoBranch",
+    code: 1215,
+    message: "Repo has no such branch",
 };
 
 pub struct List;

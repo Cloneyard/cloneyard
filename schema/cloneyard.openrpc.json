@@ -1216,6 +1216,25 @@
               "allowed"
             ]
           }
+        },
+        {
+          "code": 1215,
+          "message": "Repo has no such branch",
+          "data": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "repo",
+              "branch"
+            ]
+          }
         }
       ],
       "paramStructure": "by-name"

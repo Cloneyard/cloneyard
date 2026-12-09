@@ -704,6 +704,53 @@ fn clone_run_refuses_an_account_the_project_does_not_allow_and_names_the_ones_it
 }
 
 #[test]
+fn a_clone_in_a_repo_with_a_branch_property_starts_from_that_branch_and_one_without_it_from_head() {
+    let (node, repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+    git(&repo, &["switch", "--quiet", "--create", "feature"]);
+    git(
+        &repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "feature"],
+    );
+    let [main, feature] = ["main", "feature"].map(|branch| git(&repo, &["rev-parse", branch]));
+
+    stdout_of_success(&run(&node, "From HEAD"));
+    let set = node
+        .cy("prop")
+        .args(["set", "branch", "main", "--project", "app"])
+        .output()
+        .unwrap();
+    stdout_of_success(&run(&node, "From main"));
+    let missing = node
+        .cy("prop")
+        .args([
+            "set",
+            "branch",
+            "release",
+            "--project",
+            "app",
+            "--repo",
+            "app",
+        ])
+        .output()
+        .unwrap();
+    let refused = run(&node, "From release");
+
+    stdout_of_success(&set);
+    stdout_of_success(&missing);
+    let heads = ["CT-0001", "CT-0002"].map(|handle| {
+        let checkout = PathBuf::from(field(&show(&node, handle), "checkout"));
+        git(&checkout, &["rev-parse", "HEAD"])
+    });
+    assert_eq!(heads, [feature, main]);
+    assert_eq!(
+        stderr_of_failure(&refused),
+        "error: repo app has no branch release, which its branch property names\n"
+    );
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feature\n");
+}
+
+#[test]
 fn clone_run_says_that_a_project_without_a_repo_has_none() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     stdout_of_success(&node.cy("project").args(["add", "crm"]).output().unwrap());
