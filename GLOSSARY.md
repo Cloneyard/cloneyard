@@ -38,7 +38,7 @@ _Avoid_: journal, history, audit log
 
 **Account**:
 Who Cloneyard's agents run as at a provider, such as a Claude subscription; on each node its login lives in a directory of its own, such as Claude Code's config directory.
-_Avoid_: profile, login
+_Avoid_: login
 
 **Provider**:
 The coding agent CLI that an account logs in to and Cloneyard runs, such as Claude Code.
@@ -95,3 +95,15 @@ _Avoid_: tool use, invocation, action
 **Turn**:
 A clone's work on one message, from the message to the result its provider reports; a clone takes its next message only once its turn has ended.
 _Avoid_: step, run, request
+
+**Profile**:
+What is yours in every project, as opposed to a project's or a repo's; for now, your rules.
+_Avoid_: global, user settings
+
+**Rules**:
+Text you give Cloneyard for its clones to follow, in three layers: your profile's, a project's and a repo's.
+_Avoid_: instructions, prompt
+
+**Briefing**:
+The text a clone starts with, which the daemon compiles from the rules of the profile, the clone's project and its repo.
+_Avoid_: context, system prompt
