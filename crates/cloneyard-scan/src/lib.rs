@@ -11,6 +11,7 @@ use crate::git::Git;
 mod ci;
 mod code;
 mod commands;
+mod docs;
 mod files;
 mod git;
 mod licence;
@@ -41,6 +42,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
         ci: Ci::default(),
         code: Capped::default(),
         licence: None,
+        docs: Capped::default(),
         agent_files: Vec::new(),
     };
     let Some(head) = git.head()? else {
@@ -58,6 +60,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
     scan.ci = ci::ci(&mut files)?;
     scan.code = code::code(&mut files)?;
     scan.licence = licence::licence(&mut files)?;
+    scan.docs = docs::docs(&mut files)?;
     Ok(Ok(scan))
 }
 
@@ -66,6 +69,16 @@ pub(crate) fn capped<T>(mut items: Vec<T>, cap: usize) -> Capped<T> {
     let more = items.len().saturating_sub(cap) as u64;
     items.truncate(cap);
     Capped { items, more }
+}
+
+/// `line` cut to `chars` characters, the last of them `…` when anything was cut.
+pub(crate) fn cut(line: &str, chars: usize) -> String {
+    if line.chars().count() <= chars {
+        return line.to_owned();
+    }
+    let mut cut: String = line.chars().take(chars - 1).collect();
+    cut.push('…');
+    cut
 }
 
 fn now() -> i64 {

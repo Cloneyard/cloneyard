@@ -110,6 +110,8 @@ pub struct ScanResult {
     /// The source files per top-level directory, most lines first.
     pub code: Capped<CodeDir>,
     pub licence: Option<Licence>,
+    /// The Markdown files outside dot-directories: those at the top level, then those in `docs/`, then the rest, each by path.
+    pub docs: Capped<Doc>,
     /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
     pub agent_files: Vec<String>,
 }
@@ -217,4 +219,14 @@ pub struct Licence {
     pub id: Option<String>,
     /// The file it comes from, such as `Cargo.toml` or `LICENSE`.
     pub file: String,
+}
+
+/// A Markdown file of a repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Doc {
+    pub path: String,
+    /// Its first `#` heading, or the `title` of its front matter.
+    pub title: Option<String>,
+    /// Its `##` headings outside code blocks, cut to 50 characters; none for a changelog.
+    pub headings: Capped<String>,
 }

@@ -3,8 +3,8 @@ use std::path::Path;
 use cloneyard_api::repo::{Ci, Workflow};
 use yaml_rust2::{Yaml, YamlLoader};
 
-use crate::capped;
 use crate::files::Files;
+use crate::{capped, cut};
 
 const WORKFLOWS: usize = 6;
 const JOBS: usize = 6;
@@ -100,22 +100,13 @@ pub(crate) fn workflow(path: &str, text: &str) -> (Workflow, Vec<String>) {
         .flatten()
         .filter_map(|step| step["run"].as_str())
         .filter_map(|run| run.lines().map(str::trim).find(|line| !line.is_empty()))
-        .map(cut)
+        .map(|line| cut(line, RUN_CHARS))
         .collect();
     (workflow, runs)
 }
 
 fn text_of(yaml: &Yaml) -> Option<String> {
     yaml.as_str().map(str::to_owned)
-}
-
-fn cut(line: &str) -> String {
-    if line.chars().count() <= RUN_CHARS {
-        return line.to_owned();
-    }
-    let mut cut: String = line.chars().take(RUN_CHARS - 1).collect();
-    cut.push('…');
-    cut
 }
 
 #[cfg(test)]
