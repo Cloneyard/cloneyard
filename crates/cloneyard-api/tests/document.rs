@@ -60,6 +60,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "rules.set",
             "property.set",
             "property.show",
+            "property.unset",
             "account.add",
             "account.list",
             "clone.run",
@@ -88,6 +89,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "rules.set",
             "property.set",
             "property.show",
+            "property.unset",
             "account.add",
             "clone.run",
             "clone.show",
@@ -364,6 +366,47 @@ fn describes_property_show_with_its_params_its_result_and_its_errors() {
                 json!(1601),
                 json!("No such repo in the project"),
                 json!(["project", "name"])
+            ),
+        ]
+    );
+}
+
+#[test]
+fn describes_property_unset_with_its_params_its_result_and_its_errors() {
+    let document = document();
+    let unset = method(&document, "property.unset");
+
+    let params: Vec<(&Value, &Value)> = unset["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            (&json!("key"), &json!(true)),
+            (&json!("project"), &Value::Null),
+            (&json!("repo"), &Value::Null),
+        ]
+    );
+    assert_eq!(
+        unset["result"]["schema"],
+        json!({"$ref": "#/components/schemas/Properties"})
+    );
+    assert_eq!(
+        errors(&document, "property.unset"),
+        [
+            (json!(1600), json!("No such project"), json!(["name"])),
+            (
+                json!(1601),
+                json!("No such repo in the project"),
+                json!(["project", "name"])
+            ),
+            (
+                json!(1602),
+                json!("No such property"),
+                json!(["key", "known"])
             ),
         ]
     );

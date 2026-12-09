@@ -90,6 +90,41 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Removes property `key` of repo `repo` in project `project`, of the project when no repo is given, or of the profile when no project is either, when that layer sets it, and gives the properties that the profile, the project and the repo named set, layer by layer; or writes nothing and gives which of the two names no project or repo has.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written.
+    pub async fn unset_property(
+        &self,
+        project: Option<String>,
+        repo: Option<String>,
+        key: Key,
+    ) -> anyhow::Result<Result<Vec<StoredProperty>, UnknownLayer>> {
+        self.write(move |changes| {
+            let layers = match layers(
+                |sql, params| first_in_write(changes, sql, params),
+                project,
+                repo,
+            )? {
+                Ok(layers) => layers,
+                Err(unknown) => return Ok(Err(unknown)),
+            };
+            let layer = layers.last().context("no layer to unset")?;
+            if let Some(id) = row_of(changes, layer, key)? {
+                changes.delete(Entity::Property, &[("id", json!(id))])?;
+            }
+            Ok(Ok(read(
+                |sql, params| pairs_in_write(changes, sql, params),
+                layers,
+            )?))
+        })
+        .await
+        .with_context(|| format!("cannot unset property {key}"))
+    }
+}
+
 /// The id of the row of `layer` that sets `key`, if it has one.
 fn row_of(changes: &Changes<'_>, layer: &Layer, key: Key) -> rusqlite::Result<Option<String>> {
     let (condition, mut params) = layer.row();
@@ -405,7 +440,76 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn setting_a_property_of_an_unknown_project_or_repo_writes_nothing() {
+    async fn unset_removes_the_row_of_the_layer_logs_a_delete_and_gives_what_the_layers_set_now() {
+        let dir = TempDir::new().unwrap();
+        let (store, ..) = with_app(&dir).await;
+        for (project, key, value) in [
+            (None, Key::Test, "make test"),
+            (Some("app"), Key::Test, "npm test"),
+            (Some("app"), Key::Install, "npm ci"),
+        ] {
+            store
+                .set_property(project.map(str::to_owned), None, key, text(value))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let test = rows(&dir)[1].0.clone();
+
+        let left = store
+            .unset_property(Some("app".to_owned()), None, Key::Test)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            left,
+            [
+                stored(LayerKind::Profile, None, "test", "make test"),
+                stored(LayerKind::Project, Some("app"), "install", "npm ci"),
+            ]
+        );
+        let keys: Vec<String> = rows(&dir).into_iter().map(|row| row.3).collect();
+        assert_eq!(keys, ["test", "install"]);
+        let last = change_log(&dir).pop().unwrap();
+        assert_eq!(
+            (last.entity, last.entity_id, last.op, last.fields),
+            (
+                "property".to_owned(),
+                test.clone(),
+                "delete".to_owned(),
+                json!({"id": test})
+            )
+        );
+    }
+
+    #[tokio::test]
+    async fn unsetting_a_key_the_layer_does_not_set_changes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let (store, ..) = with_app(&dir).await;
+        store
+            .set_property(None, None, Key::Test, text("make test"))
+            .await
+            .unwrap()
+            .unwrap();
+        let logged = change_log(&dir).len();
+
+        let left = store
+            .unset_property(Some("app".to_owned()), Some("web".to_owned()), Key::Test)
+            .await
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(
+            left,
+            [stored(LayerKind::Profile, None, "test", "make test")]
+        );
+        assert_eq!(rows(&dir).len(), 1);
+        assert_eq!(change_log(&dir).len(), logged);
+    }
+
+    #[tokio::test]
+    async fn setting_or_unsetting_a_property_of_an_unknown_project_or_repo_writes_nothing() {
         let dir = TempDir::new().unwrap();
         let (store, ..) = with_app(&dir).await;
         let logged = change_log(&dir).len();
@@ -436,6 +540,20 @@ mod tests {
                 project: "app".to_owned(),
                 name: "api".to_owned()
             })
+        );
+        assert_eq!(
+            store
+                .unset_property(Some("crm".to_owned()), None, Key::Test)
+                .await
+                .unwrap(),
+            project
+        );
+        assert_eq!(
+            store
+                .unset_property(Some("app".to_owned()), Some("api".to_owned()), Key::Test)
+                .await
+                .unwrap(),
+            repo
         );
         assert_eq!(rows(&dir), []);
         assert_eq!(change_log(&dir).len(), logged);

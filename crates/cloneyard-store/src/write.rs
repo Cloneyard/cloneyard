@@ -219,6 +219,30 @@ impl Changes<'_> {
         self.log(entity, "upsert", fields)
     }
 
+    /// Removes the row of `entity` whose key columns have the values in `key`.
+    pub(crate) fn delete(
+        &mut self,
+        entity: Entity,
+        key: &[(&'static str, Value)],
+    ) -> anyhow::Result<()> {
+        let conditions: Vec<String> = key
+            .iter()
+            .map(|(column, _)| format!("{column} = ?"))
+            .collect();
+        let deleted = self.transaction.execute(
+            &format!(
+                "DELETE FROM {} WHERE {}",
+                entity.table(),
+                conditions.join(" AND ")
+            ),
+            params_from_iter(key.iter().map(|(_, value)| column(value))),
+        )?;
+        if deleted != 1 {
+            bail!("no {} to delete", entity.table());
+        }
+        self.log(entity, "delete", key)
+    }
+
     /// The next number of the counter `key` in `meta`, which starts at 1 and never gives a number twice.
     pub(crate) fn next_number(&mut self, key: &str) -> anyhow::Result<i64> {
         let number = self.transaction.query_row(

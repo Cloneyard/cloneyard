@@ -1,6 +1,7 @@
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::property::{
-    Key, Properties, Property, SetError, SetParams, ShowError, ShowParams, Source, Value,
+    Key, Properties, Property, SetError, SetParams, ShowError, ShowParams, Source, UnsetError,
+    UnsetParams, Value,
 };
 use cloneyard_store::{StoredProperty, UnknownLayer};
 
@@ -78,6 +79,29 @@ pub(crate) async fn set(
         }))
 }
 
+/// Removes a property from a layer, when it sets it, and gives every property as the same layers resolve it.
+pub(crate) async fn unset(
+    node: &Node,
+    params: UnsetParams,
+) -> anyhow::Result<Result<Properties, UnsetError>> {
+    let UnsetParams { project, repo, key } = params;
+    let Ok(key) = key.parse::<Key>() else {
+        return Ok(Err(UnsetError::UnknownKey {
+            key,
+            known: Key::ALL.to_vec(),
+        }));
+    };
+    Ok(node
+        .store
+        .unset_property(project, repo, key)
+        .await?
+        .map(properties)
+        .map_err(|unknown| match unknown {
+            UnknownLayer::Project { name } => UnsetError::UnknownProject { name },
+            UnknownLayer::Repo { project, name } => UnsetError::UnknownRepo { project, name },
+        }))
+}
+
 /// Every key, with its value from the last layer in `stored` that sets it.
 fn properties(stored: Vec<StoredProperty>) -> Properties {
     Properties {
@@ -134,7 +158,7 @@ mod tests {
     use cloneyard_api::layer::LayerKind;
     use cloneyard_api::property::{
         Key, Properties, Property, Set, SetError, SetParams, Show, ShowError, ShowParams, Source,
-        Value,
+        Unset, UnsetError, UnsetParams, Value,
     };
     use cloneyard_rpc::{ClientError, Error};
     use cloneyard_store::StoredProperty;
@@ -656,6 +680,120 @@ mod tests {
         assert_eq!(of(&set.properties, Key::Lint).0, Some(text("cargo clippy")));
     }
 
+    fn unset(project: Option<&str>, repo: Option<&str>, key: &str) -> UnsetParams {
+        UnsetParams {
+            project: project.map(str::to_owned),
+            repo: repo.map(str::to_owned),
+            key: key.to_owned(),
+        }
+    }
+
+    #[tokio::test]
+    async fn unset_removes_a_property_from_each_layer_and_gives_what_the_key_falls_back_to() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+        for (project, repo) in [
+            (None, None),
+            (Some("app"), None),
+            (Some("app"), Some("web")),
+        ] {
+            client
+                .request::<Set>(set(
+                    project,
+                    repo,
+                    "test",
+                    text(&format!("test {project:?}")),
+                ))
+                .await
+                .unwrap();
+        }
+
+        let mut left = Vec::new();
+        for (project, repo) in [
+            (Some("app"), Some("web")),
+            (Some("app"), None),
+            (None, None),
+        ] {
+            let properties = client
+                .request::<Unset>(unset(project, repo, "test"))
+                .await
+                .unwrap()
+                .properties;
+            left.push(of(&properties, Key::Test));
+        }
+
+        assert_eq!(
+            left,
+            [
+                (
+                    Some(text("test Some(\"app\")")),
+                    Some(source(LayerKind::Project, Some("app")))
+                ),
+                (
+                    Some(text("test None")),
+                    Some(source(LayerKind::Profile, None))
+                ),
+                (None, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn unset_of_a_key_the_layer_does_not_set_changes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+        let set = client
+            .request::<Set>(set(None, None, "account", text("personal")))
+            .await
+            .unwrap();
+
+        let unset = client
+            .request::<Unset>(unset(Some("app"), Some("web"), "allowed-accounts"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            of(&unset.properties, Key::Account),
+            of(&set.properties, Key::Account)
+        );
+        assert_eq!(of(&unset.properties, Key::AllowedAccounts), (None, None));
+    }
+
+    #[tokio::test]
+    async fn unset_names_the_key_project_or_repo_it_does_not_know() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+
+        let mut errors = Vec::new();
+        for params in [
+            unset(None, None, "tset"),
+            unset(Some("crm"), None, "test"),
+            unset(Some("app"), Some("api"), "test"),
+        ] {
+            match client.request::<Unset>(params).await {
+                Err(ClientError::Method(error)) => errors.push(error),
+                other => panic!("expected an error of property.unset, got {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            errors,
+            [
+                UnsetError::UnknownKey {
+                    key: "tset".to_owned(),
+                    known: Key::ALL.to_vec()
+                },
+                UnsetError::UnknownProject {
+                    name: "crm".to_owned()
+                },
+                UnsetError::UnknownRepo {
+                    project: "app".to_owned(),
+                    name: "api".to_owned()
+                },
+            ]
+        );
+    }
+
     #[tokio::test]
     async fn refuses_a_repo_without_its_project_as_invalid() {
         let dir = TempDir::new().unwrap();
@@ -665,8 +803,11 @@ mod tests {
         let set = client
             .request::<Set>(set(None, Some("web"), "test", text("npm test")))
             .await;
+        let unset = client
+            .request::<Unset>(unset(None, Some("web"), "test"))
+            .await;
 
-        for error in [rpc_error(shown), rpc_error(set)] {
+        for error in [rpc_error(shown), rpc_error(set), rpc_error(unset)] {
             assert_eq!(
                 (error.code, error.data),
                 (

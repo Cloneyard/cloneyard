@@ -125,6 +125,53 @@ impl TryFrom<SetFields> for SetParams {
     }
 }
 
+pub struct Unset;
+
+impl Method for Unset {
+    const NAME: &'static str = "property.unset";
+    const SUMMARY: Option<&'static str> =
+        Some("Removes a property from the profile, a project or a repo");
+    const DESCRIPTION: Option<&'static str> = Some(
+        "A key the layer doesn't set changes nothing. Returns every property as property.show gives it for the same project and repo, which shows what the key falls back to.",
+    );
+    type Params = UnsetParams;
+    type Result = Properties;
+    type Error = UnsetError;
+}
+
+/// The layer to remove the key from, the profile's unless a project or a repo in it is named, and the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "UnsetFields")]
+pub struct UnsetParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub key: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct UnsetFields {
+    /// The name of the project whose property to remove, instead of the profile's.
+    project: Option<String>,
+    /// The name of the project's repo whose property to remove, instead of the project's.
+    repo: Option<String>,
+    /// The name of the property, one of `PropertyKey`; any other fails as `UnknownKey`.
+    key: String,
+}
+
+impl TryFrom<UnsetFields> for UnsetParams {
+    type Error = &'static str;
+
+    fn try_from(fields: UnsetFields) -> Result<Self, Self::Error> {
+        let UnsetFields { project, repo, key } = fields;
+        if project.is_none() && repo.is_some() {
+            return Err(REPO_WITHOUT_PROJECT);
+        }
+        Ok(Self { project, repo, key })
+    }
+}
+
 /// Every property, as the layers asked for resolve it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Properties {
@@ -352,6 +399,24 @@ impl MethodError for SetError {
         WRONG_LAYER,
         UNKNOWN_ACCOUNT,
     ];
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum UnsetError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    #[error("no repo {name} in project {project}")]
+    UnknownRepo { project: String, name: String },
+    #[error("no property {key}; the properties are {}", list(known))]
+    UnknownKey {
+        key: String,
+        /// Every key there is.
+        known: Vec<Key>,
+    },
+}
+
+impl MethodError for UnsetError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT, UNKNOWN_REPO, UNKNOWN_KEY];
 }
 
 const UNKNOWN_PROJECT: ErrorCode = ErrorCode {

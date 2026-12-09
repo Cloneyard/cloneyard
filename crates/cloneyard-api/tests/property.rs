@@ -1,7 +1,8 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::property::{
-    Key, Property, SetError, SetParams, ShowError, ShowParams, Source, Value,
+    Key, Property, SetError, SetParams, ShowError, ShowParams, Source, UnsetError, UnsetParams,
+    Value,
 };
 use serde_json::{Value as Json, json};
 
@@ -322,6 +323,53 @@ fn each_error_of_property_show_has_the_code_of_property_set_for_the_same_error()
         assert_eq!(error.to_string(), set.to_string());
         assert_eq!(
             ShowError::decode(code.code, Some(data)).unwrap().unwrap(),
+            *error
+        );
+    }
+}
+
+#[test]
+fn the_params_of_property_unset_leave_out_the_project_and_repo_of_the_profile_and_refuse_a_repo_without_its_project()
+ {
+    let params = UnsetParams {
+        project: Some("app".to_owned()),
+        repo: None,
+        key: "test".to_owned(),
+    };
+
+    let error =
+        serde_json::from_value::<UnsetParams>(json!({"repo": "web", "key": "test"})).unwrap_err();
+
+    assert_eq!(
+        serde_json::to_value(params).unwrap(),
+        json!({"project": "app", "key": "test"})
+    );
+    assert_eq!(error.to_string(), "a repo needs its project");
+}
+
+#[test]
+fn each_error_of_property_unset_has_the_code_of_property_set_for_the_same_error() {
+    let errors = [
+        UnsetError::UnknownProject {
+            name: "app".to_owned(),
+        },
+        UnsetError::UnknownRepo {
+            project: "app".to_owned(),
+            name: "web".to_owned(),
+        },
+        UnsetError::UnknownKey {
+            key: "tset".to_owned(),
+            known: Key::ALL.to_vec(),
+        },
+    ];
+
+    for (error, set) in errors.iter().zip(set_errors()) {
+        let (code, data) = error.encode().unwrap();
+
+        assert_eq!(Some((code, data.clone())), set.encode());
+        assert_eq!(error.to_string(), set.to_string());
+        assert_eq!(
+            UnsetError::decode(code.code, Some(data)).unwrap().unwrap(),
             *error
         );
     }
