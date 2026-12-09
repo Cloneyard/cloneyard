@@ -468,6 +468,84 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "rules.set",
+      "summary": "Sets the rules of the profile, a project or a repo",
+      "description": "Returns the briefing that rules.show gives for the same project and repo, with the new size.",
+      "params": [
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the project whose rules to set, instead of the profile's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "schema": {
+            "description": "The name of the project's repo whose rules to set, instead of the project's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "description": "The rules, kept as they are apart from blank lines at their start and end; an empty text leaves the layer without rules.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Briefing",
+        "schema": {
+          "$ref": "#/components/schemas/Briefing"
+        }
+      },
+      "errors": [
+        {
+          "code": 1500,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1501,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [

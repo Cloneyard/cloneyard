@@ -28,6 +28,7 @@ pub(crate) enum Entity {
     AccountDir,
     Clone,
     Session,
+    Rules,
 }
 
 impl Entity {
@@ -41,6 +42,7 @@ impl Entity {
             Self::AccountDir => "account_dir",
             Self::Clone => "clone",
             Self::Session => "session",
+            Self::Rules => "rules",
         }
     }
 
@@ -52,7 +54,8 @@ impl Entity {
             | Self::RepoScan
             | Self::Account
             | Self::Clone
-            | Self::Session => &["id"],
+            | Self::Session
+            | Self::Rules => &["id"],
             Self::RepoPath => &["repo_id", "node_id"],
             Self::AccountDir => &["account_id", "node_id"],
         }

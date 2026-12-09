@@ -1,8 +1,11 @@
 use anyhow::Context as _;
 use cloneyard_api::rules::{LayerError, LayerKind};
-use rusqlite::{OptionalExtension as _, params_from_iter};
+use rusqlite::{Connection, OptionalExtension as _, params_from_iter};
+use serde_json::json;
+use ulid::Ulid;
 
 use crate::store::Store;
+use crate::write::{Changes, Entity};
 
 /// The rules of one layer, as they were set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,35 +29,79 @@ impl Store {
         repo: Option<String>,
     ) -> anyhow::Result<Result<Vec<Rules>, LayerError>> {
         self.call(move |connection| {
-            let find = |sql: &str, params: &[&str]| {
-                connection
-                    .query_row(sql, params_from_iter(params), |row| row.get(0))
-                    .optional()
-            };
-            let layers = match layers(find, project, repo)? {
-                Ok(layers) => layers,
-                Err(error) => return Ok(Err(error)),
-            };
-            let rules = layers
-                .into_iter()
-                .map(|layer| {
-                    let (condition, params) = layer.row();
-                    let text = find(
-                        &format!("SELECT text FROM rules WHERE {condition}"),
-                        &params,
-                    )?;
-                    Ok(Rules {
-                        kind: layer.kind,
-                        name: layer.name,
-                        text: text.unwrap_or_default(),
-                    })
-                })
-                .collect::<rusqlite::Result<_>>()?;
-            Ok(Ok(rules))
+            let find = |sql: &str, params: &[&str]| first(connection, sql, params);
+            match layers(find, project, repo)? {
+                Ok(layers) => Ok(Ok(read(find, layers)?)),
+                Err(error) => Ok(Err(error)),
+            }
         })
         .await
         .context("cannot read the rules")
     }
+
+    /// Sets the rules of repo `repo` in project `project`, of the project when no repo is given, or of the profile when no project is either, to `text`, and gives the rules of the layers that `rules` gives for the same names; or writes nothing and gives which of the two names no project or repo has.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written.
+    pub async fn set_rules(
+        &self,
+        project: Option<String>,
+        repo: Option<String>,
+        text: String,
+    ) -> anyhow::Result<Result<Vec<Rules>, LayerError>> {
+        self.write(move |changes| {
+            let layers = match layers(
+                |sql, params| first_in_write(changes, sql, params),
+                project,
+                repo,
+            )? {
+                Ok(layers) => layers,
+                Err(error) => return Ok(Err(error)),
+            };
+            let layer = layers.last().context("no layer to set")?;
+            let (condition, params) = layer.row();
+            let id = first_in_write(
+                changes,
+                &format!("SELECT id FROM rules WHERE {condition}"),
+                &params,
+            )?;
+            if let Some(id) = id {
+                changes.update(Entity::Rules, &[("id", json!(id)), ("text", json!(text))])?;
+            } else {
+                let mut fields = vec![("id", json!(Ulid::generate()))];
+                if let (Some(column), Some(id)) = (layer.column(), &layer.id) {
+                    fields.push((column, json!(id)));
+                }
+                fields.push(("text", json!(text)));
+                changes.insert(Entity::Rules, &fields)?;
+            }
+            Ok(Ok(read(
+                |sql, params| first_in_write(changes, sql, params),
+                layers,
+            )?))
+        })
+        .await
+        .context("cannot set the rules")
+    }
+}
+
+/// The first column of the first row of a query, if it gives a row.
+fn first(connection: &Connection, sql: &str, params: &[&str]) -> rusqlite::Result<Option<String>> {
+    connection
+        .query_row(sql, params_from_iter(params), |row| row.get(0))
+        .optional()
+}
+
+/// `first` inside a write.
+fn first_in_write(
+    changes: &Changes<'_>,
+    sql: &str,
+    params: &[&str],
+) -> rusqlite::Result<Option<String>> {
+    changes
+        .query_row(sql, params_from_iter(params), |row| row.get(0))
+        .optional()
 }
 
 /// A layer asked for, with the id of its project or repo.
@@ -65,15 +112,47 @@ struct Layer {
 }
 
 impl Layer {
-    /// The condition on `rules` that picks the layer's row, and its params.
-    fn row(&self) -> (&'static str, Vec<&str>) {
-        let id = self.id.as_deref().into_iter().collect();
+    /// The column of `rules` that holds the layer's project or repo, or `None` for the profile's.
+    fn column(&self) -> Option<&'static str> {
         match self.kind {
-            LayerKind::Profile => ("project_id IS NULL AND repo_id IS NULL", id),
-            LayerKind::Project => ("project_id = ?1", id),
-            LayerKind::Repo => ("repo_id = ?1", id),
+            LayerKind::Profile => None,
+            LayerKind::Project => Some("project_id"),
+            LayerKind::Repo => Some("repo_id"),
         }
     }
+
+    /// The condition on `rules` that picks the layer's row, and its params.
+    fn row(&self) -> (String, Vec<&str>) {
+        match (self.column(), &self.id) {
+            (Some(column), Some(id)) => (format!("{column} = ?1"), vec![id.as_str()]),
+            _ => (
+                "project_id IS NULL AND repo_id IS NULL".to_owned(),
+                Vec::new(),
+            ),
+        }
+    }
+}
+
+/// The rules of `layers`, an empty text for a layer without a row; `find` gives the first column of the first row of a query.
+fn read(
+    find: impl Fn(&str, &[&str]) -> rusqlite::Result<Option<String>>,
+    layers: Vec<Layer>,
+) -> rusqlite::Result<Vec<Rules>> {
+    layers
+        .into_iter()
+        .map(|layer| {
+            let (condition, params) = layer.row();
+            let text = find(
+                &format!("SELECT text FROM rules WHERE {condition}"),
+                &params,
+            )?;
+            Ok(Rules {
+                kind: layer.kind,
+                name: layer.name,
+                text: text.unwrap_or_default(),
+            })
+        })
+        .collect()
 }
 
 /// The profile's layer, then project `project`'s when one is given, then its repo `repo`'s when that is given too; `find` gives the first column of the first row of a query, if any.
@@ -127,7 +206,19 @@ mod tests {
 
     use super::Rules;
     use crate::store::Store;
-    use crate::store::tests::{new_repo, open, sql};
+    use crate::store::tests::{change_log, new_repo, open, sql};
+
+    fn rows(dir: &TempDir) -> Vec<(String, Option<String>, Option<String>, String)> {
+        sql(dir)
+            .prepare("SELECT id, project_id, repo_id, text FROM rules ORDER BY rowid")
+            .unwrap()
+            .query_map([], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
 
     fn rules(kind: LayerKind, name: Option<&str>, text: &str) -> Rules {
         Rules {
@@ -243,6 +334,119 @@ mod tests {
                 name: "api".to_owned()
             })
         );
+    }
+
+    #[tokio::test]
+    async fn sets_the_rules_of_each_layer_and_reads_them_back_after_reopening() {
+        let dir = TempDir::new().unwrap();
+        let (store, ..) = with_app(&dir).await;
+
+        let profile = store
+            .set_rules(None, None, "Answer in Polish.".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .set_rules(Some("app".to_owned()), None, "Read docs/api.md.".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let repo = store
+            .set_rules(
+                Some("app".to_owned()),
+                Some("web".to_owned()),
+                "Tests: `npm test`.".to_owned(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        drop(store);
+        let read = open(&dir)
+            .await
+            .rules(Some("app".to_owned()), Some("web".to_owned()))
+            .await
+            .unwrap()
+            .unwrap();
+
+        let all = [
+            rules(LayerKind::Profile, None, "Answer in Polish."),
+            rules(LayerKind::Project, Some("app"), "Read docs/api.md."),
+            rules(LayerKind::Repo, Some("web"), "Tests: `npm test`."),
+        ];
+        assert_eq!(profile, all[..1]);
+        assert_eq!(repo, all);
+        assert_eq!(read, all);
+    }
+
+    #[tokio::test]
+    async fn a_second_set_updates_the_row_of_the_first_and_each_logs_its_text() {
+        let dir = TempDir::new().unwrap();
+        let (store, project_id, _) = with_app(&dir).await;
+        for text in ["Read docs/api.md.", ""] {
+            store
+                .set_rules(Some("app".to_owned()), None, text.to_owned())
+                .await
+                .unwrap()
+                .unwrap();
+        }
+
+        let rows = rows(&dir);
+
+        let [(id, project, repo, text)] = rows.as_slice() else {
+            panic!("{rows:?}");
+        };
+        assert_eq!(
+            (project.as_deref(), repo, text.as_str()),
+            (Some(project_id.as_str()), &None, "")
+        );
+        let logged: Vec<(String, String, serde_json::Value)> = change_log(&dir)
+            .into_iter()
+            .filter(|row| row.entity == "rules")
+            .map(|row| (row.entity_id, row.op, row.fields["text"].clone()))
+            .collect();
+        assert_eq!(
+            logged,
+            [
+                (id.clone(), "upsert".to_owned(), "Read docs/api.md.".into()),
+                (id.clone(), "upsert".to_owned(), "".into()),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn setting_the_rules_of_an_unknown_project_or_repo_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let (store, ..) = with_app(&dir).await;
+        let logged = change_log(&dir).len();
+
+        let project = store
+            .set_rules(Some("crm".to_owned()), None, "Answer in Polish.".to_owned())
+            .await
+            .unwrap();
+        let repo = store
+            .set_rules(
+                Some("app".to_owned()),
+                Some("api".to_owned()),
+                "Answer in Polish.".to_owned(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(
+            project,
+            Err(LayerError::UnknownProject {
+                name: "crm".to_owned()
+            })
+        );
+        assert_eq!(
+            repo,
+            Err(LayerError::UnknownRepo {
+                project: "app".to_owned(),
+                name: "api".to_owned()
+            })
+        );
+        assert_eq!(rows(&dir), []);
+        assert_eq!(change_log(&dir).len(), logged);
     }
 
     #[tokio::test]

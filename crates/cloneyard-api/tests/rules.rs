@@ -1,5 +1,5 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, ShowParams};
+use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, SetParams, ShowParams};
 use serde_json::{Value, json};
 
 fn errors() -> [LayerError; 2] {
@@ -81,6 +81,28 @@ fn the_params_of_rules_show_leave_out_the_layers_not_asked_for() {
 #[test]
 fn the_params_of_rules_show_refuse_a_repo_without_its_project() {
     let error = serde_json::from_value::<ShowParams>(json!({"repo": "web"})).unwrap_err();
+
+    assert_eq!(error.to_string(), "a repo needs its project");
+}
+
+#[test]
+fn the_params_of_rules_set_leave_out_the_project_and_repo_of_the_profile() {
+    let params = SetParams {
+        project: None,
+        repo: None,
+        text: "Answer in Polish.".to_owned(),
+    };
+
+    assert_eq!(
+        serde_json::to_value(params).unwrap(),
+        json!({"text": "Answer in Polish."})
+    );
+}
+
+#[test]
+fn the_params_of_rules_set_refuse_a_repo_without_its_project() {
+    let error =
+        serde_json::from_value::<SetParams>(json!({"repo": "web", "text": ""})).unwrap_err();
 
     assert_eq!(error.to_string(), "a repo needs its project");
 }

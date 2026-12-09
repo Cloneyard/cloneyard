@@ -50,6 +50,61 @@ impl TryFrom<ShowFields> for ShowParams {
 
 const REPO_WITHOUT_PROJECT: &str = "a repo needs its project";
 
+pub struct Set;
+
+impl Method for Set {
+    const NAME: &'static str = "rules.set";
+    const SUMMARY: Option<&'static str> =
+        Some("Sets the rules of the profile, a project or a repo");
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Returns the briefing that rules.show gives for the same project and repo, with the new size.",
+    );
+    type Params = SetParams;
+    type Result = Briefing;
+    type Error = LayerError;
+}
+
+/// The layer to set, the profile's unless a project or a repo in it is named, and its rules.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "SetFields")]
+pub struct SetParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    pub text: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct SetFields {
+    /// The name of the project whose rules to set, instead of the profile's.
+    project: Option<String>,
+    /// The name of the project's repo whose rules to set, instead of the project's.
+    repo: Option<String>,
+    /// The rules, kept as they are apart from blank lines at their start and end; an empty text leaves the layer without rules.
+    text: String,
+}
+
+impl TryFrom<SetFields> for SetParams {
+    type Error = &'static str;
+
+    fn try_from(fields: SetFields) -> Result<Self, Self::Error> {
+        let SetFields {
+            project,
+            repo,
+            text,
+        } = fields;
+        if project.is_none() && repo.is_some() {
+            return Err(REPO_WITHOUT_PROJECT);
+        }
+        Ok(Self {
+            project,
+            repo,
+            text,
+        })
+    }
+}
+
 /// The text a clone starts with, compiled from the rules of its layers, and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Briefing {

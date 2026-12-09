@@ -1,6 +1,6 @@
 use std::fmt::Write as _;
 
-use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, ShowParams};
+use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, SetParams, ShowParams};
 use cloneyard_store::Rules;
 
 use crate::node::Node;
@@ -18,6 +18,23 @@ pub(crate) async fn show(
 ) -> anyhow::Result<Result<Briefing, LayerError>> {
     let ShowParams { project, repo } = params;
     Ok(node.store.rules(project, repo).await?.map(briefing))
+}
+
+/// Sets the rules of a layer, without the blank lines around them, and gives the briefing that `show` gives for the same project and repo.
+pub(crate) async fn set(
+    node: &Node,
+    params: SetParams,
+) -> anyhow::Result<Result<Briefing, LayerError>> {
+    let SetParams {
+        project,
+        repo,
+        text,
+    } = params;
+    Ok(node
+        .store
+        .set_rules(project, repo, tidy(&text))
+        .await?
+        .map(briefing))
 }
 
 /// The briefing of the layers in `rules`, with the size of each.
@@ -82,7 +99,7 @@ pub(crate) fn tokens(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::rules::{Briefing, LayerKind, Show, ShowParams};
+    use cloneyard_api::rules::{Briefing, LayerError, LayerKind, Set, SetParams, Show, ShowParams};
     use cloneyard_rpc::{ClientError, Error};
     use cloneyard_store::Rules;
     use tempfile::TempDir;
@@ -103,6 +120,22 @@ mod tests {
             project: project.map(str::to_owned),
             repo: repo.map(str::to_owned),
         }
+    }
+
+    fn set(project: Option<&str>, repo: Option<&str>, text: &str) -> SetParams {
+        SetParams {
+            project: project.map(str::to_owned),
+            repo: repo.map(str::to_owned),
+            text: text.to_owned(),
+        }
+    }
+
+    fn texts(briefing: &Briefing) -> Vec<&str> {
+        briefing
+            .layers
+            .iter()
+            .map(|layer| layer.text.as_str())
+            .collect()
     }
 
     async fn client(dir: &TempDir) -> TestClient {
@@ -250,20 +283,129 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn sets_the_rules_of_each_layer_and_gives_the_briefing_of_the_same_layers() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+
+        let profile = client
+            .request::<Set>(set(None, None, "Answer in Polish."))
+            .await
+            .unwrap();
+        let project = client
+            .request::<Set>(set(Some("app"), None, "Read docs/api.md."))
+            .await
+            .unwrap();
+        let repo = client
+            .request::<Set>(set(Some("app"), Some("web"), "Tests: `npm test`."))
+            .await
+            .unwrap();
+
+        assert_eq!(texts(&profile), ["Answer in Polish.\n"]);
+        assert_eq!(
+            texts(&project),
+            ["Answer in Polish.\n", "Read docs/api.md.\n"]
+        );
+        assert_eq!(
+            texts(&repo),
+            [
+                "Answer in Polish.\n",
+                "Read docs/api.md.\n",
+                "Tests: `npm test`.\n"
+            ]
+        );
+        assert!(
+            repo.text.ends_with("\n## Repo web\n\nTests: `npm test`.\n"),
+            "{}",
+            repo.text
+        );
+        assert_eq!(
+            client
+                .request::<Show>(params(Some("app"), Some("web")))
+                .await
+                .unwrap(),
+            repo
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_the_rules_without_the_blank_lines_around_them_and_an_empty_text_as_none() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+
+        let set_once = client
+            .request::<Set>(set(
+                Some("app"),
+                None,
+                "\n \n- Answer in Polish.\n\n- Be brief.  \n\n",
+            ))
+            .await
+            .unwrap();
+        let emptied = client
+            .request::<Set>(set(Some("app"), None, " \n"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            texts(&set_once)[1],
+            "- Answer in Polish.\n\n- Be brief.  \n"
+        );
+        assert_eq!(texts(&emptied), ["", ""]);
+        assert_eq!((emptied.text.as_str(), emptied.tokens), ("", 0));
+    }
+
+    #[tokio::test]
+    async fn gives_the_size_of_each_layer_and_of_the_whole_over_the_budget_too() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+        let long = "word ".repeat(1_700);
+
+        let briefing = client
+            .request::<Set>(set(Some("app"), Some("web"), &long))
+            .await
+            .unwrap();
+
+        let sizes: Vec<u64> = briefing.layers.iter().map(|layer| layer.tokens).collect();
+        assert_eq!(sizes, [0, 0, 2_126]);
+        assert_eq!(briefing.tokens, tokens(&briefing.text));
+        assert!(briefing.tokens > BUDGET, "{}", briefing.tokens);
+        assert_eq!(briefing.budget, BUDGET);
+        assert!(briefing.text.contains(long.trim_end()));
+    }
+
+    #[tokio::test]
     async fn names_the_project_or_the_repo_it_does_not_know() {
         let dir = TempDir::new().unwrap();
         let mut client = client(&dir).await;
 
-        let project = client.request::<Show>(params(Some("crm"), None)).await;
-        let repo = client
-            .request::<Show>(params(Some("app"), Some("api")))
-            .await;
+        let shown = [
+            client.request::<Show>(params(Some("crm"), None)).await,
+            client
+                .request::<Show>(params(Some("app"), Some("api")))
+                .await,
+        ];
+        let set = [
+            client
+                .request::<Set>(set(Some("crm"), None, "Answer in Polish."))
+                .await,
+            client
+                .request::<Set>(set(Some("app"), Some("api"), "Answer in Polish."))
+                .await,
+        ];
 
-        let messages = [project, repo].map(|result| match result {
-            Err(ClientError::Method(error)) => error.to_string(),
-            other => panic!("expected an error of rules.show, got {other:?}"),
-        });
-        assert_eq!(messages, ["no project crm", "no repo api in project app"]);
+        let errors = |results: [Result<Briefing, ClientError<LayerError>>; 2]| {
+            results.map(|result| match result {
+                Err(ClientError::Method(error)) => error.to_string(),
+                other => panic!("expected an error of a rules method, got {other:?}"),
+            })
+        };
+        assert_eq!(
+            errors(shown),
+            ["no project crm", "no repo api in project app"]
+        );
+        assert_eq!(
+            errors(set),
+            ["no project crm", "no repo api in project app"]
+        );
     }
 
     #[tokio::test]
@@ -271,17 +413,22 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let mut client = client(&dir).await;
 
-        let result = client.request::<Show>(params(None, Some("web"))).await;
+        let shown = client.request::<Show>(params(None, Some("web"))).await;
+        let set = client
+            .request::<Set>(set(None, Some("web"), "Answer in Polish."))
+            .await;
 
-        match result {
-            Err(ClientError::Rpc(error)) => assert_eq!(
-                (error.code, error.data),
-                (
-                    Error::INVALID_PARAMS,
-                    Some("a repo needs its project".into())
-                )
-            ),
-            other => panic!("expected invalid params, got {other:?}"),
+        for result in [shown, set] {
+            match result {
+                Err(ClientError::Rpc(error)) => assert_eq!(
+                    (error.code, error.data),
+                    (
+                        Error::INVALID_PARAMS,
+                        Some("a repo needs its project".into())
+                    )
+                ),
+                other => panic!("expected invalid params, got {other:?}"),
+            }
         }
     }
 }

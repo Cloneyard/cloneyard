@@ -57,6 +57,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "repo.add",
             "repo.scan",
             "rules.show",
+            "rules.set",
             "account.add",
             "account.list",
             "clone.run",
@@ -82,6 +83,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "repo.add",
             "repo.scan",
             "rules.show",
+            "rules.set",
             "account.add",
             "clone.run",
             "clone.show",
@@ -208,7 +210,7 @@ fn describes_repo_add_with_its_params_its_result_and_its_errors() {
 }
 
 #[test]
-fn describes_rules_show_with_its_params_its_result_and_its_errors() {
+fn describes_the_rules_methods_with_their_params_their_result_and_their_errors() {
     let document = document();
     let show = method(&document, "rules.show");
 
@@ -225,21 +227,37 @@ fn describes_rules_show_with_its_params_its_result_and_its_errors() {
             (&json!("repo"), &Value::Null),
         ]
     );
+    let set: Vec<(&Value, &Value)> = method(&document, "rules.set")["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
     assert_eq!(
-        show["result"]["schema"],
-        json!({"$ref": "#/components/schemas/Briefing"})
-    );
-    assert_eq!(
-        errors(&document, "rules.show"),
+        set,
         [
-            (json!(1500), json!("No such project"), json!(["name"])),
-            (
-                json!(1501),
-                json!("No such repo in the project"),
-                json!(["project", "name"])
-            ),
+            (&json!("project"), &Value::Null),
+            (&json!("repo"), &Value::Null),
+            (&json!("text"), &json!(true)),
         ]
     );
+    for name in ["rules.show", "rules.set"] {
+        assert_eq!(
+            method(&document, name)["result"]["schema"],
+            json!({"$ref": "#/components/schemas/Briefing"})
+        );
+        assert_eq!(
+            errors(&document, name),
+            [
+                (json!(1500), json!("No such project"), json!(["name"])),
+                (
+                    json!(1501),
+                    json!("No such repo in the project"),
+                    json!(["project", "name"])
+                ),
+            ]
+        );
+    }
 }
 
 #[test]

@@ -108,6 +108,7 @@ pub fn document() -> Document {
         method::<repo::Add>(&mut generator),
         method::<repo::Scan>(&mut generator),
         method::<rules::Show>(&mut generator),
+        method::<rules::Set>(&mut generator),
         method::<account::Add>(&mut generator),
         method::<account::List>(&mut generator),
         method::<clone::Run>(&mut generator),

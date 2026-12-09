@@ -53,6 +53,13 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
                 async move { reply(crate::rules::show(&node, params).await) }
             }
         })
+        .handle::<rules::Set>({
+            let node = Arc::clone(&node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::rules::set(&node, params).await) }
+            }
+        })
         .handle::<account::Add>({
             let node = Arc::clone(&node);
             move |params| {
