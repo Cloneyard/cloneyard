@@ -1,8 +1,22 @@
 use anyhow::Context as _;
 use cloneyard_api::layer::LayerKind;
-use cloneyard_api::property::{Key, Properties, Property, Set, SetParams, Source, Value};
+use cloneyard_api::property::{
+    Key, Properties, Property, Set, SetParams, Show, ShowParams, Source, Value,
+};
 
 use crate::connection;
+use crate::output::table;
+
+/// Prints every property with its value and the layer it comes from, or `-` for one that no layer sets.
+pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
+    let params = ShowParams { project, repo };
+    let properties =
+        connection::with_client(async |client| Ok(client.request::<Show>(params).await?))?;
+    for line in lines(&properties) {
+        println!("{line}");
+    }
+    Ok(())
+}
 
 /// Sets a property and prints what the layers resolve it to: every value for a list key, and for any other key one value as a text and several as a list, which the daemon refuses.
 pub(crate) fn set(
@@ -27,6 +41,21 @@ pub(crate) fn set(
         connection::with_client(async |client| Ok(client.request::<Set>(params).await?))?;
     println!("{}", line(of(&properties, key)?));
     Ok(())
+}
+
+/// A line for each property: its key, its value and its layer, or its key and `-`.
+fn lines(properties: &Properties) -> Vec<String> {
+    let rows: Vec<Vec<String>> = properties
+        .properties
+        .iter()
+        .map(|property| match (&property.value, &property.source) {
+            (Some(value), Some(source)) => {
+                vec![property.key.to_string(), shown(value), layer(source)]
+            }
+            _ => vec![property.key.to_string(), "-".to_owned()],
+        })
+        .collect();
+    table(&rows, 0..0)
 }
 
 /// The property `key` in `properties`.
@@ -66,9 +95,9 @@ fn layer(source: &Source) -> String {
 #[cfg(test)]
 mod tests {
     use cloneyard_api::layer::LayerKind;
-    use cloneyard_api::property::{Key, Property, Source, Value};
+    use cloneyard_api::property::{Key, Properties, Property, Source, Value};
 
-    use super::line;
+    use super::{line, lines};
 
     #[test]
     fn a_line_names_the_value_and_its_layer_or_says_the_key_is_not_set() {
@@ -112,6 +141,72 @@ mod tests {
                 "allowed-accounts = personal, work (project app)",
                 "account = personal (profile)",
                 "lint is not set",
+            ]
+        );
+    }
+
+    #[test]
+    fn lines_align_the_keys_values_and_layers_and_show_a_key_no_layer_sets_as_a_dash() {
+        let set = |key: Key, value: Value, kind: LayerKind, name: Option<&str>| Property {
+            key,
+            value: Some(value),
+            source: Some(Source {
+                kind,
+                name: name.map(str::to_owned),
+            }),
+        };
+        let unset = |key: Key| Property {
+            key,
+            value: None,
+            source: None,
+        };
+        let properties = Properties {
+            properties: vec![
+                set(
+                    Key::Install,
+                    Value::Text("npm ci".to_owned()),
+                    LayerKind::Project,
+                    Some("app"),
+                ),
+                set(
+                    Key::Test,
+                    Value::Text("cargo test".to_owned()),
+                    LayerKind::Repo,
+                    Some("web"),
+                ),
+                unset(Key::Lint),
+                unset(Key::Build),
+                set(
+                    Key::Branch,
+                    Value::Text("main".to_owned()),
+                    LayerKind::Project,
+                    Some("app"),
+                ),
+                set(
+                    Key::Account,
+                    Value::Text("personal".to_owned()),
+                    LayerKind::Profile,
+                    None,
+                ),
+                set(
+                    Key::AllowedAccounts,
+                    Value::List(vec!["personal".to_owned(), "work".to_owned()]),
+                    LayerKind::Project,
+                    Some("app"),
+                ),
+            ],
+        };
+
+        assert_eq!(
+            lines(&properties),
+            [
+                "install           npm ci          project app",
+                "test              cargo test      repo web",
+                "lint              -",
+                "build             -",
+                "branch            main            project app",
+                "account           personal        profile",
+                "allowed-accounts  personal, work  project app",
             ]
         );
     }

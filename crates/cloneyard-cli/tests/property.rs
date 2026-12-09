@@ -192,14 +192,89 @@ fn prop_set_names_the_account_project_or_repo_it_does_not_know() {
 }
 
 #[test]
-fn prop_set_takes_a_repo_only_with_its_project_and_needs_a_value() {
+fn prop_show_prints_every_property_with_its_value_and_layer_over_the_layers_asked_for() {
+    let (node, _daemon) = node_with_app();
+    for args in [
+        &["set", "account", "personal"][..],
+        &["set", "test", "make test"],
+        &["set", "install", "npm ci", "--project", "app"],
+        &["set", "branch", "main", "--project", "app"],
+        &[
+            "set",
+            "allowed-accounts",
+            "personal",
+            "work",
+            "--project",
+            "app",
+        ],
+        &[
+            "set",
+            "test",
+            "cargo test",
+            "--project",
+            "app",
+            "--repo",
+            "web",
+        ],
+    ] {
+        stdout_of_success(&prop(&node, args));
+    }
+
+    let profile = prop(&node, &["show"]);
+    let repo = prop(&node, &["show", "--project", "app", "--repo", "web"]);
+
+    assert_eq!(
+        stdout_of_success(&profile),
+        "install           -\n\
+         test              make test  profile\n\
+         lint              -\n\
+         build             -\n\
+         branch            -\n\
+         account           personal   profile\n\
+         allowed-accounts  -\n"
+    );
+    assert_eq!(
+        stdout_of_success(&repo),
+        "install           npm ci          project app\n\
+         test              cargo test      repo web\n\
+         lint              -\n\
+         build             -\n\
+         branch            main            project app\n\
+         account           personal        profile\n\
+         allowed-accounts  personal, work  project app\n"
+    );
+}
+
+#[test]
+fn prop_show_names_the_project_or_the_repo_it_does_not_know() {
+    let (node, _daemon) = node_with_app();
+
+    let errors = [
+        prop(&node, &["show", "--project", "crm"]),
+        prop(&node, &["show", "--project", "app", "--repo", "api"]),
+    ]
+    .map(|output| stderr_of_failure(&output));
+
+    assert_eq!(
+        errors,
+        [
+            "error: no project crm\n",
+            "error: no repo api in project app\n",
+        ]
+    );
+}
+
+#[test]
+fn prop_set_and_prop_show_take_a_repo_only_with_its_project_and_set_needs_a_value() {
     let node = Node::new();
 
-    let without_project = prop(&node, &["set", "test", "npm test", "--repo", "web"]);
+    let set_without_project = prop(&node, &["set", "test", "npm test", "--repo", "web"]);
+    let show_without_project = prop(&node, &["show", "--repo", "web"]);
     let without_value = prop(&node, &["set", "test"]);
 
     for (output, missing) in [
-        (without_project, "--project <PROJECT>"),
+        (set_without_project, "--project <PROJECT>"),
+        (show_without_project, "--project <PROJECT>"),
         (without_value, "<VALUES>..."),
     ] {
         let stderr = String::from_utf8(output.stderr).unwrap();

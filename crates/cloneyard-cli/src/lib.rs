@@ -93,7 +93,7 @@ enum Command {
     },
     /// List the projects with the names, paths and remotes of their repos
     Projects,
-    /// Set the properties clones use: yours, a project's and a repo's
+    /// Set or show the properties clones use: yours, a project's and a repo's
     Prop {
         #[command(subcommand)]
         command: PropCommand,
@@ -201,6 +201,15 @@ enum PropCommand {
         #[arg(long)]
         project: Option<String>,
         /// Set the property of this repo in the project instead
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
+    /// Print every property with its value and the layer it comes from: yours, a project's on top of it, or a repo's on top of both
+    Show {
+        /// Add the properties of this project
+        #[arg(long)]
+        project: Option<String>,
+        /// Add the properties of this repo in the project
         #[arg(long, requires = "project")]
         repo: Option<String>,
     },
@@ -325,6 +334,9 @@ pub fn run() -> ExitCode {
                     repo,
                 },
         } => property::set(&key, values, project, repo),
+        Command::Prop {
+            command: PropCommand::Show { project, repo },
+        } => property::show(project, repo),
         Command::Repo {
             command:
                 RepoCommand::Add {
