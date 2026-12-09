@@ -37,5 +37,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy clone run --repo <r>` picks the repo a clone works on, which a project with one repo can leave out, and `cy clones` and `cy clone show` name it ([#53](https://github.com/Cloneyard/cloneyard/issues/53)).
 - `cy repo scan <path|url>` prints a repo's stack, commands, CI, lines of code, licence, history, docs and agent files from its last commit, without running anything from it, and the daemon keeps the last scan under the repo's remote ([#55](https://github.com/Cloneyard/cloneyard/issues/55)).
 - `cy repo scan` of a URL clones the repo into a temporary directory with your git and removes it afterwards ([#55](https://github.com/Cloneyard/cloneyard/issues/55)).
+- `cy rules edit` opens your rules, a project's or a repo's in `$VISUAL` or `$EDITOR`, and `cy rules show` prints the briefing they compile to with the size of each layer, warning over a budget of 2,000 tokens ([#54](https://github.com/Cloneyard/cloneyard/issues/54)).
+- Every clone starts with its briefing as an appended system prompt, from a file outside its checkout that it reads and can't write, and a resumed clone keeps the rules of its session's first start until a compaction ([#54](https://github.com/Cloneyard/cloneyard/issues/54)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
