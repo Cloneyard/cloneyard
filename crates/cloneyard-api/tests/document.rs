@@ -56,6 +56,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "project.list",
             "repo.add",
             "repo.scan",
+            "rules.show",
             "account.add",
             "account.list",
             "clone.run",
@@ -80,6 +81,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "project.add",
             "repo.add",
             "repo.scan",
+            "rules.show",
             "account.add",
             "clone.run",
             "clone.show",
@@ -201,6 +203,41 @@ fn describes_repo_add_with_its_params_its_result_and_its_errors() {
             (&json!(1403), &json!(["path", "project"])),
             (&json!(1404), &json!(["remote", "project", "repo"])),
             (&json!(1405), &json!(["project", "name"])),
+        ]
+    );
+}
+
+#[test]
+fn describes_rules_show_with_its_params_its_result_and_its_errors() {
+    let document = document();
+    let show = method(&document, "rules.show");
+
+    let params: Vec<(&Value, &Value)> = show["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            (&json!("project"), &Value::Null),
+            (&json!("repo"), &Value::Null),
+        ]
+    );
+    assert_eq!(
+        show["result"]["schema"],
+        json!({"$ref": "#/components/schemas/Briefing"})
+    );
+    assert_eq!(
+        errors(&document, "rules.show"),
+        [
+            (json!(1500), json!("No such project"), json!(["name"])),
+            (
+                json!(1501),
+                json!("No such repo in the project"),
+                json!(["project", "name"])
+            ),
         ]
     );
 }
@@ -504,6 +541,7 @@ fn results_refer_to_shared_schemas_in_components() {
         [
             "Account",
             "AccountListResult",
+            "Briefing",
             "Capped_CodeDir",
             "Capped_Doc",
             "Capped_Manifest",
@@ -520,6 +558,8 @@ fn results_refer_to_shared_schemas_in_components() {
             "Handle",
             "History",
             "HookEvent",
+            "Layer",
+            "LayerKind",
             "Licence",
             "ListResult",
             "Manifest",

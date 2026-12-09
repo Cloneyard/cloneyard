@@ -13,6 +13,7 @@ mod process;
 mod project;
 mod repo;
 mod router;
+mod rules;
 mod run;
 mod sandbox;
 mod scope;

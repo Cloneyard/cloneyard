@@ -17,6 +17,7 @@ pub mod clone;
 pub mod project;
 pub mod repo;
 pub mod rpc;
+pub mod rules;
 pub mod system;
 pub mod usage;
 
@@ -106,6 +107,7 @@ pub fn document() -> Document {
         method::<project::List>(&mut generator),
         method::<repo::Add>(&mut generator),
         method::<repo::Scan>(&mut generator),
+        method::<rules::Show>(&mut generator),
         method::<account::Add>(&mut generator),
         method::<account::List>(&mut generator),
         method::<clone::Run>(&mut generator),

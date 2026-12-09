@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cloneyard_api::rpc::Discover;
 use cloneyard_api::system::{Ping, PingResult, Version, VersionResult};
-use cloneyard_api::{account, clone, project, repo, usage};
+use cloneyard_api::{account, clone, project, repo, rules, usage};
 use cloneyard_rpc::{Error, HandlerError, Router};
 
 use crate::node::Node;
@@ -44,6 +44,13 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
             move |params| {
                 let node = Arc::clone(&node);
                 async move { reply(crate::repo::scan(&node, params).await) }
+            }
+        })
+        .handle::<rules::Show>({
+            let node = Arc::clone(&node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::rules::show(&node, params).await) }
             }
         })
         .handle::<account::Add>({

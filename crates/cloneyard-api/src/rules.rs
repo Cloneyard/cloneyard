@@ -1,0 +1,109 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use crate::{ErrorCode, Method, MethodError};
+
+pub struct Show;
+
+impl Method for Show {
+    const NAME: &'static str = "rules.show";
+    const SUMMARY: Option<&'static str> =
+        Some("Shows the briefing of a project's or a repo's clones");
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers.",
+    );
+    type Params = ShowParams;
+    type Result = Briefing;
+    type Error = LayerError;
+}
+
+/// The layers to show: the profile's, a project's on top of it, and a repo's on top of both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "ShowFields")]
+pub struct ShowParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+// Its own type, as serde refuses a repo without its project only through `try_from`.
+#[derive(Deserialize, JsonSchema)]
+struct ShowFields {
+    /// The name of a project, whose layer goes on top of the profile's.
+    project: Option<String>,
+    /// The name of one of the project's repos, whose layer goes on top of the project's.
+    repo: Option<String>,
+}
+
+impl TryFrom<ShowFields> for ShowParams {
+    type Error = &'static str;
+
+    fn try_from(fields: ShowFields) -> Result<Self, Self::Error> {
+        let ShowFields { project, repo } = fields;
+        if project.is_none() && repo.is_some() {
+            return Err(REPO_WITHOUT_PROJECT);
+        }
+        Ok(Self { project, repo })
+    }
+}
+
+const REPO_WITHOUT_PROJECT: &str = "a repo needs its project";
+
+/// The text a clone starts with, compiled from the rules of its layers, and its size.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Briefing {
+    /// The rules of the layers that have any, each under a heading that names it, or empty when none has.
+    pub text: String,
+    /// Every layer asked for, also one without rules, from the profile's to the repo's.
+    pub layers: Vec<Layer>,
+    /// The size of the text in tokens, its bytes divided by 4 and rounded up.
+    pub tokens: u64,
+    /// The tokens a briefing should keep to; a longer one still reaches its clones whole.
+    pub budget: u64,
+}
+
+/// The rules of the profile, a project or a repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Layer {
+    pub kind: LayerKind,
+    /// The name of the project or the repo, or null for the profile.
+    pub name: Option<String>,
+    /// The rules, or empty when the layer has none.
+    pub text: String,
+    /// The size of the rules in tokens, their bytes divided by 4 and rounded up.
+    pub tokens: u64,
+}
+
+/// Whose rules a layer holds: yours in every project, a project's or a repo's.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerKind {
+    Profile,
+    Project,
+    Repo,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum LayerError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    #[error("no repo {name} in project {project}")]
+    UnknownRepo { project: String, name: String },
+}
+
+impl MethodError for LayerError {
+    // rules.* has the codes 1500 to 1599.
+    const ERRORS: &'static [ErrorCode] = &[
+        ErrorCode {
+            variant: "UnknownProject",
+            code: 1500,
+            message: "No such project",
+        },
+        ErrorCode {
+            variant: "UnknownRepo",
+            code: 1501,
+            message: "No such repo in the project",
+        },
+    ];
+}
