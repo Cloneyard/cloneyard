@@ -188,10 +188,10 @@ enum RepoCommand {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Describe the git repo at a path from its last commit and history: stack, commands, CI, code, licence, docs and agent files; nothing from the repo runs
+    /// Describe a git repo from its last commit and history: stack, commands, CI, code, licence, docs and agent files; nothing from the repo runs
     Scan {
-        /// A path in the repo's working tree
-        path: PathBuf,
+        /// A path in the repo's working tree, or the URL of a repo, which is cloned into a temporary directory and removed afterwards
+        target: PathBuf,
     },
 }
 
@@ -273,8 +273,8 @@ pub fn run() -> ExitCode {
                 },
         } => repo::add(&project, &path, name),
         Command::Repo {
-            command: RepoCommand::Scan { path },
-        } => repo::scan(&path),
+            command: RepoCommand::Scan { target },
+        } => repo::scan(&target),
         Command::Rpc {
             command: RpcCommand::Schema,
         } => rpc::schema(),

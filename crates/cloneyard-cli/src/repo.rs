@@ -1,6 +1,10 @@
 use std::fmt::Write as _;
 use std::path::Path;
+use std::process::Stdio;
 use std::time::Duration;
+
+use anyhow::{Context as _, bail};
+use tokio::signal::unix::{SignalKind, signal};
 
 use cloneyard_api::repo::{
     Add, AddParams, Capped, Ci, CodeDir, Doc, History, Manifest, Scan, ScanParams, ScanResult,
@@ -26,21 +30,94 @@ pub(crate) fn add(project: &str, path: &Path, name: Option<String>) -> anyhow::R
     Ok(())
 }
 
-/// Scans the repo at `path` and prints the scan.
-pub(crate) fn scan(path: &Path) -> anyhow::Result<()> {
-    let path = project::absolute(path)?;
-    let scan = request_scan(&path)?;
+/// Scans the repo at `target`, a path or the URL of a repo to clone first, and prints the scan.
+pub(crate) fn scan(target: &Path) -> anyhow::Result<()> {
+    if let Some(url) = url_of(target) {
+        return scan_url(url);
+    }
+    let path = project::absolute(target)?;
+    let params = ScanParams { path: path.clone() };
+    let scan = connection::with_client_within(SCAN_TIMEOUT, async |client| {
+        Ok(client.request::<Scan>(params).await?)
+    })?;
     print!("{}", render(&path, &scan));
     Ok(())
 }
 
-fn request_scan(path: &str) -> anyhow::Result<ScanResult> {
-    let params = ScanParams {
-        path: path.to_owned(),
-    };
-    connection::with_client_within(SCAN_TIMEOUT, async |client| {
-        Ok(client.request::<Scan>(params).await?)
+/// `target` when git would take it for a URL: one with `://`, or a `:` before any `/`.
+fn url_of(target: &Path) -> Option<&str> {
+    let target = target.to_str()?;
+    let (before, _) = target.split_once(':')?;
+    (target.contains("://") || !before.contains('/')).then_some(target)
+}
+
+/// Clones `url` into a temporary directory, scans the clone and removes the directory, after a failure and Ctrl+C too.
+fn scan_url(url: &str) -> anyhow::Result<()> {
+    let dir = tempfile::Builder::new()
+        .prefix("cloneyard-scan-")
+        .tempdir()
+        .context("cannot create a temporary directory")?;
+    let scanned = clone_and_scan(url, &dir.path().join("repo"));
+    let path = dir.path().to_owned();
+    let removed = dir
+        .close()
+        .with_context(|| format!("cannot remove {}", path.display()));
+    let scan = scanned?;
+    removed?;
+    print!("{}", render(url, &scan));
+    Ok(())
+}
+
+fn clone_and_scan(url: &str, checkout: &Path) -> anyhow::Result<ScanResult> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the tokio runtime")?;
+    runtime.block_on(async {
+        // Ctrl+C reaches git as well; with a handler in place, cy outlives it and removes the clone.
+        let mut interrupt = signal(SignalKind::interrupt()).context("cannot handle SIGINT")?;
+        tokio::select! {
+            scanned = async {
+                clone(url, checkout).await?;
+                request(checkout).await
+            } => scanned,
+            _ = interrupt.recv() => bail!("interrupted, so {url} was not scanned"),
+        }
     })
+}
+
+/// A treeless clone of one branch, whose checkout brings the files of its last commit; git shows its progress and asks for credentials on this terminal.
+async fn clone(url: &str, checkout: &Path) -> anyhow::Result<()> {
+    let status = tokio::process::Command::new("git")
+        .args(["-c", "core.hooksPath=/dev/null", "clone", "--template="])
+        .args(["--filter=tree:0", "--single-branch", "--no-tags", "--", url])
+        .arg(checkout)
+        .env("GIT_LFS_SKIP_SMUDGE", "1")
+        .stdout(Stdio::null())
+        .kill_on_drop(true)
+        .status()
+        .await
+        .context("cannot run git")?;
+    if !status.success() {
+        bail!("cannot clone {url}: git clone {status}");
+    }
+    Ok(())
+}
+
+async fn request(checkout: &Path) -> anyhow::Result<ScanResult> {
+    let params = ScanParams {
+        path: project::absolute(checkout)?,
+    };
+    let mut client = connection::connect(&connection::socket()?).await?;
+    tokio::time::timeout(SCAN_TIMEOUT, client.request::<Scan>(params))
+        .await
+        .with_context(|| {
+            format!(
+                "the daemon did not answer within {} s",
+                SCAN_TIMEOUT.as_secs()
+            )
+        })?
+        .map_err(Into::into)
 }
 
 /// The scan as text, headed by its remote or else by `name`.
@@ -279,7 +356,7 @@ mod tests {
         Workflow,
     };
 
-    use super::{date, render, thousands};
+    use super::{date, render, thousands, url_of};
 
     fn list<T>(items: Vec<T>, more: u64) -> Capped<T> {
         Capped { items, more }
@@ -311,6 +388,24 @@ mod tests {
             docs: Capped::default(),
             agent_files: Vec::new(),
         }
+    }
+
+    #[test]
+    fn a_target_is_a_url_as_git_reads_one() {
+        let targets = [
+            "https://github.com/Cloneyard/cloneyard",
+            "git@github.com:Cloneyard/cloneyard.git",
+            "file:///srv/git/app",
+            "github.com:acme/app",
+            "/code/app",
+            "./a:b",
+            "app",
+        ];
+
+        assert_eq!(
+            targets.map(|target| url_of(Path::new(target)).is_some()),
+            [true, true, true, true, false, false, false]
+        );
     }
 
     #[test]

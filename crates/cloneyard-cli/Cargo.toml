@@ -25,12 +25,12 @@ cloneyard-rpc.workspace = true
 cloneyard-sandbox.workspace = true
 rustix = { version = "1.1.6", features = ["event", "process", "termios"] }
 serde_json.workspace = true
-tokio = { workspace = true, features = ["io-std", "io-util", "net", "process", "rt", "signal", "sync", "time"] }
+tempfile.workspace = true
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "net", "process", "rt", "signal", "sync", "time"] }
 
 [dev-dependencies]
 cloneyard-scan.workspace = true
 pty-process = "0.5.4"
-tempfile.workspace = true
 ulid.workspace = true
 
 [lints]
