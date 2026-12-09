@@ -1,0 +1,79 @@
+---
+title: Repo scan
+description: What cy repo scan reads from a repo's last commit and history, for a path or a URL, what never runs, and where the last scan is kept.
+---
+
+`cy repo scan` describes a repo before you write rules or settings for it: its stack, commands, CI, code, licence, history, docs and agent files. It takes a path in the repo or the repo's URL.
+
+```bash
+cy repo scan ~/PhpstormProjects/cloneyard
+```
+
+```text frame="terminal" title="cy repo scan ~/PhpstormProjects/cloneyard"
+github.com/Cloneyard/cloneyard at master d207c66
+
+Stack
+  Cargo.toml  Rust, edition 2024, workspace of crates/*: anyhow, schemars, serde, serde_json, tempfile, thiserror, tokio, toml, +4 more
+Commands
+  build  cargo build   Cargo.toml
+  test   cargo test    Cargo.toml
+  lint   cargo clippy  Cargo.toml
+CI
+  .github/workflows/ci.yml               CI on pull_request, push: fmt, clippy, test, docs, deps, musl
+  .github/workflows/commit-messages.yml  Commit messages on pull_request: check
+  runs                                   rustup toolchain install; cargo fmt --check; cargo clippy --all-targets --locked -- -D warnings; cargo test --locked; leaked=0; npx --yes @fkrzski/docs-schema@0.6.0 docs; cargo deny --locked check; shellcheck scripts/check-licence-direction scripts/test-check-licence-direction; +9 more
+Code
+  crates  23,612 lines in 100 files
+  tools    2,307 lines in 1 file
+Licence  AGPL-3.0-only (Cargo.toml)
+History  247 commits since 2026-11-05, 3 authors
+Docs
+  AGENTS.md                              Agent instructions
+  CHANGELOG.md                           Changelog
+  CLAUDE.md                              Cloneyard: Agent skills, Code, Commits
+  CODING_STANDARDS.md                    Coding standards: Errors, Resources, Tests, +2 more
+  CONTRIBUTING.md                        Contributing to Cloneyard: Workflow, Contributor Licence Agreement, Commits, +2 more
+  GLOSSARY.md                            Cloneyard: Language
+  README.md                              Cloneyard: Building from source, Contributing, Licence
+  SECURITY.md                            Security policy: Reporting a vulnerability, Supported versions
+  docs/adr/0001-agpl-only-with-cla.md    AGPL-3.0-only with a CLA: Considered options
+  docs/adr/0002-json-rpc-over-ndjson.md  JSON-RPC 2.0 over NDJSON with our own d…: Considered options
+  +36 more
+Agent files  CLAUDE.md, AGENTS.md, .claude/
+```
+
+## What it shows
+
+- **Stack**: `Cargo.toml`, `composer.json`, `package.json`, `go.mod` and `pyproject.toml` at the top level and one directory down, with the version of the language each asks for and its direct dependencies, without dev and path ones.
+- **Commands**: the build, test and lint commands of Cargo and Go, the install command of each manifest's tool by the lock file next to it, and the composer and `package.json` scripts, `justfile` recipes and `Makefile` targets named after one of the four kinds, such as `test`, `lint` or `build`.
+- **CI**: the workflows in `.github/workflows/`, `.forgejo/workflows/` and `.gitea/workflows/` with their events and jobs, the first line of each step's `run`, and the files of other CI services by name.
+- **Code**: the non-blank lines of source files per top-level directory, without docs, data and lock files.
+- **Licence**: the `license` field of a top-level manifest as it is written, or else the licence a top-level `LICENSE` or `COPYING` file holds, out of 11 common ones.
+- **History**: the commits, the date of the first and the authors, told apart by their email.
+- **Docs**: the Markdown files outside dot-directories with their titles and `##` headings.
+
+Every list is capped and says how many it left out, so a scan stays at about 2,000 tokens. A manifest or workflow that doesn't parse is listed by its path alone.
+
+## The last commit only
+
+The scan reads the files of the commit at `HEAD` through git, not the files in the directory. Uncommitted work isn't in it, and neither are `target/`, `node_modules/` or anything else that `.gitignore` keeps out of commits. Commit first to see a change in the scan.
+
+## From a URL
+
+```bash
+cy repo scan https://github.com/Cloneyard/cloneyard
+```
+
+`cy` clones the repo with your git, which shows its progress and asks for credentials in your terminal, into a `cloneyard-scan-*` directory in the system's temporary directory. The clone holds the commits of the default branch and only the files of its last commit, and is removed afterwards, also after a failure and on Ctrl+C.
+
+## What never runs
+
+Nothing from the repo runs: no build, no script, no `make` or `just`, no git hook and no program that the repo's git config names, such as `core.fsmonitor`. A `Makefile` or `justfile` is read as text, symlinks aren't followed, and git fetches nothing during the scan. A partial clone without the files of its last commit is refused:
+
+```text frame="terminal" title="cy repo scan ~/code/partial"
+error: /home/you/code/partial is a partial clone without the files of its commit
+```
+
+## Where it is kept
+
+The daemon keeps the last scan of a repo under its [remote](/cloneyard/projects#remotes), so a repo you add later finds the scan of its URL. A repo in a project without a remote keeps its scan with itself, and a path in no project without a remote keeps none. A second scan replaces the first.

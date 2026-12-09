@@ -61,16 +61,8 @@ impl MethodError for AddError {
             code: 1400,
             message: "No such project",
         },
-        ErrorCode {
-            variant: "PathNotAbsolute",
-            code: 1401,
-            message: "Path is not absolute",
-        },
-        ErrorCode {
-            variant: "NotInWorkTree",
-            code: 1402,
-            message: "Path is not in a git working tree",
-        },
+        PATH_NOT_ABSOLUTE,
+        NOT_IN_WORK_TREE,
         ErrorCode {
             variant: "RepoTaken",
             code: 1403,
@@ -87,4 +79,201 @@ impl MethodError for AddError {
             message: "Repo name is taken in the project",
         },
     ];
+}
+
+const PATH_NOT_ABSOLUTE: ErrorCode = ErrorCode {
+    variant: "PathNotAbsolute",
+    code: 1401,
+    message: "Path is not absolute",
+};
+
+const NOT_IN_WORK_TREE: ErrorCode = ErrorCode {
+    variant: "NotInWorkTree",
+    code: 1402,
+    message: "Path is not in a git working tree",
+};
+
+pub struct Scan;
+
+impl Method for Scan {
+    const NAME: &'static str = "repo.scan";
+    const SUMMARY: Option<&'static str> = Some("Scans the git repo at a path and keeps the result");
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Reads the repo's last commit and its history through git, without running anything from the repo or reading its working tree. The scan is kept under the repo's remote, or with the repo when it is in a project and has none, and replaces the one kept before.",
+    );
+    type Params = ScanParams;
+    type Result = ScanResult;
+    type Error = ScanError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScanParams {
+    /// An absolute path in the repo's working tree, such as its top level or a directory inside it.
+    pub path: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum ScanError {
+    #[error("{path} is not an absolute path")]
+    PathNotAbsolute { path: String },
+    #[error("{path} is not in a git working tree")]
+    NotInWorkTree { path: String },
+    /// A partial clone lacks blobs it would have to fetch, and a scan fetches nothing.
+    #[error("{path} is a partial clone without the files of its commit")]
+    FilesMissing { path: String },
+}
+
+impl MethodError for ScanError {
+    const ERRORS: &'static [ErrorCode] = &[
+        PATH_NOT_ABSOLUTE,
+        NOT_IN_WORK_TREE,
+        ErrorCode {
+            variant: "FilesMissing",
+            code: 1406,
+            message: "Repo lacks files of its commit",
+        },
+    ];
+}
+
+/// What a scan read from a repo's last commit and its history, without running anything from the repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "RepoScanResult")]
+pub struct ScanResult {
+    /// When the scan ran, in milliseconds since the Unix epoch.
+    pub at: i64,
+    /// The remote the scan is kept under, or null when it is kept with its repo or not at all.
+    pub remote: Option<String>,
+    /// The commit the scan read, or null when the repo has none.
+    pub head: Option<String>,
+    /// The branch `HEAD` is on, or null when it is detached.
+    pub branch: Option<String>,
+    pub history: History,
+    /// The manifests at the top level and one directory down, top level first.
+    pub stack: Capped<Manifest>,
+    /// The install, test, lint and build commands, by the file they come from.
+    pub commands: Capped<RepoCommand>,
+    pub ci: Ci,
+    /// The source files per top-level directory, most lines first.
+    pub code: Capped<CodeDir>,
+    pub licence: Option<Licence>,
+    /// The Markdown files outside dot-directories: those at the top level, then those in `docs/`, then the rest, each by path.
+    pub docs: Capped<Doc>,
+    /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
+    pub agent_files: Vec<String>,
+}
+
+/// The commits reachable from `HEAD`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct History {
+    pub commits: u64,
+    /// The earliest author date, in milliseconds since the Unix epoch, or null without commits.
+    pub first_commit_at: Option<i64>,
+    /// The distinct author emails, lowercased.
+    pub authors: u64,
+    /// Whether the repo is shallow, so its history is cut short.
+    pub shallow: bool,
+}
+
+/// The first items of a list, with how many more it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "Capped_{T}")]
+pub struct Capped<T> {
+    pub items: Vec<T>,
+    /// The items left out.
+    pub more: u64,
+}
+
+impl<T> Default for Capped<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            more: 0,
+        }
+    }
+}
+
+/// A manifest of a language's package manager, such as `Cargo.toml` or `package.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Manifest {
+    pub path: String,
+    /// `Rust`, `PHP`, `JavaScript`, `Go` or `Python`.
+    pub language: String,
+    /// What the manifest asks of its language, as it writes it, such as `1.85`, `edition 2024`, `^8.2`, `node >=20` or `>=3.11`.
+    pub version: Option<String>,
+    /// The members of a workspace, as its manifest writes them, such as `crates/*`.
+    pub members: Capped<String>,
+    /// The names of its direct dependencies, without dev ones, path ones, `php` and `ext-*`, sorted.
+    pub dependencies: Capped<String>,
+}
+
+/// A command of a repo, from the tool its manifest belongs to or from a script, recipe or target that names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoCommand {
+    pub kind: CommandKind,
+    /// As you would type it, such as `cargo test` or `npm run lint`.
+    pub command: String,
+    /// The file the command comes from, such as `Cargo.toml` or `Makefile`.
+    pub source: String,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandKind {
+    Install,
+    Test,
+    Lint,
+    Build,
+}
+
+/// The CI of a repo: its GitHub-style workflows, and the files of other CI services by name.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Ci {
+    /// In `.github/workflows/`, `.forgejo/workflows/` and `.gitea/workflows/`, by path.
+    pub workflows: Capped<Workflow>,
+    /// The first line of the `run` of each step of every workflow, without repeats, cut to 80 characters.
+    pub runs: Capped<String>,
+    /// The files of other CI services, such as `.gitlab-ci.yml` or `Jenkinsfile`.
+    pub other: Vec<String>,
+}
+
+/// A GitHub-style workflow; one that doesn't parse gives its path only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Workflow {
+    pub path: String,
+    pub name: Option<String>,
+    /// The events of its `on`, such as `push`.
+    pub events: Vec<String>,
+    /// The ids of its jobs.
+    pub jobs: Capped<String>,
+}
+
+/// The source files in one top-level directory of a repo, or at its top level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CodeDir {
+    /// The directory, or `.` for the files at the top level.
+    pub dir: String,
+    /// Their lines that aren't blank.
+    pub lines: u64,
+    pub files: u64,
+}
+
+/// The licence of a repo, from the `license` field of a top-level manifest or else from a licence file there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Licence {
+    /// As the manifest writes it, such as `AGPL-3.0-only`, or the SPDX id of a licence file's text, or null for a text the scan doesn't know.
+    pub id: Option<String>,
+    /// The file it comes from, such as `Cargo.toml` or `LICENSE`.
+    pub file: String,
+}
+
+/// A Markdown file of a repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Doc {
+    pub path: String,
+    /// The `title` of its front matter, or else its first `#` heading, cut to 40 characters.
+    pub title: Option<String>,
+    /// Its `##` headings outside code blocks, cut to 40 characters; none for a changelog.
+    pub headings: Capped<String>,
 }

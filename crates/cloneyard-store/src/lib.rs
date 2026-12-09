@@ -2,6 +2,7 @@
 
 mod clone;
 mod hook;
+mod scan;
 mod schema;
 mod store;
 mod telemetry;

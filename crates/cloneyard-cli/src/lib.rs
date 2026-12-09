@@ -91,7 +91,7 @@ enum Command {
     },
     /// List the projects with the names, paths and remotes of their repos
     Projects,
-    /// Add a repo to a project
+    /// Add a repo to a project, or scan one
     Repo {
         #[command(subcommand)]
         command: RepoCommand,
@@ -188,6 +188,11 @@ enum RepoCommand {
         #[arg(long)]
         name: Option<String>,
     },
+    /// Describe a git repo from its last commit and history: stack, commands, CI, code, licence, docs and agent files; nothing from the repo runs
+    Scan {
+        /// A path in the repo's working tree, or the URL of a repo, which is cloned into a temporary directory and removed afterwards
+        target: PathBuf,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -267,6 +272,9 @@ pub fn run() -> ExitCode {
                     name,
                 },
         } => repo::add(&project, &path, name),
+        Command::Repo {
+            command: RepoCommand::Scan { target },
+        } => repo::scan(&target),
         Command::Rpc {
             command: RpcCommand::Schema,
         } => rpc::schema(),

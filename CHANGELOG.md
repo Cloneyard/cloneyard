@@ -35,5 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy project add <name>` adds a project without a repo and `cy repo add <project> <path>` adds a git repo to it, so a project can hold several repos ([#53](https://github.com/Cloneyard/cloneyard/issues/53)).
 - `cy projects` lists each repo with its remote, the host and path of its `origin`, and a second checkout of a remote is refused as the repo it already is ([#53](https://github.com/Cloneyard/cloneyard/issues/53)).
 - `cy clone run --repo <r>` picks the repo a clone works on, which a project with one repo can leave out, and `cy clones` and `cy clone show` name it ([#53](https://github.com/Cloneyard/cloneyard/issues/53)).
+- `cy repo scan <path|url>` prints a repo's stack, commands, CI, lines of code, licence, history, docs and agent files from its last commit, without running anything from it, and the daemon keeps the last scan under the repo's remote ([#55](https://github.com/Cloneyard/cloneyard/issues/55)).
+- `cy repo scan` of a URL clones the repo into a temporary directory with your git and removes it afterwards ([#55](https://github.com/Cloneyard/cloneyard/issues/55)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master

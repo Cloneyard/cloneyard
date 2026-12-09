@@ -1,5 +1,5 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::repo::AddError;
+use cloneyard_api::repo::{AddError, ScanError};
 use serde_json::{Value, json};
 
 fn errors() -> [AddError; 6] {
@@ -94,4 +94,61 @@ fn the_errors_of_repo_add_name_the_project_the_path_or_the_repo() {
             "project crm already has a repo backend",
         ]
     );
+}
+
+fn scan_errors() -> [ScanError; 3] {
+    [
+        ScanError::PathNotAbsolute {
+            path: "app".to_owned(),
+        },
+        ScanError::NotInWorkTree {
+            path: "/tmp/notes".to_owned(),
+        },
+        ScanError::FilesMissing {
+            path: "/code/app".to_owned(),
+        },
+    ]
+}
+
+#[test]
+fn the_errors_of_repo_scan_share_the_codes_of_repo_add_and_name_the_path() {
+    let encoded: Vec<(i64, &str, String)> = scan_errors()
+        .iter()
+        .map(|error| {
+            let (code, _) = error.encode().unwrap();
+            (code.code, code.message, error.to_string())
+        })
+        .collect();
+
+    assert_eq!(
+        encoded,
+        [
+            (
+                1401,
+                "Path is not absolute",
+                "app is not an absolute path".to_owned()
+            ),
+            (
+                1402,
+                "Path is not in a git working tree",
+                "/tmp/notes is not in a git working tree".to_owned()
+            ),
+            (
+                1406,
+                "Repo lacks files of its commit",
+                "/code/app is a partial clone without the files of its commit".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn each_error_of_repo_scan_decodes_from_its_code_and_data() {
+    for error in scan_errors() {
+        let (code, data) = error.encode().unwrap();
+
+        let decoded = ScanError::decode(code.code, Some(data)).unwrap().unwrap();
+
+        assert_eq!(decoded, error);
+    }
 }

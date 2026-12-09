@@ -34,6 +34,8 @@ error: gitlab.example.com/crm/backend is already in project crm as repo crm-back
 
 A repo whose `origin` is a path on the machine, or that has none, has no remote, and only its path tells it apart. A repo without a remote gets the one its `origin` has when the daemon next starts; a remote that changes later stays as it was.
 
+`cy repo scan` describes a repo's stack, commands and CI before you set it up, and the daemon keeps the last [scan](/cloneyard/repo-scan) under the repo's remote.
+
 ## Clones
 
 A clone gets a checkout of one repo, which `--repo` names; in a project with one repo it can be left out.

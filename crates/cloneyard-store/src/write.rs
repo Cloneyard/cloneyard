@@ -23,6 +23,7 @@ pub(crate) enum Entity {
     Project,
     Repo,
     RepoPath,
+    RepoScan,
     Account,
     AccountDir,
     Clone,
@@ -35,6 +36,7 @@ impl Entity {
             Self::Project => "project",
             Self::Repo => "repo",
             Self::RepoPath => "repo_path",
+            Self::RepoScan => "repo_scan",
             Self::Account => "account",
             Self::AccountDir => "account_dir",
             Self::Clone => "clone",
@@ -45,7 +47,12 @@ impl Entity {
     /// The columns whose values, joined with `:`, are the entity's id in `change_log`.
     fn key(self) -> &'static [&'static str] {
         match self {
-            Self::Project | Self::Repo | Self::Account | Self::Clone | Self::Session => &["id"],
+            Self::Project
+            | Self::Repo
+            | Self::RepoScan
+            | Self::Account
+            | Self::Clone
+            | Self::Session => &["id"],
             Self::RepoPath => &["repo_id", "node_id"],
             Self::AccountDir => &["account_id", "node_id"],
         }

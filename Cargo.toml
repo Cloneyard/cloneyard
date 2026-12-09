@@ -16,6 +16,7 @@ cloneyard-holder = { path = "crates/cloneyard-holder" }
 cloneyard-provider-claude = { path = "crates/cloneyard-provider-claude" }
 cloneyard-rpc = { path = "crates/cloneyard-rpc" }
 cloneyard-sandbox = { path = "crates/cloneyard-sandbox" }
+cloneyard-scan = { path = "crates/cloneyard-scan" }
 cloneyard-store = { path = "crates/cloneyard-store" }
 schemars = "1.2.3"
 serde = { version = "1.0.229", features = ["derive"] }
