@@ -9,6 +9,7 @@ use crate::files::Files;
 use crate::git::Git;
 
 mod ci;
+mod code;
 mod commands;
 mod files;
 mod git;
@@ -37,6 +38,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
         stack: Capped::default(),
         commands: Capped::default(),
         ci: Ci::default(),
+        code: Capped::default(),
         agent_files: Vec::new(),
     };
     let Some(head) = git.head()? else {
@@ -52,6 +54,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
     scan.stack = stack::stack(&mut files)?;
     scan.commands = commands::commands(&mut files)?;
     scan.ci = ci::ci(&mut files)?;
+    scan.code = code::code(&mut files)?;
     Ok(Ok(scan))
 }
 

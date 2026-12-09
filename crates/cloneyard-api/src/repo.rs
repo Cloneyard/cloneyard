@@ -107,6 +107,8 @@ pub struct ScanResult {
     /// The install, test, lint and build commands, by the file they come from.
     pub commands: Capped<RepoCommand>,
     pub ci: Ci,
+    /// The source files per top-level directory, most lines first.
+    pub code: Capped<CodeDir>,
     /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
     pub agent_files: Vec<String>,
 }
@@ -195,4 +197,14 @@ pub struct Workflow {
     pub events: Vec<String>,
     /// The ids of its jobs.
     pub jobs: Capped<String>,
+}
+
+/// The source files in one top-level directory of a repo, or at its top level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CodeDir {
+    /// The directory, or `.` for the files at the top level.
+    pub dir: String,
+    /// Their lines that aren't blank.
+    pub lines: u64,
+    pub files: u64,
 }
