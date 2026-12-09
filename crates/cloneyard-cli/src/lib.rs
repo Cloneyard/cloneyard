@@ -19,6 +19,7 @@ mod hook;
 mod output;
 mod ping;
 mod project;
+mod property;
 mod repo;
 mod rpc;
 mod rules;
@@ -92,6 +93,11 @@ enum Command {
     },
     /// List the projects with the names, paths and remotes of their repos
     Projects,
+    /// Set the properties clones use: yours, a project's and a repo's
+    Prop {
+        #[command(subcommand)]
+        command: PropCommand,
+    },
     /// Add a repo to a project, or scan one
     Repo {
         #[command(subcommand)]
@@ -179,6 +185,24 @@ enum ProjectCommand {
         /// The name of the project, instead of the name of the repo's directory
         #[arg(long)]
         name: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum PropCommand {
+    /// Set a property of your profile, or of a project or a repo, and print what it is now
+    Set {
+        /// The property: install, test, lint, build, branch, account or allowed-accounts
+        key: String,
+        /// The value; allowed-accounts takes one or more
+        #[arg(required = true)]
+        values: Vec<String>,
+        /// Set the property of this project instead
+        #[arg(long)]
+        project: Option<String>,
+        /// Set the property of this repo in the project instead
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
     },
 }
 
@@ -292,6 +316,15 @@ pub fn run() -> ExitCode {
             command: ProjectCommand::Add { project, name },
         } => project::add(&project, name),
         Command::Projects => project::list(),
+        Command::Prop {
+            command:
+                PropCommand::Set {
+                    key,
+                    values,
+                    project,
+                    repo,
+                },
+        } => property::set(&key, values, project, repo),
         Command::Repo {
             command:
                 RepoCommand::Add {
