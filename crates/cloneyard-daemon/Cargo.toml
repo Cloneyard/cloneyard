@@ -27,6 +27,7 @@ ulid.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+rusqlite = "0.41.1"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt", "sync"] }
 

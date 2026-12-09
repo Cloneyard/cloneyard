@@ -7,6 +7,64 @@ use serde::{Deserialize, Serialize};
 use crate::layer::{LayerKind, REPO_WITHOUT_PROJECT};
 use crate::{ErrorCode, Method, MethodError};
 
+pub struct Show;
+
+impl Method for Show {
+    const NAME: &'static str = "property.show";
+    const SUMMARY: Option<&'static str> =
+        Some("Shows the properties of the profile, a project or a repo");
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Without params it resolves the profile's properties alone, with a project the project's on top of them, and with a project and one of its repos all three layers. A property the daemon can't read is left out.",
+    );
+    type Params = ShowParams;
+    type Result = Properties;
+    type Error = ShowError;
+}
+
+/// The layers to resolve: the profile's, a project's on top of it, and a repo's on top of both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(try_from = "ShowFields")]
+pub struct ShowParams {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+}
+
+// Its own type, as serde refuses a repo without its project only through `try_from`.
+#[derive(Deserialize, JsonSchema)]
+struct ShowFields {
+    /// The name of a project, whose layer goes on top of the profile's.
+    project: Option<String>,
+    /// The name of one of the project's repos, whose layer goes on top of the project's.
+    repo: Option<String>,
+}
+
+impl TryFrom<ShowFields> for ShowParams {
+    type Error = &'static str;
+
+    fn try_from(fields: ShowFields) -> Result<Self, Self::Error> {
+        let ShowFields { project, repo } = fields;
+        if project.is_none() && repo.is_some() {
+            return Err(REPO_WITHOUT_PROJECT);
+        }
+        Ok(Self { project, repo })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum ShowError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    #[error("no repo {name} in project {project}")]
+    UnknownRepo { project: String, name: String },
+}
+
+impl MethodError for ShowError {
+    // property.* has the codes 1600 to 1699.
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT, UNKNOWN_REPO];
+}
+
 pub struct Set;
 
 impl Method for Set {
@@ -14,7 +72,7 @@ impl Method for Set {
     const SUMMARY: Option<&'static str> =
         Some("Sets a property of the profile, a project or a repo");
     const DESCRIPTION: Option<&'static str> = Some(
-        "Checks the value against its key's type, then returns every property as the layers of the same project and repo resolve it.",
+        "Checks the value against its key's type, then returns every property as property.show gives it for the same project and repo.",
     );
     type Params = SetParams;
     type Result = Properties;
@@ -286,7 +344,6 @@ pub enum SetError {
 }
 
 impl MethodError for SetError {
-    // property.* has the codes 1600 to 1699.
     const ERRORS: &'static [ErrorCode] = &[
         UNKNOWN_PROJECT,
         UNKNOWN_REPO,

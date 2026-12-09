@@ -1,6 +1,8 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::layer::LayerKind;
-use cloneyard_api::property::{Key, Property, SetError, SetParams, Source, Value};
+use cloneyard_api::property::{
+    Key, Property, SetError, SetParams, ShowError, ShowParams, Source, Value,
+};
 use serde_json::{Value as Json, json};
 
 fn text(text: &str) -> Value {
@@ -270,5 +272,57 @@ fn each_error_of_property_set_decodes_from_its_code_and_data() {
         let decoded = SetError::decode(code.code, Some(data)).unwrap().unwrap();
 
         assert_eq!(decoded, error);
+    }
+}
+
+#[test]
+fn the_params_of_property_show_leave_out_the_layers_not_asked_for_and_refuse_a_repo_without_its_project()
+ {
+    let params = [
+        ShowParams::default(),
+        ShowParams {
+            project: Some("app".to_owned()),
+            repo: None,
+        },
+        ShowParams {
+            project: Some("app".to_owned()),
+            repo: Some("web".to_owned()),
+        },
+    ];
+
+    let error = serde_json::from_value::<ShowParams>(json!({"repo": "web"})).unwrap_err();
+
+    assert_eq!(
+        params.map(|params| serde_json::to_value(params).unwrap()),
+        [
+            json!({}),
+            json!({"project": "app"}),
+            json!({"project": "app", "repo": "web"}),
+        ]
+    );
+    assert_eq!(error.to_string(), "a repo needs its project");
+}
+
+#[test]
+fn each_error_of_property_show_has_the_code_of_property_set_for_the_same_error() {
+    let errors = [
+        ShowError::UnknownProject {
+            name: "app".to_owned(),
+        },
+        ShowError::UnknownRepo {
+            project: "app".to_owned(),
+            name: "web".to_owned(),
+        },
+    ];
+
+    for (error, set) in errors.iter().zip(set_errors()) {
+        let (code, data) = error.encode().unwrap();
+
+        assert_eq!(Some((code, data.clone())), set.encode());
+        assert_eq!(error.to_string(), set.to_string());
+        assert_eq!(
+            ShowError::decode(code.code, Some(data)).unwrap().unwrap(),
+            *error
+        );
     }
 }

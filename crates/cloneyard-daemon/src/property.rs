@@ -1,8 +1,26 @@
 use cloneyard_api::layer::LayerKind;
-use cloneyard_api::property::{Key, Properties, Property, SetError, SetParams, Source, Value};
+use cloneyard_api::property::{
+    Key, Properties, Property, SetError, SetParams, ShowError, ShowParams, Source, Value,
+};
 use cloneyard_store::{StoredProperty, UnknownLayer};
 
 use crate::node::Node;
+
+pub(crate) async fn show(
+    node: &Node,
+    params: ShowParams,
+) -> anyhow::Result<Result<Properties, ShowError>> {
+    let ShowParams { project, repo } = params;
+    Ok(node
+        .store
+        .properties(project, repo)
+        .await?
+        .map(properties)
+        .map_err(|unknown| match unknown {
+            UnknownLayer::Project { name } => ShowError::UnknownProject { name },
+            UnknownLayer::Repo { project, name } => ShowError::UnknownRepo { project, name },
+        }))
+}
 
 /// Sets a property after checking its key, its layer and its value, and gives every property as the same layers resolve it.
 pub(crate) async fn set(
@@ -115,7 +133,8 @@ mod tests {
     use cloneyard_api::account::Provider;
     use cloneyard_api::layer::LayerKind;
     use cloneyard_api::property::{
-        Key, Properties, Property, Set, SetError, SetParams, Source, Value,
+        Key, Properties, Property, Set, SetError, SetParams, Show, ShowError, ShowParams, Source,
+        Value,
     };
     use cloneyard_rpc::{ClientError, Error};
     use cloneyard_store::StoredProperty;
@@ -123,6 +142,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::resolve;
+    use crate::paths;
     use crate::router::tests::{TestClient, connect, new_repo, open_node};
 
     fn stored(kind: LayerKind, name: Option<&str>, key: &str, value: &str) -> StoredProperty {
@@ -167,6 +187,13 @@ mod tests {
         }
     }
 
+    fn show(project: Option<&str>, repo: Option<&str>) -> ShowParams {
+        ShowParams {
+            project: project.map(str::to_owned),
+            repo: repo.map(str::to_owned),
+        }
+    }
+
     async fn client(dir: &TempDir) -> TestClient {
         let node = open_node(dir).await;
         node.store
@@ -187,6 +214,13 @@ mod tests {
                 .unwrap();
         }
         connect(node)
+    }
+
+    fn rpc_error<E: std::fmt::Debug>(result: Result<Properties, ClientError<E>>) -> Error {
+        match result {
+            Err(ClientError::Rpc(error)) => error,
+            other => panic!("expected an error of JSON-RPC, got {other:?}"),
+        }
     }
 
     async fn set_error(client: &mut TestClient, params: SetParams) -> SetError {
@@ -502,23 +536,144 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn shows_every_key_as_the_layers_asked_for_resolve_it() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+        for (project, repo, key, value) in [
+            (None, None, "test", "make test"),
+            (Some("app"), None, "test", "npm test"),
+            (Some("app"), None, "install", "npm ci"),
+            (Some("app"), Some("web"), "test", "cargo test"),
+        ] {
+            client
+                .request::<Set>(set(project, repo, key, text(value)))
+                .await
+                .unwrap();
+        }
+
+        let mut tests = Vec::new();
+        for params in [
+            show(None, None),
+            show(Some("app"), None),
+            show(Some("app"), Some("web")),
+        ] {
+            let properties = client.request::<Show>(params).await.unwrap().properties;
+            assert_eq!(properties.len(), Key::ALL.len());
+            tests.push((of(&properties, Key::Test), of(&properties, Key::Install).1));
+        }
+
+        assert_eq!(
+            tests,
+            [
+                (
+                    (
+                        Some(text("make test")),
+                        Some(source(LayerKind::Profile, None))
+                    ),
+                    None
+                ),
+                (
+                    (
+                        Some(text("npm test")),
+                        Some(source(LayerKind::Project, Some("app")))
+                    ),
+                    Some(source(LayerKind::Project, Some("app")))
+                ),
+                (
+                    (
+                        Some(text("cargo test")),
+                        Some(source(LayerKind::Repo, Some("web")))
+                    ),
+                    Some(source(LayerKind::Project, Some("app")))
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn show_names_the_project_or_the_repo_it_does_not_know() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+
+        let mut errors = Vec::new();
+        for params in [show(Some("crm"), None), show(Some("app"), Some("api"))] {
+            match client.request::<Show>(params).await {
+                Err(ClientError::Method(error)) => errors.push(error),
+                other => panic!("expected an error of property.show, got {other:?}"),
+            }
+        }
+
+        assert_eq!(
+            errors,
+            [
+                ShowError::UnknownProject {
+                    name: "crm".to_owned()
+                },
+                ShowError::UnknownRepo {
+                    project: "app".to_owned(),
+                    name: "api".to_owned()
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_row_the_daemon_cannot_read_leaves_show_and_set_working_without_it() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+        client
+            .request::<Set>(set(None, None, "test", text("cargo test")))
+            .await
+            .unwrap();
+        let database = rusqlite::Connection::open(paths::database(dir.path())).unwrap();
+        for (id, key, value) in [
+            ("01K9Z3V6Y8Q2N5M7P4R1T0W3Y0", "budget", "2000"),
+            ("01K9Z3V6Y8Q2N5M7P4R1T0W3Y1", "branch", "-x"),
+        ] {
+            database
+                .execute(
+                    "INSERT INTO property (id, key, value) VALUES (?1, ?2, ?3)",
+                    (id, key, value),
+                )
+                .unwrap();
+        }
+
+        let shown = client.request::<Show>(show(None, None)).await.unwrap();
+        let set = client
+            .request::<Set>(set(None, None, "lint", text("cargo clippy")))
+            .await
+            .unwrap();
+
+        assert_eq!(shown.properties.len(), Key::ALL.len());
+        assert_eq!(
+            of(&shown.properties, Key::Test),
+            (
+                Some(text("cargo test")),
+                Some(source(LayerKind::Profile, None))
+            )
+        );
+        assert_eq!(of(&shown.properties, Key::Branch), (None, None));
+        assert_eq!(of(&set.properties, Key::Lint).0, Some(text("cargo clippy")));
+    }
+
+    #[tokio::test]
     async fn refuses_a_repo_without_its_project_as_invalid() {
         let dir = TempDir::new().unwrap();
         let mut client = client(&dir).await;
 
-        let result = client
+        let shown = client.request::<Show>(show(None, Some("web"))).await;
+        let set = client
             .request::<Set>(set(None, Some("web"), "test", text("npm test")))
             .await;
 
-        match result {
-            Err(ClientError::Rpc(error)) => assert_eq!(
+        for error in [rpc_error(shown), rpc_error(set)] {
+            assert_eq!(
                 (error.code, error.data),
                 (
                     Error::INVALID_PARAMS,
                     Some(json!("a repo needs its project"))
                 )
-            ),
-            other => panic!("expected invalid params, got {other:?}"),
+            );
         }
     }
 }

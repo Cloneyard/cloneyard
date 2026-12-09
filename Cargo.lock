@@ -256,6 +256,7 @@ dependencies = [
  "cloneyard-sandbox",
  "cloneyard-scan",
  "cloneyard-store",
+ "rusqlite",
  "rustix",
  "serde",
  "serde_json",

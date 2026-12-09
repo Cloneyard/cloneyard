@@ -1,11 +1,11 @@
 use anyhow::Context as _;
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::property::{Key, Value};
-use rusqlite::params_from_iter;
+use rusqlite::{Connection, params_from_iter};
 use serde_json::json;
 use ulid::Ulid;
 
-use crate::layer::{Layer, UnknownLayer, first_in_write, layers};
+use crate::layer::{Layer, UnknownLayer, first, first_in_write, layers};
 use crate::store::Store;
 use crate::write::{Changes, Entity};
 
@@ -21,6 +21,29 @@ pub struct StoredProperty {
 }
 
 impl Store {
+    /// The properties that the profile, project `project` when one is given, and its repo `repo` when that is given too set, layer by layer from the profile's, or which of the two names no project or repo has.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read.
+    pub async fn properties(
+        &self,
+        project: Option<String>,
+        repo: Option<String>,
+    ) -> anyhow::Result<Result<Vec<StoredProperty>, UnknownLayer>> {
+        self.call(move |connection| {
+            match layers(|sql, params| first(connection, sql, params), project, repo)? {
+                Ok(layers) => Ok(Ok(read(
+                    |sql, params| pairs(connection, sql, params),
+                    layers,
+                )?)),
+                Err(unknown) => Ok(Err(unknown)),
+            }
+        })
+        .await
+        .context("cannot read the properties")
+    }
+
     /// Sets property `key` of repo `repo` in project `project`, of the project when no repo is given, or of the profile when no project is either, to `value`, and gives the properties that the profile, the project and the repo named set, layer by layer; or writes nothing and gives which of the two names no project or repo has.
     ///
     /// # Errors
@@ -57,7 +80,10 @@ impl Store {
                 fields.push(("value", json!(value)));
                 changes.insert(Entity::Property, &fields)?;
             }
-            Ok(Ok(read(changes, layers)?))
+            Ok(Ok(read(
+                |sql, params| pairs_in_write(changes, sql, params),
+                layers,
+            )?))
         })
         .await
         .with_context(|| format!("cannot set property {key}"))
@@ -75,15 +101,17 @@ fn row_of(changes: &Changes<'_>, layer: &Layer, key: Key) -> rusqlite::Result<Op
     first_in_write(changes, &sql, &params)
 }
 
-/// The properties that `layers` set, layer by layer.
-fn read(changes: &Changes<'_>, layers: Vec<Layer>) -> rusqlite::Result<Vec<StoredProperty>> {
+/// The properties that `layers` set, layer by layer; `pairs` gives the first two columns of the rows of a query.
+fn read(
+    pairs: impl Fn(&str, &[&str]) -> rusqlite::Result<Vec<(String, String)>>,
+    layers: Vec<Layer>,
+) -> rusqlite::Result<Vec<StoredProperty>> {
     let mut stored = Vec::new();
     for layer in layers {
         let (condition, params) = layer.row();
-        let rows: Vec<(String, String)> = changes.query_rows(
+        let rows = pairs(
             &format!("SELECT key, value FROM property WHERE {condition} ORDER BY key"),
-            params_from_iter(params),
-            |row| Ok((row.get(0)?, row.get(1)?)),
+            &params,
         )?;
         stored.extend(rows.into_iter().map(|(key, value)| StoredProperty {
             kind: layer.kind,
@@ -93,6 +121,31 @@ fn read(changes: &Changes<'_>, layers: Vec<Layer>) -> rusqlite::Result<Vec<Store
         }));
     }
     Ok(stored)
+}
+
+/// The first two columns of the rows of a query.
+fn pairs(
+    connection: &Connection,
+    sql: &str,
+    params: &[&str],
+) -> rusqlite::Result<Vec<(String, String)>> {
+    connection
+        .prepare(sql)?
+        .query_map(params_from_iter(params), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect()
+}
+
+/// `pairs` inside a write.
+fn pairs_in_write(
+    changes: &Changes<'_>,
+    sql: &str,
+    params: &[&str],
+) -> rusqlite::Result<Vec<(String, String)>> {
+    changes.query_rows(sql, params_from_iter(params), |row| {
+        Ok((row.get(0)?, row.get(1)?))
+    })
 }
 
 #[cfg(test)]
@@ -226,34 +279,89 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_property_set_is_there_after_reopening() {
+    async fn reads_the_properties_of_the_layers_asked_for_also_after_reopening() {
         let dir = TempDir::new().unwrap();
         let (store, ..) = with_app(&dir).await;
-        store
-            .set_property(Some("app".to_owned()), None, Key::Branch, text("main"))
+        for (project, repo, key, value) in [
+            (None, None, Key::Test, "make test"),
+            (Some("app"), None, Key::Branch, "main"),
+            (Some("app"), Some("web"), Key::Test, "cargo test"),
+            (Some("app"), Some("web"), Key::Lint, "cargo clippy"),
+        ] {
+            store
+                .set_property(
+                    project.map(str::to_owned),
+                    repo.map(str::to_owned),
+                    key,
+                    text(value),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        drop(store);
+        let store = open(&dir).await;
+
+        let profile = store.properties(None, None).await.unwrap().unwrap();
+        let project = store
+            .properties(Some("app".to_owned()), None)
             .await
             .unwrap()
             .unwrap();
-        drop(store);
-
-        let after = open(&dir)
-            .await
-            .set_property(
-                Some("app".to_owned()),
-                Some("web".to_owned()),
-                Key::Lint,
-                text("cargo clippy"),
-            )
+        let repo = store
+            .properties(Some("app".to_owned()), Some("web".to_owned()))
             .await
             .unwrap()
+            .unwrap();
+
+        let all = [
+            stored(LayerKind::Profile, None, "test", "make test"),
+            stored(LayerKind::Project, Some("app"), "branch", "main"),
+            stored(LayerKind::Repo, Some("web"), "lint", "cargo clippy"),
+            stored(LayerKind::Repo, Some("web"), "test", "cargo test"),
+        ];
+        assert_eq!(profile, all[..1]);
+        assert_eq!(project, all[..2]);
+        assert_eq!(repo, all);
+    }
+
+    #[tokio::test]
+    async fn reads_a_row_as_it_is_stored_also_with_a_key_it_has_no_type_for() {
+        let dir = TempDir::new().unwrap();
+        let (store, ..) = with_app(&dir).await;
+        insert(&sql(&dir), None, None, "budget").unwrap();
+
+        let profile = store.properties(None, None).await.unwrap().unwrap();
+
+        assert_eq!(profile, [stored(LayerKind::Profile, None, "budget", "x")]);
+    }
+
+    #[tokio::test]
+    async fn names_the_project_or_the_repo_whose_properties_it_does_not_know() {
+        let dir = TempDir::new().unwrap();
+        let (store, ..) = with_app(&dir).await;
+
+        let project = store
+            .properties(Some("crm".to_owned()), None)
+            .await
+            .unwrap();
+        let repo = store
+            .properties(Some("app".to_owned()), Some("api".to_owned()))
+            .await
             .unwrap();
 
         assert_eq!(
-            after,
-            [
-                stored(LayerKind::Project, Some("app"), "branch", "main"),
-                stored(LayerKind::Repo, Some("web"), "lint", "cargo clippy"),
-            ]
+            project,
+            Err(UnknownLayer::Project {
+                name: "crm".to_owned()
+            })
+        );
+        assert_eq!(
+            repo,
+            Err(UnknownLayer::Repo {
+                project: "app".to_owned(),
+                name: "api".to_owned()
+            })
         );
     }
 

@@ -59,6 +59,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "rules.show",
             "rules.set",
             "property.set",
+            "property.show",
             "account.add",
             "account.list",
             "clone.run",
@@ -86,6 +87,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "rules.show",
             "rules.set",
             "property.set",
+            "property.show",
             "account.add",
             "clone.run",
             "clone.show",
@@ -328,6 +330,41 @@ fn describes_property_set_with_its_params_its_result_and_its_errors() {
             "branch",
             "account",
             "allowed-accounts"
+        ]
+    );
+}
+
+#[test]
+fn describes_property_show_with_its_params_its_result_and_its_errors() {
+    let document = document();
+    let show = method(&document, "property.show");
+
+    let params: Vec<(&Value, &Value)> = show["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|param| (&param["name"], &param["required"]))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            (&json!("project"), &Value::Null),
+            (&json!("repo"), &Value::Null),
+        ]
+    );
+    assert_eq!(
+        show["result"]["schema"],
+        json!({"$ref": "#/components/schemas/Properties"})
+    );
+    assert_eq!(
+        errors(&document, "property.show"),
+        [
+            (json!(1600), json!("No such project"), json!(["name"])),
+            (
+                json!(1601),
+                json!("No such repo in the project"),
+                json!(["project", "name"])
+            ),
         ]
     );
 }
