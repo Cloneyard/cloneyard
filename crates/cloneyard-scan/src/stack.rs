@@ -20,18 +20,25 @@ const KINDS: [(&str, &str); 5] = [
 
 /// The manifests at the top level and one directory down, top level first, each by path.
 pub(crate) fn stack(files: &mut Files<'_>) -> anyhow::Result<Capped<Manifest>> {
-    let mut paths: Vec<String> = files
-        .paths()
-        .into_iter()
-        .filter(|path| path.matches('/').count() <= 1 && language(path).is_some())
-        .collect();
-    paths.sort_by_key(|path| (path.contains('/'), path.clone()));
     let mut manifests = Vec::new();
-    for path in paths {
+    for path in near_top(files, |name| language(name).is_some()) {
         let text = files.text(&path)?.unwrap_or_default();
         manifests.push(manifest(&path, &text));
     }
     Ok(capped(manifests, MANIFESTS))
+}
+
+/// The paths at the top level and one directory down whose file names `wanted` takes, top level first, each by path.
+pub(crate) fn near_top(files: &Files<'_>, wanted: impl Fn(&str) -> bool) -> Vec<String> {
+    let mut paths: Vec<String> = files
+        .paths()
+        .into_iter()
+        .filter(|path| {
+            path.matches('/').count() <= 1 && wanted(path.rsplit('/').next().unwrap_or(path))
+        })
+        .collect();
+    paths.sort_by_key(|path| (path.contains('/'), path.clone()));
+    paths
 }
 
 fn language(path: &str) -> Option<&'static str> {

@@ -317,3 +317,33 @@ fn never_reads_a_symlinked_manifest_or_one_over_a_mebibyte() {
     assert_eq!(manifest.path, "web/package.json");
     assert_eq!(manifest.dependencies.items, Vec::<String>::new());
 }
+
+#[test]
+fn finds_the_commands_without_running_a_target_or_script() {
+    let dir = TempDir::new().unwrap();
+    let ran = dir.path().join("ran");
+    let ran = ran.to_str().unwrap();
+    let makefile = format!("NOW := $(shell touch {ran}-shell)\ntest:\n\ttouch {ran}-make\n");
+    let package =
+        format!(r#"{{"scripts": {{"preinstall": "touch {ran}-npm", "lint": "touch {ran}-npm"}}}}"#);
+    let path = repo(
+        &dir.path().join("app"),
+        &[("Makefile", &makefile), ("package.json", &package)],
+    );
+
+    let commands: Vec<String> = scan(&path)
+        .unwrap()
+        .unwrap()
+        .commands
+        .items
+        .into_iter()
+        .map(|command| command.command)
+        .collect();
+
+    assert_eq!(commands, ["make test", "npm install", "npm run lint"]);
+    let left: Vec<_> = fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["app"]);
+}

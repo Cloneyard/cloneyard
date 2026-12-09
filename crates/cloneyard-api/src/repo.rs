@@ -104,6 +104,8 @@ pub struct ScanResult {
     pub history: History,
     /// The manifests at the top level and one directory down, top level first.
     pub stack: Capped<Manifest>,
+    /// The install, test, lint and build commands, by the file they come from.
+    pub commands: Capped<RepoCommand>,
     /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
     pub agent_files: Vec<String>,
 }
@@ -149,4 +151,25 @@ pub struct Manifest {
     pub members: Capped<String>,
     /// The names of its direct dependencies, without dev ones, path ones, `php` and `ext-*`, sorted.
     pub dependencies: Capped<String>,
+}
+
+/// A command of a repo, from the tool its manifest belongs to or from a script, recipe or target that names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoCommand {
+    pub kind: CommandKind,
+    /// As you would type it, such as `cargo test` or `npm run lint`.
+    pub command: String,
+    /// The file the command comes from, such as `Cargo.toml` or `Makefile`.
+    pub source: String,
+}
+
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum CommandKind {
+    Install,
+    Test,
+    Lint,
+    Build,
 }

@@ -8,6 +8,7 @@ use cloneyard_api::repo::{Capped, History, ScanResult};
 use crate::files::Files;
 use crate::git::Git;
 
+mod commands;
 mod files;
 mod git;
 mod stack;
@@ -33,6 +34,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
         branch,
         history: History::default(),
         stack: Capped::default(),
+        commands: Capped::default(),
         agent_files: Vec::new(),
     };
     let Some(head) = git.head()? else {
@@ -46,6 +48,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
     let mut files = Files::new(git.tree()?, git.blobs()?);
     scan.agent_files = agent_files(&files);
     scan.stack = stack::stack(&mut files)?;
+    scan.commands = commands::commands(&mut files)?;
     Ok(Ok(scan))
 }
 
