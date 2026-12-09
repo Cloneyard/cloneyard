@@ -1,13 +1,14 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Output, Stdio};
 
 use anyhow::{Context as _, bail};
 use cloneyard_api::repo::History;
 
-use crate::files::Entry;
+use crate::files::{Entry, Read};
 
 /// A repo's git directory, which every command reads with fetching, hooks and `core.fsmonitor` off.
 pub(crate) struct Git {
@@ -154,17 +155,83 @@ impl Git {
                 let (meta, path) = text
                     .split_once('\t')
                     .with_context(|| format!("invalid entry of git ls-tree: {text:?}"))?;
-                if meta.split_whitespace().count() != 4 {
+                let mut meta = meta.split_whitespace();
+                let (Some(mode), Some(_), Some(id), Some(size)) =
+                    (meta.next(), meta.next(), meta.next(), meta.next())
+                else {
                     bail!("invalid entry of git ls-tree: {text:?}");
-                }
+                };
                 Ok(Entry {
                     path: path.to_owned(),
+                    id: id.to_owned(),
+                    size: size.parse().ok(),
+                    // A symlink's content is its target, and a submodule is a commit of another repo.
+                    regular: mode == "100644" || mode == "100755",
                 })
             })
             .collect()
+    }
+
+    /// One `git cat-file --batch` that gives objects one at a time.
+    pub(crate) fn blobs(&self) -> anyhow::Result<Blobs> {
+        let mut child = self
+            .command()
+            .args(["cat-file", "--batch"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .with_context(|| format!("cannot run git in {}", self.dir.display()))?;
+        let stdin = child.stdin.take().context("git cat-file has no stdin")?;
+        let stdout = child.stdout.take().context("git cat-file has no stdout")?;
+        Ok(Blobs {
+            stdin: Some(stdin),
+            stdout: BufReader::new(stdout),
+            child,
+        })
     }
 }
 
 fn line(output: &[u8]) -> String {
     String::from_utf8_lossy(output).trim_end().to_owned()
+}
+
+/// A running `git cat-file --batch`.
+pub(crate) struct Blobs {
+    stdin: Option<ChildStdin>,
+    stdout: BufReader<ChildStdout>,
+    child: Child,
+}
+
+impl Read for Blobs {
+    fn read(&mut self, id: &str) -> anyhow::Result<Vec<u8>> {
+        let stdin = self.stdin.as_mut().context("git cat-file has ended")?;
+        writeln!(stdin, "{id}")
+            .and_then(|()| stdin.flush())
+            .context("cannot write to git cat-file")?;
+        let mut header = String::new();
+        self.stdout
+            .read_line(&mut header)
+            .context("cannot read from git cat-file")?;
+        let size: usize = header
+            .trim_end()
+            .rsplit(' ')
+            .next()
+            .and_then(|size| size.parse().ok())
+            .with_context(|| format!("cannot read object {id}: {}", header.trim_end()))?;
+        let mut content = vec![0; size + 1];
+        self.stdout
+            .read_exact(&mut content)
+            .context("cannot read from git cat-file")?;
+        content.pop();
+        Ok(content)
+    }
+}
+
+impl Drop for Blobs {
+    // Closing its stdin ends git cat-file.
+    fn drop(&mut self) {
+        self.stdin = None;
+        let _ = self.child.wait();
+    }
 }

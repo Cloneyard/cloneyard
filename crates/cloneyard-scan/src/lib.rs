@@ -3,13 +3,14 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use cloneyard_api::repo::{History, ScanResult};
+use cloneyard_api::repo::{Capped, History, ScanResult};
 
 use crate::files::Files;
 use crate::git::Git;
 
 mod files;
 mod git;
+mod stack;
 
 /// The repo's last commit lacks some of its files, as a partial clone without them does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
         head: None,
         branch,
         history: History::default(),
+        stack: Capped::default(),
         agent_files: Vec::new(),
     };
     let Some(head) = git.head()? else {
@@ -41,9 +43,17 @@ pub fn scan(path: &Path) -> anyhow::Result<Result<ScanResult, FilesMissing>> {
     }
     scan.head = Some(head);
     scan.history = git.history()?;
-    let files = Files::new(git.tree()?);
+    let mut files = Files::new(git.tree()?, git.blobs()?);
     scan.agent_files = agent_files(&files);
+    scan.stack = stack::stack(&mut files)?;
     Ok(Ok(scan))
+}
+
+/// The first `cap` of `items`, with how many more there are.
+pub(crate) fn capped<T>(mut items: Vec<T>, cap: usize) -> Capped<T> {
+    let more = items.len().saturating_sub(cap) as u64;
+    items.truncate(cap);
+    Capped { items, more }
 }
 
 fn now() -> i64 {
@@ -54,7 +64,7 @@ fn now() -> i64 {
         })
 }
 
-fn agent_files(files: &Files) -> Vec<String> {
+fn agent_files(files: &Files<'_>) -> Vec<String> {
     let mut found: Vec<String> = ["CLAUDE.md", "AGENTS.md"]
         .into_iter()
         .filter(|path| files.has(path))
@@ -73,7 +83,11 @@ mod tests {
 
     #[test]
     fn the_agent_files_are_those_at_the_top_level() {
-        let files = files(&["AGENTS.md", ".claude/settings.json", "docs/CLAUDE.md"]);
+        let files = files(&[
+            ("AGENTS.md", ""),
+            (".claude/settings.json", "{}"),
+            ("docs/CLAUDE.md", ""),
+        ]);
 
         assert_eq!(agent_files(&files), ["AGENTS.md", ".claude/"]);
     }

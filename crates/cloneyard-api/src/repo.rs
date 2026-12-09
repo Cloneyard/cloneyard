@@ -102,6 +102,8 @@ pub struct ScanResult {
     /// The branch `HEAD` is on, or null when it is detached.
     pub branch: Option<String>,
     pub history: History,
+    /// The manifests at the top level and one directory down, top level first.
+    pub stack: Capped<Manifest>,
     /// Which of `CLAUDE.md`, `AGENTS.md` and `.claude/` the commit has at its top level.
     pub agent_files: Vec<String>,
 }
@@ -116,4 +118,35 @@ pub struct History {
     pub authors: u64,
     /// Whether the repo is shallow, so its history is cut short.
     pub shallow: bool,
+}
+
+/// The first items of a list, with how many more it has.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Capped<T> {
+    pub items: Vec<T>,
+    /// The items left out.
+    pub more: u64,
+}
+
+impl<T> Default for Capped<T> {
+    fn default() -> Self {
+        Self {
+            items: Vec::new(),
+            more: 0,
+        }
+    }
+}
+
+/// A manifest of a language's package manager, such as `Cargo.toml` or `package.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Manifest {
+    pub path: String,
+    /// `Rust`, `PHP`, `JavaScript`, `Go` or `Python`.
+    pub language: String,
+    /// What the manifest asks of its language, as it writes it, such as `1.85`, `edition 2024`, `^8.2`, `node >=20` or `>=3.11`.
+    pub version: Option<String>,
+    /// The members of a workspace, as its manifest writes them, such as `crates/*`.
+    pub members: Capped<String>,
+    /// The names of its direct dependencies, without dev ones, path ones, `php` and `ext-*`, sorted.
+    pub dependencies: Capped<String>,
 }

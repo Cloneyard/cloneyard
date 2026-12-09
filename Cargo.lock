@@ -326,7 +326,9 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "cloneyard-api",
+ "serde_json",
  "tempfile",
+ "toml",
 ]
 
 [[package]]

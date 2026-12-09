@@ -270,3 +270,50 @@ fn names_the_path_outside_a_git_repo() {
         "{error}"
     );
 }
+
+#[test]
+fn reads_the_manifests_of_the_commit_and_not_of_the_working_tree() {
+    let dir = TempDir::new().unwrap();
+    let path = repo(
+        &dir.path().join("app"),
+        &[("Cargo.toml", "[dependencies]\ntokio = \"1\"\n")],
+    );
+    fs::write(path.join("Cargo.toml"), "[dependencies]\nserde = \"1\"\n").unwrap();
+    fs::write(path.join("go.mod"), "module app\n").unwrap();
+
+    let stack = scan(&path).unwrap().unwrap().stack;
+
+    let [manifest] = stack.items.as_slice() else {
+        panic!("{stack:?}");
+    };
+    assert_eq!(
+        (
+            manifest.path.as_str(),
+            manifest.dependencies.items.as_slice()
+        ),
+        ("Cargo.toml", ["tokio".to_owned()].as_slice())
+    );
+}
+
+#[test]
+fn never_reads_a_symlinked_manifest_or_one_over_a_mebibyte() {
+    let dir = TempDir::new().unwrap();
+    let outside = dir.path().join("Cargo.toml");
+    fs::write(&outside, "[dependencies]\nsecret = \"1\"\n").unwrap();
+    let path = dir.path().join("app");
+    fs::create_dir_all(path.join("web")).unwrap();
+    symlink(&outside, path.join("Cargo.toml")).unwrap();
+    let large = format!(
+        "{{\"dependencies\": {{\"react\": \"19\"}}, \"padding\": \"{}\"}}",
+        "a".repeat(1024 * 1024)
+    );
+    let path = repo(&path, &[("web/package.json", &large)]);
+
+    let stack = scan(&path).unwrap().unwrap().stack;
+
+    let [manifest] = stack.items.as_slice() else {
+        panic!("{stack:?}");
+    };
+    assert_eq!(manifest.path, "web/package.json");
+    assert_eq!(manifest.dependencies.items, Vec::<String>::new());
+}
