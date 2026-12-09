@@ -5,9 +5,9 @@ use toml::{Table, Value as Toml};
 use crate::capped;
 use crate::files::Files;
 
-const MANIFESTS: usize = 8;
-const DEPENDENCIES: usize = 10;
-const MEMBERS: usize = 5;
+const MANIFESTS: usize = 6;
+const DEPENDENCIES: usize = 8;
+const MEMBERS: usize = 3;
 
 /// The manifest files and the language of each.
 const KINDS: [(&str, &str); 5] = [
@@ -418,7 +418,7 @@ local = { path = "../local" }
 
         let dependencies = manifest("Cargo.toml", &text).dependencies;
 
-        assert_eq!((dependencies.items.len(), dependencies.more), (10, 3));
+        assert_eq!((dependencies.items.len(), dependencies.more), (8, 5));
     }
 
     #[test]

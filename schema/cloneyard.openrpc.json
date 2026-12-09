@@ -1560,13 +1560,13 @@
                 "$ref": "#/components/schemas/Capped_string"
               }
             ],
-            "description": "Its `##` headings outside code blocks, cut to 50 characters; none for a changelog."
+            "description": "Its `##` headings outside code blocks, cut to 40 characters; none for a changelog."
           },
           "path": {
             "type": "string"
           },
           "title": {
-            "description": "Its first `#` heading, or the `title` of its front matter.",
+            "description": "The `title` of its front matter, or else its first `#` heading, cut to 40 characters.",
             "type": [
               "string",
               "null"

@@ -5,9 +5,9 @@ use cloneyard_api::repo::{Capped, Doc};
 use crate::files::Files;
 use crate::{capped, cut};
 
-const DOCS: usize = 12;
-const HEADINGS: usize = 5;
-const HEADING_CHARS: usize = 50;
+const DOCS: usize = 10;
+const HEADINGS: usize = 3;
+const HEADING_CHARS: usize = 40;
 
 /// The Markdown files outside dot-directories: those at the top level, then those in `docs/`, then the rest, each by path.
 pub(crate) fn docs(files: &mut Files<'_>) -> anyhow::Result<Capped<Doc>> {
@@ -49,7 +49,7 @@ pub(crate) fn doc(path: &str, text: &str) -> Doc {
                 break;
             }
             if let Some(value) = line.strip_prefix("title:") {
-                title = Some(value.trim().trim_matches(['"', '\'']).to_owned());
+                title = Some(cut(value.trim().trim_matches(['"', '\'']), HEADING_CHARS));
             }
         }
     }
@@ -75,7 +75,7 @@ pub(crate) fn doc(path: &str, text: &str) -> Doc {
             continue;
         }
         if let Some(heading) = line.strip_prefix("# ") {
-            title.get_or_insert_with(|| text_of(heading));
+            title.get_or_insert_with(|| cut(&text_of(heading), HEADING_CHARS));
         } else if let Some(heading) = line.strip_prefix("## ")
             && !changelog
         {
@@ -146,7 +146,7 @@ Text.
     }
 
     #[test]
-    fn caps_the_headings_and_cuts_each_to_50_characters() {
+    fn caps_the_headings_and_cuts_each_to_40_characters() {
         let text = format!(
             "## {}\n## b\n## c\n## d\n## e\n## f\n## g\n",
             "a".repeat(60)
@@ -154,8 +154,8 @@ Text.
 
         let headings = doc("README.md", &text).headings;
 
-        assert_eq!((headings.items.len(), headings.more), (5, 2));
-        assert_eq!(headings.items[0].chars().count(), 50);
+        assert_eq!((headings.items.len(), headings.more), (3, 4));
+        assert_eq!(headings.items[0].chars().count(), 40);
     }
 
     #[test]

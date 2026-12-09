@@ -234,6 +234,7 @@ dependencies = [
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
+ "cloneyard-scan",
  "pty-process",
  "rustix",
  "serde_json",

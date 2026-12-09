@@ -5,7 +5,7 @@ use cloneyard_api::repo::{Capped, CodeDir};
 use crate::capped;
 use crate::files::Files;
 
-const DIRS: usize = 10;
+const DIRS: usize = 8;
 
 /// The extensions of source files; docs, data and lock files don't count.
 const SOURCE: &[&str] = &[

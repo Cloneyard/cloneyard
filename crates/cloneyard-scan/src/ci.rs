@@ -6,9 +6,9 @@ use yaml_rust2::{Yaml, YamlLoader};
 use crate::files::Files;
 use crate::{capped, cut};
 
-const WORKFLOWS: usize = 6;
+const WORKFLOWS: usize = 5;
 const JOBS: usize = 6;
-const RUNS: usize = 10;
+const RUNS: usize = 8;
 const RUN_CHARS: usize = 80;
 
 const WORKFLOW_DIRS: [&str; 3] = [

@@ -272,8 +272,8 @@ pub struct Licence {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Doc {
     pub path: String,
-    /// Its first `#` heading, or the `title` of its front matter.
+    /// The `title` of its front matter, or else its first `#` heading, cut to 40 characters.
     pub title: Option<String>,
-    /// Its `##` headings outside code blocks, cut to 50 characters; none for a changelog.
+    /// Its `##` headings outside code blocks, cut to 40 characters; none for a changelog.
     pub headings: Capped<String>,
 }

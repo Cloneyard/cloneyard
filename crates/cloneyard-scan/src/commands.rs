@@ -5,7 +5,7 @@ use crate::capped;
 use crate::files::Files;
 use crate::stack::near_top;
 
-const COMMANDS: usize = 16;
+const COMMANDS: usize = 12;
 
 /// The names of scripts, recipes and targets that count as each kind of command.
 const NAMES: [(CommandKind, &[&str]); 4] = [
@@ -347,6 +347,6 @@ release:
 
         let capped = commands(&mut files).unwrap();
 
-        assert_eq!((capped.items.len(), capped.more), (16, 2));
+        assert_eq!((capped.items.len(), capped.more), (12, 6));
     }
 }
