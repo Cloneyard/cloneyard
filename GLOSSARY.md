@@ -13,7 +13,7 @@ The long-running Cloneyard process on a node, which clients reach only through i
 _Avoid_: server, service, core
 
 **Project**:
-A group of repos worked on together, which share settings and one privacy boundary; a single repository is a project with one repo.
+A group of repos worked on together, which share rules and properties and one privacy boundary; a single repository is a project with one repo.
 _Avoid_: workspace, system, monorepo
 
 **Repo**:
@@ -97,13 +97,17 @@ A clone's work on one message, from the message to the result its provider repor
 _Avoid_: step, run, request
 
 **Profile**:
-What is yours in every project, as opposed to a project's or a repo's; for now, your rules.
+What is yours in every project, as opposed to a project's or a repo's: your rules and properties.
 _Avoid_: global, user settings
 
 **Rules**:
 Text you give Cloneyard for its clones to follow, in three layers: your profile's, a project's and a repo's.
 _Avoid_: instructions, prompt
 
+**Property**:
+A named value of your profile, a project or a repo that clones use, such as a repo's test command or a project's default account; a repo takes its project's value and a project your profile's unless it sets its own.
+_Avoid_: config, setting, option
+
 **Briefing**:
-The text a clone starts with, which the daemon compiles from the rules of the profile, the clone's project and its repo.
+The text a clone starts with, which the daemon compiles from its repo's commands and the rules of the profile, the clone's project and its repo.
 _Avoid_: context, system prompt
