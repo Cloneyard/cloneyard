@@ -96,6 +96,12 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
             project: "app".to_owned(),
         }
         .encode(),
+        RunError::AccountNotAllowed {
+            project: "app".to_owned(),
+            account: "work".to_owned(),
+            allowed: vec!["personal".to_owned(), "ci".to_owned()],
+        }
+        .encode(),
     ]
     .into_iter()
     .map(|encoded| {
@@ -121,6 +127,10 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
                 json!({"project": "crm", "repos": ["crm-backend", "crm-frontend"]})
             ),
             (1213, json!({"project": "app"})),
+            (
+                1214,
+                json!({"project": "app", "account": "work", "allowed": ["personal", "ci"]})
+            ),
         ]
     );
 }
@@ -232,6 +242,12 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             project: "app".to_owned(),
         }
         .to_string(),
+        RunError::AccountNotAllowed {
+            project: "app".to_owned(),
+            account: "work".to_owned(),
+            allowed: vec!["personal".to_owned(), "ci".to_owned()],
+        }
+        .to_string(),
         StopError::UnknownClone { handle }.to_string(),
         StopError::NotRunning {
             handle,
@@ -279,6 +295,7 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             "project crm has several repos, pick one: crm-backend, crm-frontend",
             "project app has no default account; name one, \
              or set the account property of the project or your profile",
+            "project app doesn't allow account work; it allows personal, ci",
             "no clone CT-0007",
             "clone CT-0007 is stopped, not running",
             "clone CT-0007 is blocked, so it takes a message only once its turn has ended",

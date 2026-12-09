@@ -27,14 +27,26 @@ pub(crate) async fn of_repo(
 
 /// The text of `key` in `properties`, if a layer sets it.
 pub(crate) fn text(properties: &[Property], key: Key) -> Option<&str> {
-    match &properties
+    match value(properties, key)? {
+        Value::Text(text) => Some(text),
+        Value::List(_) => None,
+    }
+}
+
+/// The list of `key` in `properties`, if a layer sets it.
+pub(crate) fn list(properties: &[Property], key: Key) -> Option<&[String]> {
+    match value(properties, key)? {
+        Value::List(list) => Some(list),
+        Value::Text(_) => None,
+    }
+}
+
+fn value(properties: &[Property], key: Key) -> Option<&Value> {
+    properties
         .iter()
         .find(|property| property.key == key)?
         .value
-    {
-        Some(Value::Text(text)) => Some(text),
-        _ => None,
-    }
+        .as_ref()
 }
 
 pub(crate) async fn show(
@@ -171,9 +183,12 @@ pub(crate) fn resolve(stored: Vec<StoredProperty>) -> Vec<Property> {
     properties
 }
 
-/// The key and the value of `row`, if its key is one the daemon knows and its value is one of that key.
+/// The key and the value of `row`, if its key is one the daemon knows, its layer can set it and its value is one of that key.
 fn read(row: &StoredProperty) -> Option<(Key, Value)> {
     let key: Key = row.key.parse().ok()?;
+    if !key.layers().contains(&row.kind) {
+        return None;
+    }
     let value = if key.is_list() {
         Value::List(serde_json::from_str(&row.value).ok()?)
     } else {
@@ -326,7 +341,7 @@ mod tests {
     }
 
     #[test]
-    fn leaves_out_a_row_whose_key_or_value_it_cannot_read() {
+    fn leaves_out_a_row_whose_key_value_or_layer_it_cannot_read() {
         let properties = resolve(vec![
             stored(LayerKind::Profile, None, "test", "cargo test"),
             stored(LayerKind::Project, Some("app"), "test", "one\ntwo"),
@@ -338,6 +353,13 @@ mod tests {
                 "personal",
             ),
             stored(LayerKind::Repo, Some("web"), "branch", "-x"),
+            stored(
+                LayerKind::Repo,
+                Some("web"),
+                "allowed-accounts",
+                r#"["work"]"#,
+            ),
+            stored(LayerKind::Repo, Some("web"), "account", "work"),
         ]);
 
         assert_eq!(properties.len(), Key::ALL.len());
@@ -350,6 +372,7 @@ mod tests {
         );
         assert_eq!(of(&properties, Key::AllowedAccounts), (None, None));
         assert_eq!(of(&properties, Key::Branch), (None, None));
+        assert_eq!(of(&properties, Key::Account), (None, None));
     }
 
     #[tokio::test]

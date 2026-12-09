@@ -1189,6 +1189,33 @@
               "project"
             ]
           }
+        },
+        {
+          "code": 1214,
+          "message": "Project doesn't allow the account",
+          "data": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "allowed": {
+                "description": "The accounts the project allows, as its property lists them.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "account",
+              "allowed"
+            ]
+          }
         }
       ],
       "paramStructure": "by-name"

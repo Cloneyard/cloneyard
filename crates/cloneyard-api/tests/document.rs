@@ -556,6 +556,11 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!("No account named and no default one"),
                 json!(["project"])
             ),
+            (
+                json!(1214),
+                json!("Project doesn't allow the account"),
+                json!(["project", "account", "allowed"])
+            ),
         ]
     );
     assert_eq!(

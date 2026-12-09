@@ -141,7 +141,7 @@ struct Picked {
     account: Account,
 }
 
-/// The project and the repo that `clone.run` names, and the account it names or the project's default one, or why a clone can't run there.
+/// The project and the repo that `clone.run` names, and the account it names or the project's default one, or why a clone can't run there, such as an account the project doesn't allow.
 async fn pick(
     node: &Node,
     project: String,
@@ -178,6 +178,15 @@ async fn pick(
     else {
         return Ok(Err(RunError::UnknownAccount { name: account }));
     };
+    if let Some(allowed) = property::list(&properties, Key::AllowedAccounts)
+        && !allowed.contains(&account.name)
+    {
+        return Ok(Err(RunError::AccountNotAllowed {
+            project: project.name,
+            account: account.name,
+            allowed: allowed.to_vec(),
+        }));
+    }
     Ok(Ok(Picked {
         project,
         repo,
@@ -1092,6 +1101,46 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn run_refuses_an_account_named_or_default_that_the_project_does_not_allow_and_records_no_clone()
+     {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        node.store
+            .set_property(
+                Some("app".to_owned()),
+                None,
+                Key::AllowedAccounts,
+                Value::List(vec!["personal".to_owned()]),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        set_account(&node, None, "work").await;
+        let mut client = connect(Arc::clone(&node));
+
+        let mut errors = Vec::new();
+        for params in [params("app", "work"), without_account()] {
+            match client.request::<Run>(params).await {
+                Err(ClientError::Method(error)) => errors.push(error),
+                other => panic!("expected an error of clone.run, got {other:?}"),
+            }
+        }
+
+        let refused = RunError::AccountNotAllowed {
+            project: "app".to_owned(),
+            account: "work".to_owned(),
+            allowed: vec!["personal".to_owned()],
+        };
+        assert_eq!(errors, [refused.clone(), refused]);
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+        let allowed = client
+            .request::<Run>(params("app", "personal"))
+            .await
+            .unwrap();
+        assert_eq!(allowed.account, "personal");
     }
 
     #[tokio::test]

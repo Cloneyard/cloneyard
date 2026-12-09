@@ -65,6 +65,14 @@ pub enum RunError {
          or set the account property of the project or your profile"
     )]
     NoAccount { project: String },
+    /// The project's `allowed-accounts` property doesn't name the account, whether it was named or is the default one.
+    #[error("project {project} doesn't allow account {account}; it allows {}", allowed.join(", "))]
+    AccountNotAllowed {
+        project: String,
+        account: String,
+        /// The accounts the project allows, as its property lists them.
+        allowed: Vec<String>,
+    },
 }
 
 impl MethodError for RunError {
@@ -78,6 +86,7 @@ impl MethodError for RunError {
         UNKNOWN_REPO,
         SEVERAL_REPOS,
         NO_ACCOUNT,
+        ACCOUNT_NOT_ALLOWED,
     ];
 }
 
@@ -163,6 +172,12 @@ const NO_ACCOUNT: ErrorCode = ErrorCode {
     variant: "NoAccount",
     code: 1213,
     message: "No account named and no default one",
+};
+
+const ACCOUNT_NOT_ALLOWED: ErrorCode = ErrorCode {
+    variant: "AccountNotAllowed",
+    code: 1214,
+    message: "Project doesn't allow the account",
 };
 
 pub struct List;

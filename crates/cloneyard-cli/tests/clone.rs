@@ -680,6 +680,30 @@ fn clone_run_without_an_account_runs_on_the_projects_default_one_or_says_it_has_
 }
 
 #[test]
+fn clone_run_refuses_an_account_the_project_does_not_allow_and_names_the_ones_it_does() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    stdout_of_success(&account_add(&node, "work").output().unwrap());
+    let set = node
+        .cy("prop")
+        .args(["set", "allowed-accounts", "personal", "--project", "app"])
+        .output()
+        .unwrap();
+
+    let output = node
+        .cy("clone")
+        .args(["run", "--project", "app", "--account", "work", "Hi"])
+        .output()
+        .unwrap();
+
+    stdout_of_success(&set);
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: project app doesn't allow account work; it allows personal\n"
+    );
+    assert_eq!(clones(&node), "");
+}
+
+#[test]
 fn clone_run_says_that_a_project_without_a_repo_has_none() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     stdout_of_success(&node.cy("project").args(["add", "crm"]).output().unwrap());
