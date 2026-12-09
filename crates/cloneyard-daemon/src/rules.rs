@@ -7,11 +7,12 @@ use std::path::PathBuf;
 use anyhow::Context as _;
 use cloneyard_api::clone::Clone;
 use cloneyard_api::layer::LayerKind;
+use cloneyard_api::property::{Key, Property};
 use cloneyard_api::rules::{Briefing, Layer, LayerError, SetParams, ShowParams};
 use cloneyard_store::Rules;
 
 use crate::node::Node;
-use crate::paths;
+use crate::{paths, property};
 
 /// The tokens a briefing should keep to; a longer one still reaches its clones whole.
 pub(crate) const BUDGET: u64 = 2_000;
@@ -25,7 +26,12 @@ pub(crate) async fn show(
     params: ShowParams,
 ) -> anyhow::Result<Result<Briefing, LayerError>> {
     let ShowParams { project, repo } = params;
-    Ok(node.store.rules(project, repo).await?.map(briefing))
+    let rules = match node.store.rules(project.clone(), repo.clone()).await? {
+        Ok(rules) => rules,
+        Err(error) => return Ok(Err(error)),
+    };
+    let commands = commands_of(node, project, repo).await?;
+    Ok(Ok(briefing(commands.as_ref(), rules)))
 }
 
 /// Sets the rules of a layer, without the blank lines around them, and gives the briefing that `show` gives for the same project and repo.
@@ -38,20 +44,39 @@ pub(crate) async fn set(
         repo,
         text,
     } = params;
-    Ok(node
+    let rules = match node
         .store
-        .set_rules(project, repo, tidy(&text))
+        .set_rules(project.clone(), repo.clone(), tidy(&text))
         .await?
-        .map(briefing))
+    {
+        Ok(rules) => rules,
+        Err(error) => return Ok(Err(error)),
+    };
+    let commands = commands_of(node, project, repo).await?;
+    Ok(Ok(briefing(commands.as_ref(), rules)))
 }
 
-/// Writes the briefing of `clone`, from the rules of its project and repo as they are now, to its file, also when it is empty, and gives the file; warns when it is over its budget.
+/// The commands of repo `repo` in project `project`, when both are named.
+async fn commands_of(
+    node: &Node,
+    project: Option<String>,
+    repo: Option<String>,
+) -> anyhow::Result<Option<Commands>> {
+    let (Some(project), Some(repo)) = (project, repo) else {
+        return Ok(None);
+    };
+    let properties = property::of_repo(node, &project, &repo).await?;
+    Ok(Some(Commands::of(repo, &properties)))
+}
+
+/// Writes the briefing of `clone`, from its repo's commands and the rules of its project and repo as they are now, to its file, also when it is empty, and gives the file; warns when it is over its budget.
 pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result<PathBuf> {
     let rules = node
         .store
         .rules(Some(clone.project.clone()), Some(clone.repo.clone()))
         .await??;
-    let briefing = briefing(rules);
+    let commands = commands_of(node, Some(clone.project.clone()), Some(clone.repo.clone())).await?;
+    let briefing = briefing(commands.as_ref(), rules);
     if briefing.tokens > briefing.budget {
         tracing::warn!(
             handle = %clone.handle,
@@ -79,9 +104,42 @@ pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result
     Ok(file)
 }
 
-/// The briefing of the layers in `rules`, with the size of each.
-pub(crate) fn briefing(rules: Vec<Rules>) -> Briefing {
-    let text = compile(&rules);
+/// The commands of a repo that its properties, its project's or the profile's set.
+pub(crate) struct Commands {
+    repo: String,
+    /// In the order of `Key::ALL`.
+    set: Vec<(Key, String)>,
+}
+
+impl Commands {
+    pub(crate) fn of(repo: String, properties: &[Property]) -> Self {
+        let set = [Key::Install, Key::Test, Key::Lint, Key::Build]
+            .into_iter()
+            .filter_map(|key| Some((key, property::text(properties, key)?.to_owned())))
+            .collect();
+        Self { repo, set }
+    }
+
+    /// The section of the briefing that names the commands, or empty when none is set.
+    fn section(&self) -> String {
+        if self.set.is_empty() {
+            return String::new();
+        }
+        let mut text = format!(
+            "# Commands\n\nCloneyard has these commands for repo {}:\n\n",
+            self.repo
+        );
+        for (key, command) in &self.set {
+            let _ = writeln!(text, "- {key}: {command}");
+        }
+        text
+    }
+}
+
+/// The briefing of `commands`, when a repo is asked for, and of the layers in `rules`, with the size of each.
+pub(crate) fn briefing(commands: Option<&Commands>, rules: Vec<Rules>) -> Briefing {
+    let section = commands.map_or_default(Commands::section);
+    let text = compile(&section, &rules);
     let layers = rules
         .into_iter()
         .map(|Rules { kind, name, text }| Layer {
@@ -94,13 +152,22 @@ pub(crate) fn briefing(rules: Vec<Rules>) -> Briefing {
     Briefing {
         tokens: tokens(&text),
         text,
+        commands: tokens(&section),
         layers,
         budget: BUDGET,
     }
 }
 
-/// The rules of the layers that have any, from the first to the last, each under a heading that names it, after a heading of their own and a line on what they are; empty when no layer has rules.
-pub(crate) fn compile(rules: &[Rules]) -> String {
+/// The section with the commands, then the rules of the layers that have any, from the first to the last, each under a heading that names it, after a heading of their own and a line on what they are; empty when there are neither commands nor rules.
+pub(crate) fn compile(commands: &str, rules: &[Rules]) -> String {
+    let rules = compile_rules(rules);
+    if commands.is_empty() || rules.is_empty() {
+        return format!("{commands}{rules}");
+    }
+    format!("{commands}\n{rules}")
+}
+
+fn compile_rules(rules: &[Rules]) -> String {
     let mut text = String::new();
     for layer in rules {
         let rules = tidy(&layer.text);
@@ -142,12 +209,13 @@ pub(crate) fn tokens(text: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use cloneyard_api::layer::LayerKind;
+    use cloneyard_api::property::{self, Key, Property, Source, Value};
     use cloneyard_api::rules::{Briefing, LayerError, Set, SetParams, Show, ShowParams};
     use cloneyard_rpc::{ClientError, Error};
     use cloneyard_store::Rules;
     use tempfile::TempDir;
 
-    use super::{BUDGET, compile, tidy, tokens};
+    use super::{BUDGET, Commands, compile, tidy, tokens};
     use crate::router::tests::{TestClient, connect, new_repo, open_node};
 
     fn rules(kind: LayerKind, name: Option<&str>, text: &str) -> Rules {
@@ -193,15 +261,18 @@ mod tests {
 
     #[test]
     fn compiles_the_layers_in_order_each_under_its_heading() {
-        let text = compile(&[
-            rules(LayerKind::Profile, None, "Answer in Polish."),
-            rules(
-                LayerKind::Project,
-                Some("app"),
-                "The API contract between the repos is `docs/api.md` in the backend.\n",
-            ),
-            rules(LayerKind::Repo, Some("web"), "Tests: `npm test`.\n"),
-        ]);
+        let text = compile(
+            "",
+            &[
+                rules(LayerKind::Profile, None, "Answer in Polish."),
+                rules(
+                    LayerKind::Project,
+                    Some("app"),
+                    "The API contract between the repos is `docs/api.md` in the backend.\n",
+                ),
+                rules(LayerKind::Repo, Some("web"), "Tests: `npm test`.\n"),
+            ],
+        );
 
         assert_eq!(
             text,
@@ -225,13 +296,80 @@ mod tests {
         assert_eq!(tokens(&text), 71);
     }
 
+    /// The properties with `commands` set on repo `web`.
+    fn with_commands(commands: &[(Key, &str)]) -> Vec<Property> {
+        Key::ALL
+            .into_iter()
+            .map(|key| {
+                let command = commands.iter().find(|(set, _)| *set == key);
+                Property {
+                    key,
+                    value: command.map(|(_, command)| Value::Text((*command).to_owned())),
+                    source: command.map(|_| Source {
+                        kind: LayerKind::Repo,
+                        name: Some("web".to_owned()),
+                    }),
+                }
+            })
+            .collect()
+    }
+
+    fn section(commands: &[(Key, &str)]) -> String {
+        Commands::of("web".to_owned(), &with_commands(commands)).section()
+    }
+
+    #[test]
+    fn puts_the_commands_that_are_set_in_a_section_before_the_rules() {
+        let commands = section(&[(Key::Test, "cargo test"), (Key::Install, "npm ci")]);
+        let rules = [rules(LayerKind::Profile, None, "Answer in Polish.")];
+
+        let text = compile(&commands, &rules);
+
+        assert_eq!(
+            text,
+            "# Commands\n\
+             \n\
+             Cloneyard has these commands for repo web:\n\
+             \n\
+             - install: npm ci\n\
+             - test: cargo test\n\
+             \n\
+             # Rules\n\
+             \n\
+             Cloneyard gives you these rules on top of the repo's own instructions. \
+             Where two of them disagree, the later section wins.\n\
+             \n\
+             ## Profile\n\
+             \n\
+             Answer in Polish.\n"
+        );
+        assert_eq!(text, format!("{commands}\n{}", compile("", &rules)));
+        assert_eq!(tokens(&commands), 24);
+    }
+
+    #[test]
+    fn compiles_commands_without_rules_to_the_commands_alone_and_no_commands_to_the_rules_alone() {
+        let commands = section(&[(Key::Build, "cargo build")]);
+        let rules = [rules(LayerKind::Repo, Some("web"), "Tests: `npm test`.")];
+
+        assert_eq!(
+            compile(&commands, &[]),
+            "# Commands\n\nCloneyard has these commands for repo web:\n\n- build: cargo build\n"
+        );
+        assert_eq!(section(&[]), "");
+        assert_eq!(compile(&section(&[]), &rules), compile("", &rules));
+    }
+
     #[test]
     fn leaves_out_a_layer_without_rules_or_with_blank_ones() {
-        let text = compile(&[
-            rules(LayerKind::Profile, None, ""),
-            rules(LayerKind::Project, Some("app"), " \n\t\n"),
-            rules(LayerKind::Repo, Some("web"), "Tests: `npm test`."),
-        ]);
+        let text = compile(
+            "",
+            &[
+                rules(LayerKind::Profile, None, ""),
+                rules(LayerKind::Project, Some("app"), " \n\t\n"),
+                rules(LayerKind::Repo, Some("web"), "Tests: `npm test`."),
+            ],
+        );
 
         assert!(!text.contains("## Profile"), "{text}");
         assert!(!text.contains("## Project"), "{text}");
@@ -243,17 +381,20 @@ mod tests {
 
     #[test]
     fn compiles_no_layers_with_rules_to_an_empty_text() {
-        assert_eq!(compile(&[]), "");
-        assert_eq!(compile(&[rules(LayerKind::Profile, None, "\n\n")]), "");
+        assert_eq!(compile("", &[]), "");
+        assert_eq!(compile("", &[rules(LayerKind::Profile, None, "\n\n")]), "");
     }
 
     #[test]
     fn keeps_the_headings_of_the_rules_themselves() {
-        let text = compile(&[rules(
-            LayerKind::Project,
-            Some("app"),
-            "# Style\n\n## Rust\n\nNo `unwrap` outside tests.\n",
-        )]);
+        let text = compile(
+            "",
+            &[rules(
+                LayerKind::Project,
+                Some("app"),
+                "# Style\n\n## Rust\n\nNo `unwrap` outside tests.\n",
+            )],
+        );
 
         assert!(
             text.ends_with(
@@ -413,6 +554,50 @@ mod tests {
         assert!(briefing.tokens > BUDGET, "{}", briefing.tokens);
         assert_eq!(briefing.budget, BUDGET);
         assert!(briefing.text.contains(long.trim_end()));
+    }
+
+    #[tokio::test]
+    async fn shows_the_commands_of_a_repo_with_their_size_only_when_a_repo_is_asked_for() {
+        let dir = TempDir::new().unwrap();
+        let mut client = client(&dir).await;
+        client
+            .request::<property::Set>(property::SetParams {
+                project: Some("app".to_owned()),
+                repo: None,
+                key: "test".to_owned(),
+                value: Value::Text("npm test".to_owned()),
+            })
+            .await
+            .unwrap();
+
+        let project = client
+            .request::<Show>(params(Some("app"), None))
+            .await
+            .unwrap();
+        let repo = client
+            .request::<Set>(set(Some("app"), Some("web"), "Answer in Polish."))
+            .await
+            .unwrap();
+
+        assert_eq!((project.text.as_str(), project.commands), ("", 0));
+        let commands = section(&[(Key::Test, "npm test")]);
+        assert!(repo.text.starts_with(&commands), "{}", repo.text);
+        assert!(
+            repo.text.ends_with("\n## Repo web\n\nAnswer in Polish.\n"),
+            "{}",
+            repo.text
+        );
+        assert_eq!(
+            (repo.commands, repo.tokens),
+            (tokens(&commands), tokens(&repo.text))
+        );
+        assert_eq!(
+            client
+                .request::<Show>(params(Some("app"), Some("web")))
+                .await
+                .unwrap(),
+            repo
+        );
     }
 
     #[tokio::test]

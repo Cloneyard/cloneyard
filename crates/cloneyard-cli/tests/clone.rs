@@ -1003,6 +1003,50 @@ fn a_headless_clone_starts_with_its_briefing_from_a_file_outside_its_directory_t
 }
 
 #[test]
+fn a_clone_starts_with_the_commands_of_its_repo_before_the_rules() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    let output = node
+        .cy("prop")
+        .args([
+            "set",
+            "test",
+            "python3 -m unittest",
+            "--project",
+            "app",
+            "--repo",
+            "app",
+        ])
+        .output()
+        .unwrap();
+    stdout_of_success(&output);
+    set_rules(&node, &["--project", "app"], "Answer in Polish.");
+    fake_headless(&node, &format!("{BRIEFING}\n{RECORD}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Which command runs the tests?"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    let pid = recorded(&node, &session, "pid");
+    let held =
+        fs::read_to_string(record(&node, &session, &format!("briefing-{}", pid.trim()))).unwrap();
+    assert!(
+        held.starts_with(
+            "# Commands\n\
+             \n\
+             Cloneyard has these commands for repo app:\n\
+             \n\
+             - test: python3 -m unittest\n\
+             \n\
+             # Rules\n"
+        ) && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        "{held}"
+    );
+}
+
+#[test]
 fn a_clone_without_rules_starts_with_an_empty_briefing_and_after_a_restart_resumes_with_the_rules_as_they_are_then()
  {
     let (node, _repo, daemon) = node_with_project_and_account();

@@ -60,6 +60,54 @@ fn rules_show_without_rules_says_so() {
 }
 
 #[test]
+fn rules_show_of_a_repo_puts_its_commands_before_the_rules_and_their_size_first() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    add_app(&node);
+    let set =
+        |args: &[&str]| stdout_of_success(&node.cy("prop").arg("set").args(args).output().unwrap());
+    set(&["install", "npm ci", "--project", "app"]);
+    set(&["test", "npm test", "--project", "app", "--repo", "web"]);
+
+    let without_rules = rules_show(&node, &["--project", "app", "--repo", "web"]);
+    let of_the_project = rules_show(&node, &["--project", "app"]);
+    rules_edit(&node, &writing(&node, "profile", "Answer in Polish."), &[]);
+    let with_rules = rules_show(&node, &["--project", "app", "--repo", "web"]);
+
+    let commands = "# Commands\n\
+                    \n\
+                    Cloneyard has these commands for repo web:\n\
+                    \n\
+                    - install: npm ci\n\
+                    - test: npm test\n";
+    assert_eq!(
+        stdout_of_success(&without_rules),
+        format!(
+            "{commands}\n\
+             commands  23 tokens\n\
+             briefing  23 of 2,000 tokens\n"
+        )
+    );
+    assert_eq!(stdout_of_success(&of_the_project), "no rules\n");
+    let with_rules = stdout_of_success(&with_rules);
+    assert!(
+        with_rules.starts_with(&format!("{commands}\n# Rules\n")),
+        "{with_rules}"
+    );
+    assert!(
+        with_rules.ends_with(
+            "\n\
+             Answer in Polish.\n\
+             \n\
+             commands  23 tokens\n\
+             profile    5 tokens\n\
+             briefing  64 of 2,000 tokens\n"
+        ),
+        "{with_rules}"
+    );
+}
+
+#[test]
 fn rules_edit_saves_each_layer_and_rules_show_prints_them_in_order_with_their_sizes() {
     let node = Node::new();
     let _daemon = node.start_daemon();

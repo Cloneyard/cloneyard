@@ -400,7 +400,7 @@
     {
       "name": "rules.show",
       "summary": "Shows the briefing of a project's or a repo's clones",
-      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers.",
+      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties.",
       "params": [
         {
           "name": "project",
@@ -1794,10 +1794,16 @@
         "type": "object"
       },
       "Briefing": {
-        "description": "The text a clone starts with, compiled from the rules of its layers, and its size.",
+        "description": "The text a clone starts with, compiled from its repo's commands and the rules of its layers, and its size.",
         "properties": {
           "budget": {
             "description": "The tokens a briefing should keep to; a longer one still reaches its clones whole.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "commands": {
+            "description": "The size of the section with the repo's commands in tokens, or 0 without one.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -1810,7 +1816,7 @@
             "type": "array"
           },
           "text": {
-            "description": "The rules of the layers that have any, each under a heading that names it, or empty when none has.",
+            "description": "The repo's commands that its properties set, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it; empty when there is neither.",
             "type": "string"
           },
           "tokens": {
@@ -1822,6 +1828,7 @@
         },
         "required": [
           "text",
+          "commands",
           "layers",
           "tokens",
           "budget"

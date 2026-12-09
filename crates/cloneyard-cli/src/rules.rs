@@ -9,7 +9,7 @@ use cloneyard_api::rules::{Briefing, Layer, Set, SetParams, Show, ShowParams};
 use crate::connection;
 use crate::output::{grouped, table};
 
-/// Prints the briefing of the layers asked for, then the size of each layer with rules and of the whole, with a warning on stderr when it is over its budget.
+/// Prints the briefing of the layers asked for, then the size of the repo's commands, of each layer with rules and of the whole, with a warning on stderr when it is over its budget.
 pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
     let params = ShowParams { project, repo };
     let briefing =
@@ -94,21 +94,27 @@ fn editor() -> String {
         .unwrap_or_else(|| "vi".to_owned())
 }
 
-/// A line for each layer with rules and one for the whole briefing against its budget.
+/// A line for the repo's commands when there are any, one for each layer with rules and one for the whole briefing against its budget.
 fn sizes(briefing: &Briefing) -> Vec<String> {
-    let mut rows: Vec<Vec<String>> = briefing
-        .layers
-        .iter()
-        .filter(|layer| !layer.text.trim().is_empty())
-        .map(|layer| {
-            let name = layer.name.as_deref().unwrap_or_default();
-            let label = match layer.kind {
-                LayerKind::Profile => "profile".to_owned(),
-                LayerKind::Project => format!("project {name}"),
-                LayerKind::Repo => format!("repo {name}"),
-            };
-            vec![label, grouped(layer.tokens)]
-        })
+    let commands =
+        (briefing.commands > 0).then(|| vec!["commands".to_owned(), grouped(briefing.commands)]);
+    let mut rows: Vec<Vec<String>> = commands
+        .into_iter()
+        .chain(
+            briefing
+                .layers
+                .iter()
+                .filter(|layer| !layer.text.trim().is_empty())
+                .map(|layer| {
+                    let name = layer.name.as_deref().unwrap_or_default();
+                    let label = match layer.kind {
+                        LayerKind::Profile => "profile".to_owned(),
+                        LayerKind::Project => format!("project {name}"),
+                        LayerKind::Repo => format!("repo {name}"),
+                    };
+                    vec![label, grouped(layer.tokens)]
+                }),
+        )
         .collect();
     rows.push(vec!["briefing".to_owned(), grouped(briefing.tokens)]);
     let last = rows.len() - 1;
@@ -153,9 +159,10 @@ mod tests {
     }
 
     #[test]
-    fn sizes_name_each_layer_with_rules_and_the_whole_against_its_budget() {
+    fn sizes_name_the_commands_each_layer_with_rules_and_the_whole_against_its_budget() {
         let briefing = Briefing {
-            text: "# Rules\n".to_owned(),
+            text: "# Commands\n".to_owned(),
+            commands: 24,
             layers: vec![
                 layer(LayerKind::Profile, None, "Answer in Polish.\n", 5),
                 layer(LayerKind::Project, Some("app"), "", 0),
@@ -168,6 +175,7 @@ mod tests {
         assert_eq!(
             sizes(&briefing),
             [
+                "commands     24 tokens",
                 "profile       5 tokens",
                 "repo web  1,234 tokens",
                 "briefing  1,310 of 2,000 tokens",

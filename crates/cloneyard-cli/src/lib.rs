@@ -256,7 +256,7 @@ enum RulesCommand {
         #[arg(long, requires = "project")]
         repo: Option<String>,
     },
-    /// Print the briefing a clone starts with, compiled from your rules, a project's and a repo's, with the size of each in tokens
+    /// Print the briefing a clone starts with, compiled from a repo's commands and from your rules, a project's and a repo's, with the size of each in tokens
     Show {
         /// Add the rules of this project
         #[arg(long)]
