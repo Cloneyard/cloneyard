@@ -400,7 +400,7 @@
     {
       "name": "rules.show",
       "summary": "Shows the briefing of a project's or a repo's clones",
-      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers.",
+      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties.",
       "params": [
         {
           "name": "project",
@@ -546,6 +546,347 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "property.set",
+      "summary": "Sets a property of the profile, a project or a repo",
+      "description": "Checks the value against its key's type, then returns every property as property.show gives it for the same project and repo.",
+      "params": [
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "description": "The name of the property, one of `PropertyKey`; any other fails as `UnknownKey`.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the project whose property to set, instead of the profile's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "schema": {
+            "description": "The name of the project's repo whose property to set, instead of the project's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "value",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/PropertyValue"
+          }
+        }
+      ],
+      "result": {
+        "name": "Properties",
+        "schema": {
+          "$ref": "#/components/schemas/Properties"
+        }
+      },
+      "errors": [
+        {
+          "code": 1600,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1601,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1602,
+          "message": "No such property",
+          "data": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "known": {
+                "description": "Every key there is.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PropertyKey"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "known"
+            ]
+          }
+        },
+        {
+          "code": 1603,
+          "message": "Invalid value for the property",
+          "data": {
+            "type": "object",
+            "properties": {
+              "expected": {
+                "description": "What a value of the key has to be.",
+                "type": "string"
+              },
+              "key": {
+                "$ref": "#/components/schemas/PropertyKey"
+              }
+            },
+            "required": [
+              "key",
+              "expected"
+            ]
+          }
+        },
+        {
+          "code": 1604,
+          "message": "Property can't be set on this layer",
+          "data": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "$ref": "#/components/schemas/PropertyKey"
+              },
+              "layer": {
+                "$ref": "#/components/schemas/LayerKind"
+              },
+              "layers": {
+                "description": "The layers that can set the key.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/LayerKind"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "layer",
+              "layers"
+            ]
+          }
+        },
+        {
+          "code": 1605,
+          "message": "No such account",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "property.show",
+      "summary": "Shows the properties of the profile, a project or a repo",
+      "description": "Without params it resolves the profile's properties alone, with a project the project's on top of them, and with a project and one of its repos all three layers. A property the daemon can't read is left out.",
+      "params": [
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of a project, whose layer goes on top of the profile's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "schema": {
+            "description": "The name of one of the project's repos, whose layer goes on top of the project's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "Properties",
+        "schema": {
+          "$ref": "#/components/schemas/Properties"
+        }
+      },
+      "errors": [
+        {
+          "code": 1600,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1601,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "property.unset",
+      "summary": "Removes a property from the profile, a project or a repo",
+      "description": "A key the layer doesn't set changes nothing. Returns every property as property.show gives it for the same project and repo, which shows what the key falls back to.",
+      "params": [
+        {
+          "name": "key",
+          "required": true,
+          "schema": {
+            "description": "The name of the property, one of `PropertyKey`; any other fails as `UnknownKey`.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the project whose property to remove, instead of the profile's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "schema": {
+            "description": "The name of the project's repo whose property to remove, instead of the project's.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "Properties",
+        "schema": {
+          "$ref": "#/components/schemas/Properties"
+        }
+      },
+      "errors": [
+        {
+          "code": 1600,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1601,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1602,
+          "message": "No such property",
+          "data": {
+            "type": "object",
+            "properties": {
+              "key": {
+                "type": "string"
+              },
+              "known": {
+                "description": "Every key there is.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/PropertyKey"
+                }
+              }
+            },
+            "required": [
+              "key",
+              "known"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [
@@ -666,10 +1007,12 @@
       "params": [
         {
           "name": "account",
-          "required": true,
           "schema": {
-            "description": "The name of the account the clone runs on.",
-            "type": "string"
+            "description": "The name of the account the clone runs on, or null for the project's default: the `account` property of the project or the profile.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
@@ -829,6 +1172,67 @@
             "required": [
               "project",
               "repos"
+            ]
+          }
+        },
+        {
+          "code": 1213,
+          "message": "No account named and no default one",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project"
+            ]
+          }
+        },
+        {
+          "code": 1214,
+          "message": "Project doesn't allow the account",
+          "data": {
+            "type": "object",
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "allowed": {
+                "description": "The accounts the project allows, as its property lists them.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "account",
+              "allowed"
+            ]
+          }
+        },
+        {
+          "code": 1215,
+          "message": "Repo has no such branch",
+          "data": {
+            "type": "object",
+            "properties": {
+              "branch": {
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "repo",
+              "branch"
             ]
           }
         }
@@ -1390,10 +1794,16 @@
         "type": "object"
       },
       "Briefing": {
-        "description": "The text a clone starts with, compiled from the rules of its layers, and its size.",
+        "description": "The text a clone starts with, compiled from its repo's commands and the rules of its layers, and its size.",
         "properties": {
           "budget": {
             "description": "The tokens a briefing should keep to; a longer one still reaches its clones whole.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "commands": {
+            "description": "The size of the section with the repo's commands in tokens, or 0 without one.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -1406,7 +1816,7 @@
             "type": "array"
           },
           "text": {
-            "description": "The rules of the layers that have any, each under a heading that names it, or empty when none has.",
+            "description": "The repo's commands that its properties set, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it; empty when there is neither.",
             "type": "string"
           },
           "tokens": {
@@ -1418,6 +1828,7 @@
         },
         "required": [
           "text",
+          "commands",
           "layers",
           "tokens",
           "budget"
@@ -1869,7 +2280,7 @@
         "type": "object"
       },
       "LayerKind": {
-        "description": "Whose rules a layer holds: yours in every project, a project's or a repo's.",
+        "description": "Whose a layer is: yours in every project, a project's or a repo's; a repo's goes on top of its project's, and a project's on top of yours.",
         "enum": [
           "profile",
           "project",
@@ -2005,6 +2416,129 @@
           "repos"
         ],
         "type": "object"
+      },
+      "Properties": {
+        "description": "Every property, as the layers asked for resolve it.",
+        "properties": {
+          "properties": {
+            "description": "Every key, in the order of `PropertyKey`, also one that no layer sets.",
+            "items": {
+              "$ref": "#/components/schemas/Property"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "properties"
+        ],
+        "type": "object"
+      },
+      "Property": {
+        "description": "The value of a key that the last layer setting it gives, and that layer.",
+        "properties": {
+          "key": {
+            "$ref": "#/components/schemas/PropertyKey"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PropertySource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The layer the value comes from, or null when no layer sets the key."
+          },
+          "value": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/PropertyValue"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The value, or null when no layer sets the key."
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "PropertyKey": {
+        "description": "The name of a property: what the clones of a repo, a project or every project use.",
+        "oneOf": [
+          {
+            "const": "install",
+            "description": "The command that installs the repo's dependencies, one line of text.",
+            "type": "string"
+          },
+          {
+            "const": "test",
+            "description": "The command that runs the repo's tests, one line of text.",
+            "type": "string"
+          },
+          {
+            "const": "lint",
+            "description": "The command that lints the repo, one line of text.",
+            "type": "string"
+          },
+          {
+            "const": "build",
+            "description": "The command that builds the repo, one line of text.",
+            "type": "string"
+          },
+          {
+            "const": "branch",
+            "description": "The branch of the repo that a clone's branch starts from, local such as `main` or remote-tracking such as `origin/main`.",
+            "type": "string"
+          },
+          {
+            "const": "account",
+            "description": "The name of the account a clone runs on when `clone.run` names none; not on a repo.",
+            "type": "string"
+          },
+          {
+            "const": "allowed-accounts",
+            "description": "The names of the accounts the project's clones may run on, one or more; only on a project.",
+            "type": "string"
+          }
+        ]
+      },
+      "PropertySource": {
+        "description": "The layer a property's value comes from.",
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/LayerKind"
+          },
+          "name": {
+            "description": "The name of the project or the repo, or null for the profile.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "PropertyValue": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        ],
+        "description": "The value of a property: a text, or a list of texts for `allowed-accounts`."
       },
       "Provider": {
         "description": "The coding agent CLI that an account logs in to.",

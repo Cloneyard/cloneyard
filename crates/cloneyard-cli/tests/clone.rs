@@ -643,6 +643,114 @@ fn clone_commands_name_the_project_account_or_clone_they_do_not_know() {
 }
 
 #[test]
+fn clone_run_without_an_account_runs_on_the_projects_default_one_or_says_it_has_none() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+    let run_on_default = || {
+        node.cy("clone")
+            .args(["run", "--project", "app", "Say pong"])
+            .output()
+            .unwrap()
+    };
+
+    let refused = run_on_default();
+    let set = node
+        .cy("prop")
+        .args(["set", "account", "personal", "--project", "app"])
+        .output()
+        .unwrap();
+    let started = run_on_default();
+
+    assert_eq!(
+        stderr_of_failure(&refused),
+        "error: project app has no default account; name one, \
+         or set the account property of the project or your profile\n"
+    );
+    stdout_of_success(&set);
+    assert_eq!(stdout_of_success(&started), "CT-0001\n");
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let session = field(&show(&node, "ct-1"), "session");
+    assert_eq!(
+        recorded(&node, &session, "config-dir"),
+        claude_dir(&node, "personal").to_str().unwrap()
+    );
+}
+
+#[test]
+fn clone_run_refuses_an_account_the_project_does_not_allow_and_names_the_ones_it_does() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    stdout_of_success(&account_add(&node, "work").output().unwrap());
+    let set = node
+        .cy("prop")
+        .args(["set", "allowed-accounts", "personal", "--project", "app"])
+        .output()
+        .unwrap();
+
+    let output = node
+        .cy("clone")
+        .args(["run", "--project", "app", "--account", "work", "Hi"])
+        .output()
+        .unwrap();
+
+    stdout_of_success(&set);
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: project app doesn't allow account work; it allows personal\n"
+    );
+    assert_eq!(clones(&node), "");
+}
+
+#[test]
+fn a_clone_in_a_repo_with_a_branch_property_starts_from_that_branch_and_one_without_it_from_head() {
+    let (node, repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+    git(&repo, &["switch", "--quiet", "--create", "feature"]);
+    git(
+        &repo,
+        &["commit", "--quiet", "--allow-empty", "-m", "feature"],
+    );
+    let [main, feature] = ["main", "feature"].map(|branch| git(&repo, &["rev-parse", branch]));
+
+    stdout_of_success(&run(&node, "From HEAD"));
+    let set = node
+        .cy("prop")
+        .args(["set", "branch", "main", "--project", "app"])
+        .output()
+        .unwrap();
+    stdout_of_success(&run(&node, "From main"));
+    let missing = node
+        .cy("prop")
+        .args([
+            "set",
+            "branch",
+            "release",
+            "--project",
+            "app",
+            "--repo",
+            "app",
+        ])
+        .output()
+        .unwrap();
+    let refused = run(&node, "From release");
+
+    stdout_of_success(&set);
+    stdout_of_success(&missing);
+    let heads = ["CT-0001", "CT-0002"].map(|handle| {
+        let checkout = PathBuf::from(field(&show(&node, handle), "checkout"));
+        git(&checkout, &["rev-parse", "HEAD"])
+    });
+    assert_eq!(heads, [feature, main]);
+    assert_eq!(
+        stderr_of_failure(&refused),
+        "error: repo app has no branch release, which its branch property names\n"
+    );
+    assert_eq!(git(&repo, &["branch", "--show-current"]), "feature\n");
+}
+
+#[test]
 fn clone_run_says_that_a_project_without_a_repo_has_none() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     stdout_of_success(&node.cy("project").args(["add", "crm"]).output().unwrap());
@@ -892,6 +1000,50 @@ fn a_headless_clone_starts_with_its_briefing_from_a_file_outside_its_directory_t
     assert_eq!(fs::read_to_string(&briefing).unwrap(), held);
     assert!(write_error.contains("Permission denied"), "{write_error}");
     assert_eq!(git(&checkout, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_clone_starts_with_the_commands_of_its_repo_before_the_rules() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    let output = node
+        .cy("prop")
+        .args([
+            "set",
+            "test",
+            "python3 -m unittest",
+            "--project",
+            "app",
+            "--repo",
+            "app",
+        ])
+        .output()
+        .unwrap();
+    stdout_of_success(&output);
+    set_rules(&node, &["--project", "app"], "Answer in Polish.");
+    fake_headless(&node, &format!("{BRIEFING}\n{RECORD}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Which command runs the tests?"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    let pid = recorded(&node, &session, "pid");
+    let held =
+        fs::read_to_string(record(&node, &session, &format!("briefing-{}", pid.trim()))).unwrap();
+    assert!(
+        held.starts_with(
+            "# Commands\n\
+             \n\
+             Cloneyard has these commands for repo app:\n\
+             \n\
+             - test: python3 -m unittest\n\
+             \n\
+             # Rules\n"
+        ) && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        "{held}"
+    );
 }
 
 #[test]

@@ -1,0 +1,123 @@
+---
+title: Properties
+description: Your properties, a project's and a repo's, for a repo's commands, the branch a clone starts from and its account, with cy prop set, unset and show.
+---
+
+Properties are named values that clones use, such as a repo's test command or a project's default account. They come in the three layers that [rules](/cloneyard/rules) have: your profile's, a project's and a repo's. A repo takes its project's value, and a project your profile's, unless it sets its own.
+
+## Keys
+
+| Key | Value | Profile | Project | Repo |
+| --- | --- | --- | --- | --- |
+| `install`, `test`, `lint`, `build` | a command on one line | yes | yes | yes |
+| `branch` | a branch of the repo, such as `main` or `origin/main` | yes | yes | yes |
+| `account` | the name of an account | yes | yes | no |
+| `allowed-accounts` | one or more names of accounts | no | yes | no |
+
+## Setting
+
+```bash
+cy prop set account personal
+cy prop set test "cargo test" --project app --repo web
+cy prop set allowed-accounts personal work --project app
+```
+
+```text frame="terminal" title="cy prop set test 'cargo test' --project app --repo web"
+test = cargo test (repo web)
+```
+
+`cy prop set` sets a property of your profile, of a project with `--project`, or of a repo with `--repo`, which needs `--project`. It prints the value the layers now resolve to and the layer it comes from. `allowed-accounts` takes each name as an argument of its own; any other key takes one value, so quote a command with spaces.
+
+A value is checked before it is saved. An unknown key is refused with the known ones, and a key on a layer that can't set it with the layers that can:
+
+```text frame="terminal" title="cy prop set tset x"
+error: no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts
+```
+
+```text frame="terminal" title="cy prop set allowed-accounts work --project app --repo web"
+error: allowed-accounts can't be set on a repo, only on a project
+```
+
+A command with a line break, a name that git doesn't take for a branch, such as `a..b`, and an account the node doesn't have are refused too.
+
+## Showing
+
+```bash
+cy prop show --project app --repo web
+```
+
+```text frame="terminal" title="cy prop show --project app --repo web"
+install           npm ci          project app
+test              cargo test      repo web
+lint              -
+build             -
+branch            main            project app
+account           personal        profile
+allowed-accounts  personal, work  project app
+```
+
+`cy prop show` prints every key with its value and its layer over the layers it is given, and `-` for a key that none of them sets. Without `--project` it shows your profile's.
+
+A property the daemon can't read, such as one a newer version wrote, is left out with a warning in the daemon's log.
+
+## Unsetting
+
+```bash
+cy prop unset test --project app --repo web
+```
+
+```text frame="terminal" title="cy prop unset test --project app --repo web"
+test = npm test (project app)
+```
+
+`cy prop unset` removes a property from a layer and prints what the key falls back to, or `test is not set`. A key the layer doesn't set stays as it is.
+
+## Accounts
+
+`cy clone run` without `--account` runs the clone on the `account` property of the project, or of your profile:
+
+```text frame="terminal" title="cy clone run --project app"
+error: project app has no default account; name one, or set the account property of the project or your profile
+```
+
+A project with `allowed-accounts` refuses every other account, whether `--account` names it or it is the default:
+
+```text frame="terminal" title="cy clone run --project app --account work"
+error: project app doesn't allow account work; it allows personal
+```
+
+Both are checked when a clone starts. A clone that already runs on an account the list has since dropped goes on; `cy clones` names each clone's account, and `cy clone stop` ends one.
+
+## The branch a clone starts from
+
+A clone's branch starts from the repo's `HEAD`, or from the branch that `branch` names: the repo's local branch first, then a remote-tracking one, such as `origin/main`. Cloneyard fetches neither, so `main` is the repo's `main` as your node has it, and `origin/main` is your last fetch.
+
+A repo without the branch refuses the run before a clone is made:
+
+```text frame="terminal" title="cy clone run --project app"
+error: repo web has no branch release, which its branch property names
+```
+
+<Aside type="caution">
+A `branch` of your profile applies to every repo, so a repo without that branch refuses its clones until the repo or its project sets its own.
+</Aside>
+
+## Commands in the briefing
+
+The `install`, `test`, `lint` and `build` that a repo resolves reach its clones in a section of the [briefing](/cloneyard/rules#the-briefing) before the rules:
+
+```md
+# Commands
+
+Cloneyard has these commands for repo web:
+
+- install: npm ci
+- test: cargo test
+```
+
+The section is left out when none of the four is set. A clone reads the commands but runs them only as its permissions allow, so a headless clone still needs them in the `allow` list of the repo's `.claude/settings.json`.
+
+## When a change reaches a clone
+
+- `account`, `allowed-accounts` and `branch` apply to the clones started after the change.
+- The commands reach a clone as a change of its rules does: at once for a new clone, and for one that already has a session at its [next compaction](/cloneyard/rules#when-a-change-reaches-a-clone).

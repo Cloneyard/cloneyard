@@ -19,6 +19,7 @@ mod hook;
 mod output;
 mod ping;
 mod project;
+mod property;
 mod repo;
 mod rpc;
 mod rules;
@@ -92,6 +93,11 @@ enum Command {
     },
     /// List the projects with the names, paths and remotes of their repos
     Projects,
+    /// Set, unset or show the properties clones use: yours, a project's and a repo's
+    Prop {
+        #[command(subcommand)]
+        command: PropCommand,
+    },
     /// Add a repo to a project, or scan one
     Repo {
         #[command(subcommand)]
@@ -142,9 +148,9 @@ enum CloneCommand {
         /// The repo in the project, which a project with one repo can leave out
         #[arg(long)]
         repo: Option<String>,
-        /// The account the clone runs on
+        /// The account the clone runs on, instead of the project's default one, its account property
         #[arg(long)]
-        account: String,
+        account: Option<String>,
         /// Run Claude Code's own terminal interface, which `cy attach` shows, instead of a headless clone
         #[arg(long)]
         interactive: bool,
@@ -183,6 +189,44 @@ enum ProjectCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum PropCommand {
+    /// Set a property of your profile, or of a project or a repo, and print what it is now
+    Set {
+        /// The property: install, test, lint, build, branch, account or allowed-accounts
+        key: String,
+        /// The value; allowed-accounts takes one or more
+        #[arg(required = true)]
+        values: Vec<String>,
+        /// Set the property of this project instead
+        #[arg(long)]
+        project: Option<String>,
+        /// Set the property of this repo in the project instead
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
+    /// Remove a property from your profile, or from a project or a repo, and print what it falls back to
+    Unset {
+        /// The property: install, test, lint, build, branch, account or allowed-accounts
+        key: String,
+        /// Remove the property of this project instead
+        #[arg(long)]
+        project: Option<String>,
+        /// Remove the property of this repo in the project instead
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
+    /// Print every property with its value and the layer it comes from: yours, a project's on top of it, or a repo's on top of both
+    Show {
+        /// Add the properties of this project
+        #[arg(long)]
+        project: Option<String>,
+        /// Add the properties of this repo in the project
+        #[arg(long, requires = "project")]
+        repo: Option<String>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum RepoCommand {
     /// Add the git repo at a path to a project
     Add {
@@ -212,7 +256,7 @@ enum RulesCommand {
         #[arg(long, requires = "project")]
         repo: Option<String>,
     },
-    /// Print the briefing a clone starts with, compiled from your rules, a project's and a repo's, with the size of each in tokens
+    /// Print the briefing a clone starts with, compiled from a repo's commands and from your rules, a project's and a repo's, with the size of each in tokens
     Show {
         /// Add the rules of this project
         #[arg(long)]
@@ -292,6 +336,21 @@ pub fn run() -> ExitCode {
             command: ProjectCommand::Add { project, name },
         } => project::add(&project, name),
         Command::Projects => project::list(),
+        Command::Prop {
+            command:
+                PropCommand::Set {
+                    key,
+                    values,
+                    project,
+                    repo,
+                },
+        } => property::set(&key, values, project, repo),
+        Command::Prop {
+            command: PropCommand::Unset { key, project, repo },
+        } => property::unset(&key, project, repo),
+        Command::Prop {
+            command: PropCommand::Show { project, repo },
+        } => property::show(project, repo),
         Command::Repo {
             command:
                 RepoCommand::Add {

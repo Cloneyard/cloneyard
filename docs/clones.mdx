@@ -5,6 +5,8 @@ description: Headless and interactive clones, their states, cy attach, how cy cl
 
 A clone lives for more than one turn: after an answer it waits for its next message, until you stop it. A headless clone runs `claude -p` from a prompt, and an interactive one runs Claude Code's own terminal interface, which you can attach to.
 
+A clone runs on the account that `--account` names, or on its project's default one, the `account` [property](/cloneyard/properties#accounts). Its branch, such as `cloneyard/ct-0001`, starts from the repo's `HEAD`, or from the branch that the repo's [`branch` property](/cloneyard/properties#the-branch-a-clone-starts-from) names.
+
 Cloneyard marks every clone's checkout as trusted in the account's `.claude.json`, so Claude Code keeps the `allow` list of the repo's own `.claude/settings.json`, which it leaves out in a folder that isn't trusted. A headless clone doesn't take the account's permission mode, and what the repo's settings don't allow is denied at once.
 
 ## Interactive clones

@@ -1,5 +1,6 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, SetParams, ShowParams};
+use cloneyard_api::layer::LayerKind;
+use cloneyard_api::rules::{Briefing, Layer, LayerError, SetParams, ShowParams};
 use serde_json::{Value, json};
 
 fn errors() -> [LayerError; 2] {
@@ -111,6 +112,7 @@ fn the_params_of_rules_set_refuse_a_repo_without_its_project() {
 fn a_briefing_names_each_layer_by_its_kind_and_the_profile_by_null() {
     let briefing = Briefing {
         text: "# Rules".to_owned(),
+        commands: 0,
         layers: vec![
             Layer {
                 kind: LayerKind::Profile,
@@ -129,6 +131,7 @@ fn a_briefing_names_each_layer_by_its_kind_and_the_profile_by_null() {
         budget: 2000,
     };
 
+    assert_eq!(serde_json::to_value(&briefing).unwrap()["commands"], 0);
     assert_eq!(
         serde_json::to_value(briefing).unwrap()["layers"],
         json!([

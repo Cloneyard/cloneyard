@@ -9,12 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use cloneyard_api::account::Account;
 use cloneyard_api::clone::{
     AttachError, Clone, EventsError, EventsParams, EventsResult, HandleParams, ListResult, Mode,
     ResizeError, RunError, RunParams, SendError, SendParams, ShowError, State, StopError,
     TerminalParams,
 };
 use cloneyard_api::project::{Project, Repo};
+use cloneyard_api::property::Key;
 use cloneyard_holder::Size;
 use cloneyard_provider_claude::{
     self as provider, Session, config, headless, interactive, telemetry,
@@ -31,7 +33,7 @@ use uuid::Uuid;
 use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::sandbox::{self, Sandboxing};
-use crate::{adoption, paths, rules, scope, spool};
+use crate::{adoption, paths, property, rules, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -45,7 +47,7 @@ const HOLDER_START: Duration = Duration::from_secs(10);
 /// How often the daemon looks whether a holder greets.
 const HOLDER_POLL: Duration = Duration::from_millis(10);
 
-/// Records a `working` clone, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
+/// Records a `working` clone on the account named or the project's default one, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
 pub(crate) async fn run(
     node: &Arc<Node>,
     params: RunParams,
@@ -60,33 +62,20 @@ pub(crate) async fn run(
     if mode == Mode::Headless && prompt.is_none() {
         return Ok(Err(RunError::NoPrompt { mode }));
     }
-    let Some(project) = node
-        .store
-        .projects(node.id)
-        .await?
-        .into_iter()
-        .find(|known| known.name == project)
-    else {
-        return Ok(Err(RunError::UnknownProject { name: project }));
-    };
-    let Some(account) = node
-        .store
-        .accounts(node.id)
-        .await?
-        .into_iter()
-        .find(|known| known.name == account)
-    else {
-        return Ok(Err(RunError::UnknownAccount { name: account }));
+    let Picked {
+        project,
+        repo,
+        account,
+        start_point,
+    } = match pick(node, project, repo, account).await? {
+        Ok(picked) => picked,
+        Err(error) => return Ok(Err(error)),
     };
     if let Sandboxing::Unavailable { config_file } = &node.sandboxing {
         return Ok(Err(RunError::NoSandbox {
             config: config_file.display().to_string(),
         }));
     }
-    let repo = match pick_repo(&project, repo) {
-        Ok(repo) => repo,
-        Err(error) => return Ok(Err(error)),
-    };
     let account_dir = account
         .dir
         .as_deref()
@@ -124,6 +113,7 @@ pub(crate) async fn run(
         node,
         &clone,
         Path::new(&repo.path),
+        start_point.as_deref(),
         Path::new(account_dir),
         session_id,
         prompt,
@@ -144,6 +134,111 @@ pub(crate) async fn run(
             }))
         }
     }
+}
+
+/// What a new clone runs on and in.
+struct Picked {
+    project: Project,
+    repo: Repo,
+    account: Account,
+    /// The commit the clone's branch starts from, or `None` for the repo's `HEAD`.
+    start_point: Option<String>,
+}
+
+/// The project and the repo that `clone.run` names, the account it names or the project's default one, and the commit of the branch the `branch` property names, or why a clone can't run there, such as an account the project doesn't allow.
+async fn pick(
+    node: &Node,
+    project: String,
+    repo: Option<String>,
+    account: Option<String>,
+) -> anyhow::Result<Result<Picked, RunError>> {
+    let Some(project) = node
+        .store
+        .projects(node.id)
+        .await?
+        .into_iter()
+        .find(|known| known.name == project)
+    else {
+        return Ok(Err(RunError::UnknownProject { name: project }));
+    };
+    let repo = match pick_repo(&project, repo) {
+        Ok(repo) => repo.clone(),
+        Err(error) => return Ok(Err(error)),
+    };
+    let properties = property::of_repo(node, &project.name, &repo.name).await?;
+    let Some(account) =
+        account.or_else(|| property::text(&properties, Key::Account).map(str::to_owned))
+    else {
+        return Ok(Err(RunError::NoAccount {
+            project: project.name,
+        }));
+    };
+    let Some(account) = node
+        .store
+        .accounts(node.id)
+        .await?
+        .into_iter()
+        .find(|known| known.name == account)
+    else {
+        return Ok(Err(RunError::UnknownAccount { name: account }));
+    };
+    if let Some(allowed) = property::list(&properties, Key::AllowedAccounts)
+        && !allowed.contains(&account.name)
+    {
+        return Ok(Err(RunError::AccountNotAllowed {
+            project: project.name,
+            account: account.name,
+            allowed: allowed.to_vec(),
+        }));
+    }
+    let start_point = match property::text(&properties, Key::Branch) {
+        Some(branch) => match commit_of(Path::new(&repo.path), branch).await? {
+            Some(commit) => Some(commit),
+            None => {
+                return Ok(Err(RunError::NoBranch {
+                    repo: repo.name,
+                    branch: branch.to_owned(),
+                }));
+            }
+        },
+        None => None,
+    };
+    Ok(Ok(Picked {
+        project,
+        repo,
+        account,
+        start_point,
+    }))
+}
+
+/// The commit of the repo's local branch `branch`, or else of its remote-tracking one, if it has either; a shared clone sees only the repo's local branches, so the checkout starts from the commit.
+async fn commit_of(repo: &Path, branch: &str) -> anyhow::Result<Option<String>> {
+    for refs in ["refs/heads", "refs/remotes"] {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(repo)
+            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
+            .arg(format!("{refs}/{branch}^{{commit}}"))
+            .stdin(Stdio::null())
+            .output()
+            .await
+            .context("cannot run git")?;
+        match output.status.code() {
+            Some(0) => {
+                return Ok(Some(
+                    String::from_utf8_lossy(&output.stdout).trim().to_owned(),
+                ));
+            }
+            Some(1) => {}
+            _ => bail!(
+                "cannot read branch {branch} of {}: git rev-parse failed ({}): {}",
+                repo.display(),
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        }
+    }
+    Ok(None)
 }
 
 /// The repo of `project` named `name`, or its only one when no name is given.
@@ -167,16 +262,17 @@ fn pick_repo(project: &Project, name: Option<String>) -> Result<&Repo, RunError>
     }
 }
 
-/// Makes the checkout of a new clone and starts `claude` in it on a new session, with `prompt`, when there is one, as its first message.
+/// Makes the checkout of a new clone, on a branch from `start_point` or the repo's `HEAD`, and starts `claude` in it on a new session, with `prompt`, when there is one, as its first message.
 async fn start(
     node: &Arc<Node>,
     clone: &Clone,
     repo: &Path,
+    start_point: Option<&str>,
     account_dir: &Path,
     session_id: Uuid,
     prompt: Option<String>,
 ) -> Result<(), String> {
-    make_checkout(repo, Path::new(&clone.checkout), &clone.branch)
+    make_checkout(repo, Path::new(&clone.checkout), &clone.branch, start_point)
         .await
         .map_err(|error| format!("cannot create the checkout: {error:#}"))?;
     let session = Session::New(session_id);
@@ -426,8 +522,13 @@ async fn listening(holder: &mut Child, files: &paths::Holder) -> Result<(), Stri
     })
 }
 
-/// A `git clone --shared` of `repo` at `checkout`, on a new branch `branch`; git runs there only before the agent does.
-async fn make_checkout(repo: &Path, checkout: &Path, branch: &str) -> anyhow::Result<()> {
+/// A `git clone --shared` of `repo` at `checkout`, on a new branch `branch` from commit `start_point` or the repo's `HEAD`; git runs there only before the agent does.
+async fn make_checkout(
+    repo: &Path,
+    checkout: &Path,
+    branch: &str,
+    start_point: Option<&str>,
+) -> anyhow::Result<()> {
     let dir = checkout
         .parent()
         .with_context(|| format!("{} has no parent", checkout.display()))?;
@@ -442,24 +543,26 @@ async fn make_checkout(repo: &Path, checkout: &Path, branch: &str) -> anyhow::Re
         .mode(0o700)
         .create(dir)
         .with_context(|| format!("cannot create {}", dir.display()))?;
-    git(&[
+    let mut clone = vec![
         OsStr::new("clone"),
         OsStr::new("--shared"),
         OsStr::new("--quiet"),
-        OsStr::new("--"),
-        repo.as_os_str(),
-        checkout.as_os_str(),
-    ])
-    .await?;
-    git(&[
+    ];
+    if start_point.is_some() {
+        clone.push(OsStr::new("--no-checkout"));
+    }
+    clone.extend([OsStr::new("--"), repo.as_os_str(), checkout.as_os_str()]);
+    git(&clone).await?;
+    let mut switch = vec![
         OsStr::new("-C"),
         checkout.as_os_str(),
         OsStr::new("switch"),
         OsStr::new("--quiet"),
         OsStr::new("--create"),
         OsStr::new(branch),
-    ])
-    .await
+    ];
+    switch.extend(start_point.map(OsStr::new));
+    git(&switch).await
 }
 
 async fn git(args: &[&OsStr]) -> anyhow::Result<()> {
@@ -710,13 +813,15 @@ mod tests {
         List, Mode, Resize, ResizeError, Run, RunError, RunParams, SendError, SendParams, Show,
         ShowError, State, Stop, StopError, TerminalParams,
     };
+    use cloneyard_api::property::{Key, Value};
     use cloneyard_rpc::ClientError;
     use cloneyard_store::{NewClone, NewHookEvent};
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::make_checkout;
+    use super::{commit_of, make_checkout};
     use crate::node::Node;
+    use crate::paths;
     use crate::router::tests::{connect, new_repo, open_node};
     use crate::sandbox::Sandboxing;
 
@@ -788,7 +893,7 @@ mod tests {
         RunParams {
             project: project.to_owned(),
             repo: None,
-            account: account.to_owned(),
+            account: Some(account.to_owned()),
             mode: Mode::Headless,
             prompt: Some("Say pong".to_owned()),
         }
@@ -965,6 +1070,154 @@ mod tests {
                 &result,
                 Err(ClientError::Method(RunError::NoSandbox { config }))
                     if config == "/home/me/.config/cloneyard/node.toml"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
+    /// A node with project `app`, whose repo `app` is no repo, and accounts `personal` and `work`.
+    async fn with_app_and_accounts(dir: &TempDir) -> Arc<Node> {
+        let node = open_node(dir).await;
+        node.store
+            .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
+            .await
+            .unwrap()
+            .unwrap();
+        for name in ["personal", "work"] {
+            node.store
+                .add_account(
+                    node.id,
+                    name,
+                    Provider::ClaudeCode,
+                    &format!("/data/{name}"),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        node
+    }
+
+    async fn set_account(node: &Node, project: Option<&str>, name: &str) {
+        node.store
+            .set_property(
+                project.map(str::to_owned),
+                None,
+                Key::Account,
+                Value::Text(name.to_owned()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    fn without_account() -> RunParams {
+        RunParams {
+            account: None,
+            ..params("app", "")
+        }
+    }
+
+    #[tokio::test]
+    async fn run_without_an_account_takes_the_default_of_the_profile_and_the_projects_over_it() {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        let mut client = connect(Arc::clone(&node));
+        set_account(&node, None, "personal").await;
+
+        let profiles = client.request::<Run>(without_account()).await.unwrap();
+        set_account(&node, Some("app"), "work").await;
+        let projects = client.request::<Run>(without_account()).await.unwrap();
+        let named = client
+            .request::<Run>(params("app", "personal"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            [profiles, projects, named].map(|clone| clone.account),
+            ["personal", "work", "personal"]
+        );
+    }
+
+    #[tokio::test]
+    async fn run_without_an_account_or_a_default_one_refuses_and_records_no_clone() {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        let mut client = connect(Arc::clone(&node));
+
+        let result = client.request::<Run>(without_account()).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ClientError::Method(RunError::NoAccount { project })) if project == "app"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn run_refuses_an_account_named_or_default_that_the_project_does_not_allow_and_records_no_clone()
+     {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        node.store
+            .set_property(
+                Some("app".to_owned()),
+                None,
+                Key::AllowedAccounts,
+                Value::List(vec!["personal".to_owned()]),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        set_account(&node, None, "work").await;
+        let mut client = connect(Arc::clone(&node));
+
+        let mut errors = Vec::new();
+        for params in [params("app", "work"), without_account()] {
+            match client.request::<Run>(params).await {
+                Err(ClientError::Method(error)) => errors.push(error),
+                other => panic!("expected an error of clone.run, got {other:?}"),
+            }
+        }
+
+        let refused = RunError::AccountNotAllowed {
+            project: "app".to_owned(),
+            account: "work".to_owned(),
+            allowed: vec!["personal".to_owned()],
+        };
+        assert_eq!(errors, [refused.clone(), refused]);
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+        let allowed = client
+            .request::<Run>(params("app", "personal"))
+            .await
+            .unwrap();
+        assert_eq!(allowed.account, "personal");
+    }
+
+    #[tokio::test]
+    async fn run_names_a_default_account_that_no_account_has() {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        let database = rusqlite::Connection::open(paths::database(dir.path())).unwrap();
+        database
+            .execute(
+                "INSERT INTO property (id, key, value) \
+                 VALUES ('01K9Z3V6Y8Q2N5M7P4R1T0W3Y0', 'account', 'gone')",
+                [],
+            )
+            .unwrap();
+        let mut client = connect(Arc::clone(&node));
+
+        let result = client.request::<Run>(without_account()).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ClientError::Method(RunError::UnknownAccount { name })) if name == "gone"
             ),
             "{result:?}"
         );
@@ -1354,7 +1607,7 @@ mod tests {
         let before = git(&repo, &["for-each-ref"]);
         let checkout = dir.path().join("data/clones/01K/checkout");
 
-        make_checkout(&repo, &checkout, "cloneyard/ct-0001")
+        make_checkout(&repo, &checkout, "cloneyard/ct-0001", None)
             .await
             .unwrap();
         git(
@@ -1388,13 +1641,154 @@ mod tests {
         assert_eq!(mode & 0o777, 0o700, "{mode:o}");
     }
 
+    /// Repo `app` in `dir`, cloned from `upstream`, whose `origin/main` is a commit ahead of its `main` and which sits on `feature`, a commit ahead of `main` too; and the commits of `main`, `origin/main` and `feature`.
+    fn repo_with_branches(dir: &Path) -> (PathBuf, [String; 3]) {
+        let upstream = repo(&dir.join("upstream"));
+        let app = dir.join("app");
+        let cloned = Command::new("git")
+            .args(["clone", "--quiet"])
+            .arg(&upstream)
+            .arg(&app)
+            .status()
+            .unwrap();
+        assert!(cloned.success());
+        git(
+            &upstream,
+            &["commit", "--quiet", "--allow-empty", "-m", "upstream"],
+        );
+        git(&app, &["fetch", "--quiet"]);
+        git(&app, &["switch", "--quiet", "--create", "feature"]);
+        git(
+            &app,
+            &["commit", "--quiet", "--allow-empty", "-m", "feature"],
+        );
+        let commits = ["main", "origin/main", "feature"]
+            .map(|branch| git(&app, &["rev-parse", branch]).trim().to_owned());
+        (fs::canonicalize(app).unwrap(), commits)
+    }
+
+    #[tokio::test]
+    async fn a_branch_is_the_commit_of_the_local_branch_or_else_of_the_remote_tracking_one() {
+        let dir = TempDir::new().unwrap();
+        let (repo, [main, upstream, _]) = repo_with_branches(dir.path());
+
+        let found = [
+            commit_of(&repo, "main").await.unwrap(),
+            commit_of(&repo, "origin/main").await.unwrap(),
+            commit_of(&repo, "release").await.unwrap(),
+            commit_of(&repo, "-x").await.unwrap(),
+        ];
+
+        assert_eq!(found, [Some(main), Some(upstream), None, None]);
+    }
+
+    #[tokio::test]
+    async fn reading_a_branch_of_a_path_that_is_no_repo_fails_with_what_git_says() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("missing");
+
+        let error = commit_of(&missing, "main").await.unwrap_err();
+
+        let message = format!("{error:#}");
+        assert!(
+            message.starts_with(&format!(
+                "cannot read branch main of {}: git rev-parse failed (exit status: 128): fatal: ",
+                missing.display()
+            )),
+            "{message}"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_checkout_starts_from_a_commit_of_the_repo_that_its_head_does_not_reach_and_leaves_the_repo_alone()
+     {
+        let dir = TempDir::new().unwrap();
+        let (repo, [main, upstream, _]) = repo_with_branches(dir.path());
+        let before = (
+            git(&repo, &["for-each-ref"]),
+            git(&repo, &["status", "--porcelain"]),
+        );
+
+        let mut checkouts = Vec::new();
+        for (at, start_point) in [&main, &upstream].into_iter().enumerate() {
+            let checkout = dir.path().join(format!("data/clones/{at}/checkout"));
+            make_checkout(&repo, &checkout, "cloneyard/ct-0001", Some(start_point))
+                .await
+                .unwrap();
+            checkouts.push((
+                git(&checkout, &["rev-parse", "HEAD"]).trim().to_owned(),
+                git(&checkout, &["branch", "--show-current"]),
+                git(&checkout, &["status", "--porcelain"]),
+            ));
+        }
+
+        assert_eq!(
+            checkouts,
+            [
+                (main, "cloneyard/ct-0001\n".to_owned(), String::new()),
+                (upstream, "cloneyard/ct-0001\n".to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(
+            (
+                git(&repo, &["for-each-ref"]),
+                git(&repo, &["status", "--porcelain"]),
+            ),
+            before
+        );
+    }
+
+    #[tokio::test]
+    async fn run_refuses_a_branch_property_that_the_repo_has_no_branch_for_and_records_no_clone() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (repo, _) = repo_with_branches(dir.path());
+        node.store
+            .add_project(
+                node.id,
+                "app",
+                Some(new_repo("app", repo.to_str().unwrap())),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        node.store
+            .add_account(node.id, "personal", Provider::ClaudeCode, "/data/personal")
+            .await
+            .unwrap()
+            .unwrap();
+        node.store
+            .set_property(
+                Some("app".to_owned()),
+                None,
+                Key::Branch,
+                Value::Text("release".to_owned()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let mut client = connect(Arc::clone(&node));
+
+        let result = client.request::<Run>(params("app", "personal")).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ClientError::Method(RunError::NoBranch { repo, branch }))
+                    if repo == "app" && branch == "release"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
     #[tokio::test]
     async fn a_checkout_of_a_path_that_is_no_repo_fails_with_what_git_says() {
         let dir = TempDir::new().unwrap();
         let missing = dir.path().join("missing");
         let checkout = dir.path().join("clones/01K/checkout");
 
-        let error = make_checkout(&missing, &checkout, "cloneyard/ct-0001")
+        let error = make_checkout(&missing, &checkout, "cloneyard/ct-0001", None)
             .await
             .unwrap_err();
 

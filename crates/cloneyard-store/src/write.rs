@@ -29,6 +29,7 @@ pub(crate) enum Entity {
     Clone,
     Session,
     Rules,
+    Property,
 }
 
 impl Entity {
@@ -43,6 +44,7 @@ impl Entity {
             Self::Clone => "clone",
             Self::Session => "session",
             Self::Rules => "rules",
+            Self::Property => "property",
         }
     }
 
@@ -55,7 +57,8 @@ impl Entity {
             | Self::Account
             | Self::Clone
             | Self::Session
-            | Self::Rules => &["id"],
+            | Self::Rules
+            | Self::Property => &["id"],
             Self::RepoPath => &["repo_id", "node_id"],
             Self::AccountDir => &["account_id", "node_id"],
         }
@@ -214,6 +217,30 @@ impl Changes<'_> {
             bail!("no {} {}", entity.table(), key.join(":"));
         }
         self.log(entity, "upsert", fields)
+    }
+
+    /// Removes the row of `entity` whose key columns have the values in `key`.
+    pub(crate) fn delete(
+        &mut self,
+        entity: Entity,
+        key: &[(&'static str, Value)],
+    ) -> anyhow::Result<()> {
+        let conditions: Vec<String> = key
+            .iter()
+            .map(|(column, _)| format!("{column} = ?"))
+            .collect();
+        let deleted = self.transaction.execute(
+            &format!(
+                "DELETE FROM {} WHERE {}",
+                entity.table(),
+                conditions.join(" AND ")
+            ),
+            params_from_iter(key.iter().map(|(_, value)| column(value))),
+        )?;
+        if deleted != 1 {
+            bail!("no {} to delete", entity.table());
+        }
+        self.log(entity, "delete", key)
     }
 
     /// The next number of the counter `key` in `meta`, which starts at 1 and never gives a number twice.

@@ -1,11 +1,12 @@
 use anyhow::Context as _;
-use cloneyard_api::rules::{LayerError, LayerKind};
-use rusqlite::{Connection, OptionalExtension as _, params_from_iter};
+use cloneyard_api::layer::LayerKind;
+use cloneyard_api::rules::LayerError;
 use serde_json::json;
 use ulid::Ulid;
 
+use crate::layer::{Layer, UnknownLayer, first, first_in_write, layers};
 use crate::store::Store;
-use crate::write::{Changes, Entity};
+use crate::write::Entity;
 
 /// The rules of one layer, as they were set.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -32,7 +33,7 @@ impl Store {
             let find = |sql: &str, params: &[&str]| first(connection, sql, params);
             match layers(find, project, repo)? {
                 Ok(layers) => Ok(Ok(read(find, layers)?)),
-                Err(error) => Ok(Err(error)),
+                Err(unknown) => Ok(Err(unknown.into())),
             }
         })
         .await
@@ -57,7 +58,7 @@ impl Store {
                 repo,
             )? {
                 Ok(layers) => layers,
-                Err(error) => return Ok(Err(error)),
+                Err(unknown) => return Ok(Err(unknown.into())),
             };
             let layer = layers.last().context("no layer to set")?;
             let (condition, params) = layer.row();
@@ -86,49 +87,11 @@ impl Store {
     }
 }
 
-/// The first column of the first row of a query, if it gives a row.
-fn first(connection: &Connection, sql: &str, params: &[&str]) -> rusqlite::Result<Option<String>> {
-    connection
-        .query_row(sql, params_from_iter(params), |row| row.get(0))
-        .optional()
-}
-
-/// `first` inside a write.
-fn first_in_write(
-    changes: &Changes<'_>,
-    sql: &str,
-    params: &[&str],
-) -> rusqlite::Result<Option<String>> {
-    changes
-        .query_row(sql, params_from_iter(params), |row| row.get(0))
-        .optional()
-}
-
-/// A layer asked for, with the id of its project or repo.
-struct Layer {
-    kind: LayerKind,
-    name: Option<String>,
-    id: Option<String>,
-}
-
-impl Layer {
-    /// The column of `rules` that holds the layer's project or repo, or `None` for the profile's.
-    fn column(&self) -> Option<&'static str> {
-        match self.kind {
-            LayerKind::Profile => None,
-            LayerKind::Project => Some("project_id"),
-            LayerKind::Repo => Some("repo_id"),
-        }
-    }
-
-    /// The condition on `rules` that picks the layer's row, and its params.
-    fn row(&self) -> (String, Vec<&str>) {
-        match (self.column(), &self.id) {
-            (Some(column), Some(id)) => (format!("{column} = ?1"), vec![id.as_str()]),
-            _ => (
-                "project_id IS NULL AND repo_id IS NULL".to_owned(),
-                Vec::new(),
-            ),
+impl From<UnknownLayer> for LayerError {
+    fn from(unknown: UnknownLayer) -> Self {
+        match unknown {
+            UnknownLayer::Project { name } => Self::UnknownProject { name },
+            UnknownLayer::Repo { project, name } => Self::UnknownRepo { project, name },
         }
     }
 }
@@ -155,51 +118,10 @@ fn read(
         .collect()
 }
 
-/// The profile's layer, then project `project`'s when one is given, then its repo `repo`'s when that is given too; `find` gives the first column of the first row of a query, if any.
-fn layers(
-    find: impl Fn(&str, &[&str]) -> rusqlite::Result<Option<String>>,
-    project: Option<String>,
-    repo: Option<String>,
-) -> rusqlite::Result<Result<Vec<Layer>, LayerError>> {
-    let mut layers = vec![Layer {
-        kind: LayerKind::Profile,
-        name: None,
-        id: None,
-    }];
-    let Some(project) = project else {
-        return Ok(Ok(layers));
-    };
-    let Some(project_id) = find("SELECT id FROM project WHERE name = ?1", &[&project])? else {
-        return Ok(Err(LayerError::UnknownProject { name: project }));
-    };
-    layers.push(Layer {
-        kind: LayerKind::Project,
-        name: Some(project.clone()),
-        id: Some(project_id.clone()),
-    });
-    if let Some(repo) = repo {
-        let Some(repo_id) = find(
-            "SELECT id FROM repo WHERE project_id = ?1 AND name = ?2",
-            &[&project_id, &repo],
-        )?
-        else {
-            return Ok(Err(LayerError::UnknownRepo {
-                project,
-                name: repo,
-            }));
-        };
-        layers.push(Layer {
-            kind: LayerKind::Repo,
-            name: Some(repo),
-            id: Some(repo_id),
-        });
-    }
-    Ok(Ok(layers))
-}
-
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::rules::{LayerError, LayerKind};
+    use cloneyard_api::layer::LayerKind;
+    use cloneyard_api::rules::LayerError;
     use rusqlite::Connection;
     use tempfile::TempDir;
     use ulid::Ulid;

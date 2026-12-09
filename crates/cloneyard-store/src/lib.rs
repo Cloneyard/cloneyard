@@ -2,6 +2,8 @@
 
 mod clone;
 mod hook;
+mod layer;
+mod property;
 mod rules;
 mod scan;
 mod schema;
@@ -12,6 +14,8 @@ mod write;
 
 pub use clone::NewClone;
 pub use hook::{NewHookEvent, Refused};
+pub use layer::UnknownLayer;
+pub use property::StoredProperty;
 pub use rules::Rules;
 pub use store::{NewRepo, RemoteOwner, Store};
 pub use telemetry::{ApiError, ApiRequest, NewTelemetry, TelemetryEvent, ToolDecision, ToolResult};

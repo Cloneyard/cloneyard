@@ -92,6 +92,21 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
             repos: vec!["crm-backend".to_owned(), "crm-frontend".to_owned()],
         }
         .encode(),
+        RunError::NoAccount {
+            project: "app".to_owned(),
+        }
+        .encode(),
+        RunError::AccountNotAllowed {
+            project: "app".to_owned(),
+            account: "work".to_owned(),
+            allowed: vec!["personal".to_owned(), "ci".to_owned()],
+        }
+        .encode(),
+        RunError::NoBranch {
+            repo: "web".to_owned(),
+            branch: "origin/main".to_owned(),
+        }
+        .encode(),
     ]
     .into_iter()
     .map(|encoded| {
@@ -116,6 +131,12 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
                 1212,
                 json!({"project": "crm", "repos": ["crm-backend", "crm-frontend"]})
             ),
+            (1213, json!({"project": "app"})),
+            (
+                1214,
+                json!({"project": "app", "account": "work", "allowed": ["personal", "ci"]})
+            ),
+            (1215, json!({"repo": "web", "branch": "origin/main"})),
         ]
     );
 }
@@ -282,6 +303,37 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
 }
 
 #[test]
+fn the_errors_of_clone_run_from_a_projects_properties_name_the_property() {
+    let messages = [
+        RunError::NoAccount {
+            project: "app".to_owned(),
+        }
+        .to_string(),
+        RunError::AccountNotAllowed {
+            project: "app".to_owned(),
+            account: "work".to_owned(),
+            allowed: vec!["personal".to_owned(), "ci".to_owned()],
+        }
+        .to_string(),
+        RunError::NoBranch {
+            repo: "web".to_owned(),
+            branch: "origin/main".to_owned(),
+        }
+        .to_string(),
+    ];
+
+    assert_eq!(
+        messages,
+        [
+            "project app has no default account; name one, \
+             or set the account property of the project or your profile",
+            "project app doesn't allow account work; it allows personal, ci",
+            "repo web has no branch origin/main, which its branch property names",
+        ]
+    );
+}
+
+#[test]
 fn a_clone_is_in_a_turn_while_working_or_blocked_and_has_ended_once_stopped_or_done() {
     let states = [
         State::Working,
@@ -398,6 +450,14 @@ fn run_params_take_a_headless_clone_without_a_mode_and_an_interactive_one_withou
         (interactive.mode, interactive.prompt),
         (Mode::Interactive, None)
     );
+}
+
+#[test]
+fn run_params_take_no_account_for_the_default_one() {
+    let params: RunParams =
+        serde_json::from_value(json!({"project": "app", "prompt": "Hi"})).unwrap();
+
+    assert_eq!(params.account, None);
 }
 
 #[test]

@@ -25,7 +25,7 @@ const LAST_EVENTS: u32 = 10;
 pub(crate) fn run(
     project: String,
     repo: Option<String>,
-    account: String,
+    account: Option<String>,
     interactive: bool,
     prompt: Option<String>,
 ) -> anyhow::Result<()> {
