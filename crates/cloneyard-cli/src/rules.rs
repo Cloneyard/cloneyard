@@ -3,7 +3,8 @@ use std::fs;
 use std::process::Command;
 
 use anyhow::{Context as _, bail};
-use cloneyard_api::rules::{Briefing, Layer, LayerKind, Set, SetParams, Show, ShowParams};
+use cloneyard_api::layer::LayerKind;
+use cloneyard_api::rules::{Briefing, Layer, Set, SetParams, Show, ShowParams};
 
 use crate::connection;
 use crate::output::{grouped, table};
@@ -137,7 +138,8 @@ pub(crate) fn warn_over_budget(briefing: &Briefing) {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::rules::{Briefing, Layer, LayerKind};
+    use cloneyard_api::layer::LayerKind;
+    use cloneyard_api::rules::{Briefing, Layer};
 
     use super::sizes;
 

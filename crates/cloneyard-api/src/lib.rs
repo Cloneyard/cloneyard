@@ -14,6 +14,7 @@ use crate::rpc::{
 
 pub mod account;
 pub mod clone;
+pub mod layer;
 pub mod project;
 pub mod repo;
 pub mod rpc;

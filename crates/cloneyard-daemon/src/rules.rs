@@ -6,7 +6,8 @@ use std::path::PathBuf;
 
 use anyhow::Context as _;
 use cloneyard_api::clone::Clone;
-use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, SetParams, ShowParams};
+use cloneyard_api::layer::LayerKind;
+use cloneyard_api::rules::{Briefing, Layer, LayerError, SetParams, ShowParams};
 use cloneyard_store::Rules;
 
 use crate::node::Node;
@@ -140,7 +141,8 @@ pub(crate) fn tokens(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::rules::{Briefing, LayerError, LayerKind, Set, SetParams, Show, ShowParams};
+    use cloneyard_api::layer::LayerKind;
+    use cloneyard_api::rules::{Briefing, LayerError, Set, SetParams, Show, ShowParams};
     use cloneyard_rpc::{ClientError, Error};
     use cloneyard_store::Rules;
     use tempfile::TempDir;

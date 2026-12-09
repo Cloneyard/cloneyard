@@ -1869,7 +1869,7 @@
         "type": "object"
       },
       "LayerKind": {
-        "description": "Whose rules a layer holds: yours in every project, a project's or a repo's.",
+        "description": "Whose a layer is: yours in every project, a project's or a repo's; a repo's goes on top of its project's, and a project's on top of yours.",
         "enum": [
           "profile",
           "project",

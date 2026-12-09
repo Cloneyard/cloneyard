@@ -2,6 +2,7 @@
 
 mod clone;
 mod hook;
+mod layer;
 mod rules;
 mod scan;
 mod schema;

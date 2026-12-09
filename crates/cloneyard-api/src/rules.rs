@@ -1,6 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::layer::LayerKind;
 use crate::{ErrorCode, Method, MethodError};
 
 pub struct Show;
@@ -128,15 +129,6 @@ pub struct Layer {
     pub text: String,
     /// The size of the rules in tokens, their bytes divided by 4 and rounded up.
     pub tokens: u64,
-}
-
-/// Whose rules a layer holds: yours in every project, a project's or a repo's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum LayerKind {
-    Profile,
-    Project,
-    Repo,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]

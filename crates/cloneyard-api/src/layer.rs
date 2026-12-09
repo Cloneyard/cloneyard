@@ -1,0 +1,11 @@
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+/// Whose a layer is: yours in every project, a project's or a repo's; a repo's goes on top of its project's, and a project's on top of yours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerKind {
+    Profile,
+    Project,
+    Repo,
+}

@@ -1,5 +1,6 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::rules::{Briefing, Layer, LayerError, LayerKind, SetParams, ShowParams};
+use cloneyard_api::layer::LayerKind;
+use cloneyard_api::rules::{Briefing, Layer, LayerError, SetParams, ShowParams};
 use serde_json::{Value, json};
 
 fn errors() -> [LayerError; 2] {
