@@ -21,16 +21,24 @@ Commands
 CI
   .github/workflows/ci.yml               CI on pull_request, push: fmt, clippy, test, docs, deps, musl
   .github/workflows/commit-messages.yml  Commit messages on pull_request: check
-  runs                                   rustup toolchain install; cargo fmt --check; cargo test --locked; +11 more
+  runs                                   rustup toolchain install; cargo fmt --check; cargo clippy --all-targets --locked -- -D warnings; cargo test --locked; leaked=0; npx --yes @fkrzski/docs-schema@0.6.0 docs; cargo deny --locked check; shellcheck scripts/check-licence-direction scripts/test-check-licence-direction; +9 more
 Code
-  crates  26,543 lines in 112 files
+  crates  23,612 lines in 100 files
   tools    2,307 lines in 1 file
 Licence  AGPL-3.0-only (Cargo.toml)
-History  255 commits since 2026-11-05, 3 authors
+History  247 commits since 2026-11-05, 3 authors
 Docs
   AGENTS.md                              Agent instructions
+  CHANGELOG.md                           Changelog
+  CLAUDE.md                              Cloneyard: Agent skills, Code, Commits
+  CODING_STANDARDS.md                    Coding standards: Errors, Resources, Tests, +2 more
+  CONTRIBUTING.md                        Contributing to Cloneyard: Workflow, Contributor Licence Agreement, Commits, +2 more
+  GLOSSARY.md                            Cloneyard: Language
   README.md                              Cloneyard: Building from source, Contributing, Licence
-  +45 more
+  SECURITY.md                            Security policy: Reporting a vulnerability, Supported versions
+  docs/adr/0001-agpl-only-with-cla.md    AGPL-3.0-only with a CLA: Considered options
+  docs/adr/0002-json-rpc-over-ndjson.md  JSON-RPC 2.0 over NDJSON with our own d…: Considered options
+  +36 more
 Agent files  CLAUDE.md, AGENTS.md, .claude/
 ```
 
