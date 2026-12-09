@@ -643,6 +643,43 @@ fn clone_commands_name_the_project_account_or_clone_they_do_not_know() {
 }
 
 #[test]
+fn clone_run_without_an_account_runs_on_the_projects_default_one_or_says_it_has_none() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+    let run_on_default = || {
+        node.cy("clone")
+            .args(["run", "--project", "app", "Say pong"])
+            .output()
+            .unwrap()
+    };
+
+    let refused = run_on_default();
+    let set = node
+        .cy("prop")
+        .args(["set", "account", "personal", "--project", "app"])
+        .output()
+        .unwrap();
+    let started = run_on_default();
+
+    assert_eq!(
+        stderr_of_failure(&refused),
+        "error: project app has no default account; name one, \
+         or set the account property of the project or your profile\n"
+    );
+    stdout_of_success(&set);
+    assert_eq!(stdout_of_success(&started), "CT-0001\n");
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let session = field(&show(&node, "ct-1"), "session");
+    assert_eq!(
+        recorded(&node, &session, "config-dir"),
+        claude_dir(&node, "personal").to_str().unwrap()
+    );
+}
+
+#[test]
 fn clone_run_says_that_a_project_without_a_repo_has_none() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     stdout_of_success(&node.cy("project").args(["add", "crm"]).output().unwrap());

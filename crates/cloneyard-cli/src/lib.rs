@@ -148,9 +148,9 @@ enum CloneCommand {
         /// The repo in the project, which a project with one repo can leave out
         #[arg(long)]
         repo: Option<String>,
-        /// The account the clone runs on
+        /// The account the clone runs on, instead of the project's default one, its account property
         #[arg(long)]
-        account: String,
+        account: Option<String>,
         /// Run Claude Code's own terminal interface, which `cy attach` shows, instead of a headless clone
         #[arg(long)]
         interactive: bool,

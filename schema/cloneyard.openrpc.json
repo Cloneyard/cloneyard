@@ -1007,10 +1007,12 @@
       "params": [
         {
           "name": "account",
-          "required": true,
           "schema": {
-            "description": "The name of the account the clone runs on.",
-            "type": "string"
+            "description": "The name of the account the clone runs on, or null for the project's default: the `account` property of the project or the profile.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         {
@@ -1170,6 +1172,21 @@
             "required": [
               "project",
               "repos"
+            ]
+          }
+        },
+        {
+          "code": 1213,
+          "message": "No account named and no default one",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project"
             ]
           }
         }

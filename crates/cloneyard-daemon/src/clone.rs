@@ -9,12 +9,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context as _, bail};
+use cloneyard_api::account::Account;
 use cloneyard_api::clone::{
     AttachError, Clone, EventsError, EventsParams, EventsResult, HandleParams, ListResult, Mode,
     ResizeError, RunError, RunParams, SendError, SendParams, ShowError, State, StopError,
     TerminalParams,
 };
 use cloneyard_api::project::{Project, Repo};
+use cloneyard_api::property::Key;
 use cloneyard_holder::Size;
 use cloneyard_provider_claude::{
     self as provider, Session, config, headless, interactive, telemetry,
@@ -31,7 +33,7 @@ use uuid::Uuid;
 use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::sandbox::{self, Sandboxing};
-use crate::{adoption, paths, rules, scope, spool};
+use crate::{adoption, paths, property, rules, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -45,7 +47,7 @@ const HOLDER_START: Duration = Duration::from_secs(10);
 /// How often the daemon looks whether a holder greets.
 const HOLDER_POLL: Duration = Duration::from_millis(10);
 
-/// Records a `working` clone, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
+/// Records a `working` clone on the account named or the project's default one, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
 pub(crate) async fn run(
     node: &Arc<Node>,
     params: RunParams,
@@ -60,33 +62,19 @@ pub(crate) async fn run(
     if mode == Mode::Headless && prompt.is_none() {
         return Ok(Err(RunError::NoPrompt { mode }));
     }
-    let Some(project) = node
-        .store
-        .projects(node.id)
-        .await?
-        .into_iter()
-        .find(|known| known.name == project)
-    else {
-        return Ok(Err(RunError::UnknownProject { name: project }));
-    };
-    let Some(account) = node
-        .store
-        .accounts(node.id)
-        .await?
-        .into_iter()
-        .find(|known| known.name == account)
-    else {
-        return Ok(Err(RunError::UnknownAccount { name: account }));
+    let Picked {
+        project,
+        repo,
+        account,
+    } = match pick(node, project, repo, account).await? {
+        Ok(picked) => picked,
+        Err(error) => return Ok(Err(error)),
     };
     if let Sandboxing::Unavailable { config_file } = &node.sandboxing {
         return Ok(Err(RunError::NoSandbox {
             config: config_file.display().to_string(),
         }));
     }
-    let repo = match pick_repo(&project, repo) {
-        Ok(repo) => repo,
-        Err(error) => return Ok(Err(error)),
-    };
     let account_dir = account
         .dir
         .as_deref()
@@ -144,6 +132,57 @@ pub(crate) async fn run(
             }))
         }
     }
+}
+
+/// What a new clone runs on and in.
+struct Picked {
+    project: Project,
+    repo: Repo,
+    account: Account,
+}
+
+/// The project and the repo that `clone.run` names, and the account it names or the project's default one, or why a clone can't run there.
+async fn pick(
+    node: &Node,
+    project: String,
+    repo: Option<String>,
+    account: Option<String>,
+) -> anyhow::Result<Result<Picked, RunError>> {
+    let Some(project) = node
+        .store
+        .projects(node.id)
+        .await?
+        .into_iter()
+        .find(|known| known.name == project)
+    else {
+        return Ok(Err(RunError::UnknownProject { name: project }));
+    };
+    let repo = match pick_repo(&project, repo) {
+        Ok(repo) => repo.clone(),
+        Err(error) => return Ok(Err(error)),
+    };
+    let properties = property::of_repo(node, &project.name, &repo.name).await?;
+    let Some(account) =
+        account.or_else(|| property::text(&properties, Key::Account).map(str::to_owned))
+    else {
+        return Ok(Err(RunError::NoAccount {
+            project: project.name,
+        }));
+    };
+    let Some(account) = node
+        .store
+        .accounts(node.id)
+        .await?
+        .into_iter()
+        .find(|known| known.name == account)
+    else {
+        return Ok(Err(RunError::UnknownAccount { name: account }));
+    };
+    Ok(Ok(Picked {
+        project,
+        repo,
+        account,
+    }))
 }
 
 /// The repo of `project` named `name`, or its only one when no name is given.
@@ -710,6 +749,7 @@ mod tests {
         List, Mode, Resize, ResizeError, Run, RunError, RunParams, SendError, SendParams, Show,
         ShowError, State, Stop, StopError, TerminalParams,
     };
+    use cloneyard_api::property::{Key, Value};
     use cloneyard_rpc::ClientError;
     use cloneyard_store::{NewClone, NewHookEvent};
     use tempfile::TempDir;
@@ -717,6 +757,7 @@ mod tests {
 
     use super::make_checkout;
     use crate::node::Node;
+    use crate::paths;
     use crate::router::tests::{connect, new_repo, open_node};
     use crate::sandbox::Sandboxing;
 
@@ -788,7 +829,7 @@ mod tests {
         RunParams {
             project: project.to_owned(),
             repo: None,
-            account: account.to_owned(),
+            account: Some(account.to_owned()),
             mode: Mode::Headless,
             prompt: Some("Say pong".to_owned()),
         }
@@ -965,6 +1006,114 @@ mod tests {
                 &result,
                 Err(ClientError::Method(RunError::NoSandbox { config }))
                     if config == "/home/me/.config/cloneyard/node.toml"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
+    /// A node with project `app`, whose repo `app` is no repo, and accounts `personal` and `work`.
+    async fn with_app_and_accounts(dir: &TempDir) -> Arc<Node> {
+        let node = open_node(dir).await;
+        node.store
+            .add_project(node.id, "app", Some(new_repo("app", "/code/app")))
+            .await
+            .unwrap()
+            .unwrap();
+        for name in ["personal", "work"] {
+            node.store
+                .add_account(
+                    node.id,
+                    name,
+                    Provider::ClaudeCode,
+                    &format!("/data/{name}"),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        node
+    }
+
+    async fn set_account(node: &Node, project: Option<&str>, name: &str) {
+        node.store
+            .set_property(
+                project.map(str::to_owned),
+                None,
+                Key::Account,
+                Value::Text(name.to_owned()),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+    }
+
+    fn without_account() -> RunParams {
+        RunParams {
+            account: None,
+            ..params("app", "")
+        }
+    }
+
+    #[tokio::test]
+    async fn run_without_an_account_takes_the_default_of_the_profile_and_the_projects_over_it() {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        let mut client = connect(Arc::clone(&node));
+        set_account(&node, None, "personal").await;
+
+        let profiles = client.request::<Run>(without_account()).await.unwrap();
+        set_account(&node, Some("app"), "work").await;
+        let projects = client.request::<Run>(without_account()).await.unwrap();
+        let named = client
+            .request::<Run>(params("app", "personal"))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            [profiles, projects, named].map(|clone| clone.account),
+            ["personal", "work", "personal"]
+        );
+    }
+
+    #[tokio::test]
+    async fn run_without_an_account_or_a_default_one_refuses_and_records_no_clone() {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        let mut client = connect(Arc::clone(&node));
+
+        let result = client.request::<Run>(without_account()).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ClientError::Method(RunError::NoAccount { project })) if project == "app"
+            ),
+            "{result:?}"
+        );
+        assert_eq!(node.store.clones(node.id).await.unwrap(), []);
+    }
+
+    #[tokio::test]
+    async fn run_names_a_default_account_that_no_account_has() {
+        let dir = TempDir::new().unwrap();
+        let node = with_app_and_accounts(&dir).await;
+        let database = rusqlite::Connection::open(paths::database(dir.path())).unwrap();
+        database
+            .execute(
+                "INSERT INTO property (id, key, value) \
+                 VALUES ('01K9Z3V6Y8Q2N5M7P4R1T0W3Y0', 'account', 'gone')",
+                [],
+            )
+            .unwrap();
+        let mut client = connect(Arc::clone(&node));
+
+        let result = client.request::<Run>(without_account()).await;
+
+        assert!(
+            matches!(
+                &result,
+                Err(ClientError::Method(RunError::UnknownAccount { name })) if name == "gone"
             ),
             "{result:?}"
         );

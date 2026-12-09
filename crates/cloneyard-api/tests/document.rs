@@ -507,7 +507,7 @@ fn describes_the_params_of_clone_run_by_name() {
     assert_eq!(
         params,
         [
-            (&json!("account"), &json!(true)),
+            (&json!("account"), &Value::Null),
             (&json!("mode"), &Value::Null),
             (&json!("project"), &json!(true)),
             (&json!("prompt"), &Value::Null),
@@ -550,6 +550,11 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!(1212),
                 json!("Project has several repos"),
                 json!(["project", "repos"])
+            ),
+            (
+                json!(1213),
+                json!("No account named and no default one"),
+                json!(["project"])
             ),
         ]
     );

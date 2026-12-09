@@ -25,8 +25,8 @@ pub struct RunParams {
     pub project: String,
     /// The name of that repo in the project, which a project with one repo on this node can leave out.
     pub repo: Option<String>,
-    /// The name of the account the clone runs on.
-    pub account: String,
+    /// The name of the account the clone runs on, or null for the project's default: the `account` property of the project or the profile.
+    pub account: Option<String>,
     #[serde(default)]
     pub mode: Mode,
     /// The first message to the clone, which a headless one needs.
@@ -59,6 +59,12 @@ pub enum RunError {
         /// The names of the project's repos on this node, sorted.
         repos: Vec<String>,
     },
+    /// No account was named, and neither the project nor the profile has an `account` property.
+    #[error(
+        "project {project} has no default account; name one, \
+         or set the account property of the project or your profile"
+    )]
+    NoAccount { project: String },
 }
 
 impl MethodError for RunError {
@@ -71,6 +77,7 @@ impl MethodError for RunError {
         NO_REPO,
         UNKNOWN_REPO,
         SEVERAL_REPOS,
+        NO_ACCOUNT,
     ];
 }
 
@@ -150,6 +157,12 @@ const SEVERAL_REPOS: ErrorCode = ErrorCode {
     variant: "SeveralRepos",
     code: 1212,
     message: "Project has several repos",
+};
+
+const NO_ACCOUNT: ErrorCode = ErrorCode {
+    variant: "NoAccount",
+    code: 1213,
+    message: "No account named and no default one",
 };
 
 pub struct List;

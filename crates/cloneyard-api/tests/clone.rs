@@ -92,6 +92,10 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
             repos: vec!["crm-backend".to_owned(), "crm-frontend".to_owned()],
         }
         .encode(),
+        RunError::NoAccount {
+            project: "app".to_owned(),
+        }
+        .encode(),
     ]
     .into_iter()
     .map(|encoded| {
@@ -116,6 +120,7 @@ fn each_error_of_clone_run_has_its_own_code_and_its_fields_as_data() {
                 1212,
                 json!({"project": "crm", "repos": ["crm-backend", "crm-frontend"]})
             ),
+            (1213, json!({"project": "app"})),
         ]
     );
 }
@@ -223,6 +228,10 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             repos: vec!["crm-backend".to_owned(), "crm-frontend".to_owned()],
         }
         .to_string(),
+        RunError::NoAccount {
+            project: "app".to_owned(),
+        }
+        .to_string(),
         StopError::UnknownClone { handle }.to_string(),
         StopError::NotRunning {
             handle,
@@ -268,6 +277,8 @@ fn the_clone_errors_name_the_project_account_clone_or_settings() {
             "project crm has no repo on this node",
             "no repo web in project crm",
             "project crm has several repos, pick one: crm-backend, crm-frontend",
+            "project app has no default account; name one, \
+             or set the account property of the project or your profile",
             "no clone CT-0007",
             "clone CT-0007 is stopped, not running",
             "clone CT-0007 is blocked, so it takes a message only once its turn has ended",
@@ -398,6 +409,14 @@ fn run_params_take_a_headless_clone_without_a_mode_and_an_interactive_one_withou
         (interactive.mode, interactive.prompt),
         (Mode::Interactive, None)
     );
+}
+
+#[test]
+fn run_params_take_no_account_for_the_default_one() {
+    let params: RunParams =
+        serde_json::from_value(json!({"project": "app", "prompt": "Hi"})).unwrap();
+
+    assert_eq!(params.account, None);
 }
 
 #[test]

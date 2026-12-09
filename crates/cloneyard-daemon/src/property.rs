@@ -1,3 +1,4 @@
+use anyhow::bail;
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::property::{
     Key, Properties, Property, SetError, SetParams, ShowError, ShowParams, Source, UnsetError,
@@ -6,6 +7,35 @@ use cloneyard_api::property::{
 use cloneyard_store::{StoredProperty, UnknownLayer};
 
 use crate::node::Node;
+
+/// Every property of repo `repo` in project `project`, as its layers and those of the project and the profile resolve it.
+pub(crate) async fn of_repo(
+    node: &Node,
+    project: &str,
+    repo: &str,
+) -> anyhow::Result<Vec<Property>> {
+    match node
+        .store
+        .properties(Some(project.to_owned()), Some(repo.to_owned()))
+        .await?
+    {
+        Ok(stored) => Ok(resolve(stored)),
+        Err(UnknownLayer::Project { name }) => bail!("no project {name}"),
+        Err(UnknownLayer::Repo { project, name }) => bail!("no repo {name} in project {project}"),
+    }
+}
+
+/// The text of `key` in `properties`, if a layer sets it.
+pub(crate) fn text(properties: &[Property], key: Key) -> Option<&str> {
+    match &properties
+        .iter()
+        .find(|property| property.key == key)?
+        .value
+    {
+        Some(Value::Text(text)) => Some(text),
+        _ => None,
+    }
+}
 
 pub(crate) async fn show(
     node: &Node,
