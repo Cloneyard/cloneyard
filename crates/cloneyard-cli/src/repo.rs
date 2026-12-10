@@ -447,11 +447,13 @@ mod tests {
                         kind: CommandKind::Test,
                         command: "cargo test".to_owned(),
                         source: "Cargo.toml".to_owned(),
+                        script: None,
                     },
                     RepoCommand {
                         kind: CommandKind::Install,
                         command: "npm install".to_owned(),
                         source: "web/package.json".to_owned(),
+                        script: None,
                     },
                 ],
                 0,
@@ -561,6 +563,7 @@ Agent files  CLAUDE.md, .claude/
                         kind: CommandKind::Lint,
                         command: format!("pnpm run typecheck-{n:02}"),
                         source: format!("service-{n}/package.json"),
+                        script: Some(format!("typecheck-{n:02}")),
                     })
                     .collect(),
                 30,

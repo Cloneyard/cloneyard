@@ -1,5 +1,5 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::repo::{AddError, ScanError};
+use cloneyard_api::repo::{AddError, CommandKind, RepoCommand, ScanError};
 use serde_json::{Value, json};
 
 fn errors() -> [AddError; 6] {
@@ -151,4 +151,21 @@ fn each_error_of_repo_scan_decodes_from_its_code_and_data() {
 
         assert_eq!(decoded, error);
     }
+}
+
+#[test]
+fn a_command_kept_before_commands_named_their_script_reads_without_one() {
+    let kept = json!({"kind": "test", "command": "cargo test", "source": "Cargo.toml"});
+
+    let command: RepoCommand = serde_json::from_value(kept).unwrap();
+
+    assert_eq!(
+        command,
+        RepoCommand {
+            kind: CommandKind::Test,
+            command: "cargo test".to_owned(),
+            source: "Cargo.toml".to_owned(),
+            script: None,
+        }
+    );
 }

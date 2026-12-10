@@ -214,6 +214,9 @@ pub struct RepoCommand {
     pub command: String,
     /// The file the command comes from, such as `Cargo.toml` or `Makefile`.
     pub source: String,
+    /// The script, recipe or target of the repo's own that the command runs, such as `lint` for `npm run lint` or `make lint`, or null for a command of the file's tool, such as `cargo test` or `composer install`.
+    #[serde(default)]
+    pub script: Option<String>,
 }
 
 #[derive(

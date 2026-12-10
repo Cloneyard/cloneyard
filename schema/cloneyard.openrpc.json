@@ -2589,6 +2589,14 @@
           "kind": {
             "$ref": "#/components/schemas/CommandKind"
           },
+          "script": {
+            "default": null,
+            "description": "The script, recipe or target of the repo's own that the command runs, such as `lint` for `npm run lint` or `make lint`, or null for a command of the file's tool, such as `cargo test` or `composer install`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
           "source": {
             "description": "The file the command comes from, such as `Cargo.toml` or `Makefile`.",
             "type": "string"
