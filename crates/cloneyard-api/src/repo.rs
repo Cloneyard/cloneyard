@@ -93,6 +93,41 @@ const NOT_IN_WORK_TREE: ErrorCode = ErrorCode {
     message: "Path is not in a git working tree",
 };
 
+/// The host and path of a remote's URL, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS forms alike, without the user, a token, the port or `.git`; `None` for a local path, a `file://` URL and any other form.
+#[must_use]
+pub fn normalize(url: &str) -> Option<String> {
+    let (authority, path) = if let Some((scheme, rest)) = url.split_once("://") {
+        let scheme = scheme.to_ascii_lowercase();
+        if !matches!(
+            scheme.as_str(),
+            "ssh" | "git+ssh" | "ssh+git" | "git" | "http" | "https"
+        ) {
+            return None;
+        }
+        rest.split_once('/')?
+    } else {
+        // scp-like, as git reads it: a colon before any slash.
+        let (authority, path) = url.split_once(':')?;
+        if authority.contains('/') {
+            return None;
+        }
+        (authority, path)
+    };
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+    let host = host.split_once(':').map_or(host, |(host, _)| host);
+    let path = path.trim_matches('/');
+    let path = path
+        .strip_suffix(".git")
+        .unwrap_or(path)
+        .trim_end_matches('/');
+    if host.is_empty() || path.is_empty() {
+        return None;
+    }
+    Some(format!("{}/{path}", host.to_ascii_lowercase()))
+}
+
 pub struct Scan;
 
 impl Method for Scan {

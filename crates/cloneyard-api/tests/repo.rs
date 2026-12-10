@@ -1,5 +1,5 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::repo::{AddError, CommandKind, RepoCommand, ScanError};
+use cloneyard_api::repo::{AddError, CommandKind, RepoCommand, ScanError, normalize};
 use serde_json::{Value, json};
 
 fn errors() -> [AddError; 6] {
@@ -168,4 +168,63 @@ fn a_command_kept_before_commands_named_their_script_reads_without_one() {
             script: None,
         }
     );
+}
+
+#[test]
+fn normalizes_the_ssh_and_https_urls_of_one_remote_alike() {
+    let urls = [
+        "git@github.com:Cloneyard/cloneyard.git",
+        "github.com:Cloneyard/cloneyard",
+        "ssh://git@github.com/Cloneyard/cloneyard.git",
+        "ssh://git@GitHub.com:22/Cloneyard/cloneyard",
+        "git+ssh://git@github.com/Cloneyard/cloneyard.git",
+        "https://github.com/Cloneyard/cloneyard",
+        "https://x-access-token:ghp_secret@github.com/Cloneyard/cloneyard.git/",
+        "HTTP://github.com/Cloneyard/cloneyard/",
+        "git://github.com/Cloneyard/cloneyard.git",
+    ];
+
+    for url in urls {
+        assert_eq!(
+            normalize(url).as_deref(),
+            Some("github.com/Cloneyard/cloneyard"),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn drops_the_port_and_keeps_the_case_of_the_path() {
+    assert_eq!(
+        [
+            "ssh://git@gitlab.example.com:2222/crm/Backend.git",
+            "https://gitlab.example.com/crm/Backend",
+            "https://gitlab.example.com/crm/backend",
+        ]
+        .map(normalize),
+        [
+            Some("gitlab.example.com/crm/Backend".to_owned()),
+            Some("gitlab.example.com/crm/Backend".to_owned()),
+            Some("gitlab.example.com/crm/backend".to_owned()),
+        ]
+    );
+}
+
+#[test]
+fn gives_no_remote_for_a_local_url_or_another_form() {
+    let urls = [
+        "/srv/git/crm.git",
+        "../crm.git",
+        "crm",
+        "./a:b",
+        "file:///srv/git/crm.git",
+        "hg::https://example.com/crm",
+        "https://example.com",
+        "git@example.com:",
+        ":crm.git",
+    ];
+
+    for url in urls {
+        assert_eq!(normalize(url), None, "{url}");
+    }
 }
