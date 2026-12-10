@@ -16,6 +16,7 @@ mod files;
 mod git;
 mod licence;
 mod stack;
+pub mod text;
 
 /// The repo's last commit lacks some of its files, as a partial clone without them does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

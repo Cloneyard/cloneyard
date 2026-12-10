@@ -3,6 +3,7 @@ use std::io::{self, BufRead, IsTerminal as _, Write};
 use cloneyard_api::project::Repo;
 use cloneyard_api::property::{Key, Proposal, Propose, ProposeParams, Set, SetParams, Value};
 use cloneyard_api::repo::{Scan, ScanParams};
+use cloneyard_scan::text::headline;
 
 use crate::output::table;
 use crate::{connection, property, repo};
@@ -25,7 +26,7 @@ pub(crate) fn scan_and_propose(project: &str, repo: &Repo, yes: bool) -> anyhow:
             return Ok(());
         }
     };
-    let headline = repo::headline(&repo.path, &scan);
+    let headline = headline(&repo.path, &scan);
     if scan.head.is_some() {
         println!("scanned {headline}");
     } else {
