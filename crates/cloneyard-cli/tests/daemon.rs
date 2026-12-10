@@ -242,8 +242,10 @@ fn project_add_adds_the_current_directory_and_prints_the_name_and_id_of_the_proj
 
     let stdout = stdout_of_success(&output);
     let id = stdout
-        .strip_prefix("added project app (")
-        .and_then(|rest| rest.strip_suffix(")\n"))
+        .lines()
+        .next()
+        .and_then(|added| added.strip_prefix("added project app ("))
+        .and_then(|rest| rest.strip_suffix(")"))
         .unwrap_or_else(|| panic!("unexpected output: {stdout:?}"));
     assert_eq!(id.len(), 26, "{id}");
 }

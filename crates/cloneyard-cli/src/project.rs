@@ -4,10 +4,10 @@ use std::path::{self, Path};
 use anyhow::{Context as _, bail};
 use cloneyard_api::project::{Add, AddParams, List};
 
-use crate::{connection, output};
+use crate::{connection, onboarding, output};
 
-/// Adds the project `argument` names, or the one of the repo at `argument` when it is a path: `.`, `..` or anything with a `/`.
-pub(crate) fn add(argument: &Path, name: Option<String>) -> anyhow::Result<()> {
+/// Adds the project `argument` names, or the one of the repo at `argument` when it is a path: `.`, `..` or anything with a `/`; the repo is then scanned for the properties it proposes, all of them taken with `yes`.
+pub(crate) fn add(argument: &Path, name: Option<String>, yes: bool) -> anyhow::Result<()> {
     let params = if is_path(argument) {
         AddParams {
             path: Some(absolute(argument)?),
@@ -28,7 +28,10 @@ pub(crate) fn add(argument: &Path, name: Option<String>) -> anyhow::Result<()> {
     let project =
         connection::with_client(async |client| Ok(client.request::<Add>(params).await?))?;
     println!("added project {} ({})", project.name, project.id);
-    Ok(())
+    match project.repos.first() {
+        Some(repo) => onboarding::scan_and_propose(&project.name, repo, yes),
+        None => Ok(()),
+    }
 }
 
 fn is_path(argument: &Path) -> bool {

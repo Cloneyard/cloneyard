@@ -16,6 +16,7 @@ mod clone;
 mod connection;
 mod holder;
 mod hook;
+mod onboarding;
 mod output;
 mod ping;
 mod project;
@@ -178,13 +179,16 @@ enum CloneCommand {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Add a project without a repo, or one with the git repo at a path
+    /// Add a project without a repo, or one with the git repo at a path, which is then scanned for the properties it proposes
     Add {
         /// The name of a project without a repo, or a path in the repo's working tree: `.`, `..` or anything with a `/`
         project: PathBuf,
         /// The name of the project, instead of the name of the repo's directory
         #[arg(long)]
         name: Option<String>,
+        /// Set every property the scan proposes without asking
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -228,7 +232,7 @@ enum PropCommand {
 
 #[derive(Debug, Subcommand)]
 enum RepoCommand {
-    /// Add the git repo at a path to a project
+    /// Add the git repo at a path to a project, then scan it and ask about the properties the scan proposes
     Add {
         /// The project the repo goes into
         project: String,
@@ -237,6 +241,9 @@ enum RepoCommand {
         /// The name of the repo in its project, instead of the name of its directory
         #[arg(long)]
         name: Option<String>,
+        /// Set every property the scan proposes without asking
+        #[arg(long, short)]
+        yes: bool,
     },
     /// Describe a git repo from its last commit and history: stack, commands, CI, code, licence, docs and agent files; nothing from the repo runs
     Scan {
@@ -333,8 +340,8 @@ pub fn run() -> ExitCode {
         Command::Hook { event } => return hook::run(&event),
         Command::Ping => ping::run(),
         Command::Project {
-            command: ProjectCommand::Add { project, name },
-        } => project::add(&project, name),
+            command: ProjectCommand::Add { project, name, yes },
+        } => project::add(&project, name, yes),
         Command::Projects => project::list(),
         Command::Prop {
             command:
@@ -357,8 +364,9 @@ pub fn run() -> ExitCode {
                     project,
                     path,
                     name,
+                    yes,
                 },
-        } => repo::add(&project, &path, name),
+        } => repo::add(&project, &path, name, yes),
         Command::Repo {
             command: RepoCommand::Scan { target },
         } => repo::scan(&target),

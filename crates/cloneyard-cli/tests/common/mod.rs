@@ -180,6 +180,35 @@ pub fn repo(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap()
 }
 
+/// Commits `files` to a new repo at `path`, with no config but the repo's own.
+pub fn committed_repo(path: &Path, files: &[(&str, &str)]) {
+    fs::create_dir_all(path).unwrap();
+    for (file, content) in files {
+        let file = path.join(file);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    for args in [
+        &["init", "--quiet", "--initial-branch=main"][..],
+        &["add", "--all"],
+        &["commit", "--quiet", "--allow-empty", "-m", "first"],
+    ] {
+        let status = Command::new("git")
+            .arg("-C")
+            .arg(path)
+            .args(args)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_AUTHOR_NAME", "Ada")
+            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
+            .env("GIT_AUTHOR_DATE", "2026-11-05T10:00:00Z")
+            .env("GIT_COMMITTER_NAME", "Ada")
+            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+}
+
 /// Gives the repo at `path` its `origin` at `url`.
 pub fn set_origin(path: &Path, url: &str) {
     let status = Command::new("git")

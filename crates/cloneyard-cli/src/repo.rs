@@ -11,12 +11,18 @@ use cloneyard_api::repo::{
 };
 
 use crate::output::table;
-use crate::{connection, project};
+use crate::{connection, onboarding, project};
 
 /// A scan reads every source file of a commit, which takes seconds in a large repo.
-const SCAN_TIMEOUT: Duration = Duration::from_secs(300);
+pub(crate) const SCAN_TIMEOUT: Duration = Duration::from_secs(300);
 
-pub(crate) fn add(project: &str, path: &Path, name: Option<String>) -> anyhow::Result<()> {
+/// Adds the repo at `path` to `project`, then scans it and proposes its properties, all of them taken with `yes`.
+pub(crate) fn add(
+    project: &str,
+    path: &Path,
+    name: Option<String>,
+    yes: bool,
+) -> anyhow::Result<()> {
     let params = AddParams {
         project: project.to_owned(),
         path: project::absolute(path)?,
@@ -27,7 +33,7 @@ pub(crate) fn add(project: &str, path: &Path, name: Option<String>) -> anyhow::R
         "added repo {} to project {project} ({})",
         repo.name, repo.id
     );
-    Ok(())
+    onboarding::scan_and_propose(project, &repo, yes)
 }
 
 /// Scans the repo at `target`, a path or the URL of a repo to clone first, and prints the scan.
@@ -122,14 +128,8 @@ async fn request(checkout: &Path) -> anyhow::Result<ScanResult> {
 
 /// The scan as text, headed by its remote or else by `name`.
 pub(crate) fn render(name: &str, scan: &ScanResult) -> String {
-    let mut text = String::new();
-    let name = scan.remote.as_deref().unwrap_or(name);
-    let short = scan.head.as_deref().map(|head| &head[..head.len().min(7)]);
-    let _ = match (&scan.branch, short) {
-        (_, None) => writeln!(text, "{name} has no commit"),
-        (Some(branch), Some(head)) => writeln!(text, "{name} at {branch} {head}"),
-        (None, Some(head)) => writeln!(text, "{name} at {head}"),
-    };
+    let mut text = headline(name, scan);
+    text.push('\n');
     if scan.head.is_none() {
         return text;
     }
@@ -165,6 +165,17 @@ pub(crate) fn render(name: &str, scan: &ScanResult) -> String {
     };
     let _ = writeln!(text, "Agent files  {agent_files}");
     text
+}
+
+/// What the scan read, named by its remote or else by `name`: `github.com/acme/app at main d207c66`, or `/code/app has no commit`.
+pub(crate) fn headline(name: &str, scan: &ScanResult) -> String {
+    let name = scan.remote.as_deref().unwrap_or(name);
+    let short = scan.head.as_deref().map(|head| &head[..head.len().min(7)]);
+    match (&scan.branch, short) {
+        (_, None) => format!("{name} has no commit"),
+        (Some(branch), Some(head)) => format!("{name} at {branch} {head}"),
+        (None, Some(head)) => format!("{name} at {head}"),
+    }
 }
 
 fn stack(stack: &Capped<Manifest>) -> Vec<Vec<String>> {
