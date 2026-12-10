@@ -887,6 +887,91 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "property.propose",
+      "summary": "Proposes the properties of a repo from its last scan",
+      "description": "Proposes the commands of the repo's last scan and the branch its clones would start from, for each of install, test, lint, build and branch that no layer sets: the repo's, its project's or the profile's. It sets nothing.",
+      "params": [
+        {
+          "name": "project",
+          "required": true,
+          "schema": {
+            "description": "The name of the project the repo is in.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "repo",
+          "required": true,
+          "schema": {
+            "description": "The name of the repo in its project.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Proposals",
+        "schema": {
+          "$ref": "#/components/schemas/Proposals"
+        }
+      },
+      "errors": [
+        {
+          "code": 1600,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1601,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1606,
+          "message": "Repo has no scan",
+          "data": {
+            "type": "object",
+            "properties": {
+              "project": {
+                "type": "string"
+              },
+              "repo": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "repo"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [
@@ -2467,6 +2552,24 @@
         ],
         "type": "object"
       },
+      "PropertyCandidate": {
+        "description": "A value found for a key, and where.",
+        "properties": {
+          "source": {
+            "description": "What the value comes from: the file of a command, such as `web/package.json`, or `origin/HEAD` and `HEAD` for a branch.",
+            "type": "string"
+          },
+          "value": {
+            "description": "As it would be set, such as `npm install`, or `cd web && npm install` for a manifest in `web/`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "value",
+          "source"
+        ],
+        "type": "object"
+      },
       "PropertyKey": {
         "description": "The name of a property: what the clones of a repo, a project or every project use.",
         "oneOf": [
@@ -2507,6 +2610,30 @@
           }
         ]
       },
+      "PropertyProposal": {
+        "properties": {
+          "candidates": {
+            "description": "Every value found for the key, the best first.",
+            "items": {
+              "$ref": "#/components/schemas/PropertyCandidate"
+            },
+            "type": "array"
+          },
+          "key": {
+            "$ref": "#/components/schemas/PropertyKey"
+          },
+          "value": {
+            "description": "The value proposed: the first candidate, or for `install` the installs of several manifests joined with ` && `.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "value",
+          "candidates"
+        ],
+        "type": "object"
+      },
       "PropertySource": {
         "description": "The layer a property's value comes from.",
         "properties": {
@@ -2539,6 +2666,22 @@
           }
         ],
         "description": "The value of a property: a text, or a list of texts for `allowed-accounts`."
+      },
+      "Proposals": {
+        "description": "What a repo's last scan proposes for the keys no layer sets.",
+        "properties": {
+          "proposals": {
+            "description": "One per key with a value to propose, in the order of `PropertyKey`.",
+            "items": {
+              "$ref": "#/components/schemas/PropertyProposal"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "proposals"
+        ],
+        "type": "object"
       },
       "Provider": {
         "description": "The coding agent CLI that an account logs in to.",

@@ -1,8 +1,8 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::property::{
-    Key, Property, SetError, SetParams, ShowError, ShowParams, Source, UnsetError, UnsetParams,
-    Value,
+    Key, Property, ProposeError, SetError, SetParams, ShowError, ShowParams, Source, UnsetError,
+    UnsetParams, Value,
 };
 use serde_json::{Value as Json, json};
 
@@ -371,6 +371,48 @@ fn each_error_of_property_unset_has_the_code_of_property_set_for_the_same_error(
         assert_eq!(
             UnsetError::decode(code.code, Some(data)).unwrap().unwrap(),
             *error
+        );
+    }
+}
+
+#[test]
+fn each_error_of_property_propose_has_its_code_and_says_what_is_wrong() {
+    let errors = [
+        ProposeError::UnknownProject {
+            name: "app".to_owned(),
+        },
+        ProposeError::UnknownRepo {
+            project: "app".to_owned(),
+            name: "web".to_owned(),
+        },
+        ProposeError::NotScanned {
+            project: "app".to_owned(),
+            repo: "web".to_owned(),
+        },
+    ];
+
+    for (error, set) in errors[..2].iter().zip(set_errors()) {
+        assert_eq!(error.encode(), set.encode());
+        assert_eq!(error.to_string(), set.to_string());
+    }
+    let (code, data) = errors[2].encode().unwrap();
+    assert_eq!(
+        (code.code, code.message, data.clone()),
+        (
+            1606,
+            "Repo has no scan",
+            json!({"project": "app", "repo": "web"})
+        )
+    );
+    assert_eq!(errors[2].to_string(), "repo web of project app has no scan");
+    for error in errors {
+        let (code, data) = error.encode().unwrap();
+
+        assert_eq!(
+            ProposeError::decode(code.code, Some(data))
+                .unwrap()
+                .unwrap(),
+            error
         );
     }
 }

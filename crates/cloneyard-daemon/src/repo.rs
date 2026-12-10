@@ -553,7 +553,7 @@ pub(crate) mod tests {
     }
 
     /// Commits `files` to the repo at `path` with a fixed author and no config but the repo's own.
-    fn commit(path: &Path, files: &[(&str, &str)]) {
+    pub(crate) fn commit(path: &Path, files: &[(&str, &str)]) {
         for (file, content) in files {
             fs::write(path.join(file), content).unwrap();
         }

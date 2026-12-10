@@ -12,6 +12,7 @@ pub mod paths;
 mod process;
 mod project;
 mod property;
+mod proposal;
 mod repo;
 mod router;
 mod rules;
