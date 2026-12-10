@@ -24,6 +24,7 @@ mod property;
 mod repo;
 mod rpc;
 mod rules;
+mod url;
 mod usage;
 
 // A fixed name, so `cy --version` also prints "cloneyard <version>".
@@ -179,10 +180,12 @@ enum CloneCommand {
 
 #[derive(Debug, Subcommand)]
 enum ProjectCommand {
-    /// Add a project without a repo, or one with the git repo at a path, which is then scanned for the properties it proposes
+    /// Add a project without a repo, or one with the git repo at a path or cloned from a URL, which is then scanned for the properties it proposes
     Add {
-        /// The name of a project without a repo, or a path in the repo's working tree: `.`, `..` or anything with a `/`
+        /// The name of a project without a repo, a path in the repo's working tree (`.`, `..` or anything with a `/`) or the URL of a repo to clone
         project: PathBuf,
+        /// The directory to clone a URL into, instead of the one `git clone` would make here
+        directory: Option<PathBuf>,
         /// The name of the project, instead of the name of the repo's directory
         #[arg(long)]
         name: Option<String>,
@@ -232,12 +235,14 @@ enum PropCommand {
 
 #[derive(Debug, Subcommand)]
 enum RepoCommand {
-    /// Add the git repo at a path to a project, then scan it and ask about the properties the scan proposes
+    /// Add the git repo at a path, or cloned from a URL, to a project, then scan it and ask about the properties the scan proposes
     Add {
         /// The project the repo goes into
         project: String,
-        /// A path in the repo's working tree
-        path: PathBuf,
+        /// A path in the repo's working tree, or the URL of a repo to clone
+        target: PathBuf,
+        /// The directory to clone a URL into, instead of the one `git clone` would make here
+        directory: Option<PathBuf>,
         /// The name of the repo in its project, instead of the name of its directory
         #[arg(long)]
         name: Option<String>,
@@ -339,9 +344,7 @@ pub fn run() -> ExitCode {
         }
         Command::Hook { event } => return hook::run(&event),
         Command::Ping => ping::run(),
-        Command::Project {
-            command: ProjectCommand::Add { project, name, yes },
-        } => project::add(&project, name, yes),
+        Command::Project { command } => run_project(command),
         Command::Projects => project::list(),
         Command::Prop {
             command:
@@ -358,18 +361,7 @@ pub fn run() -> ExitCode {
         Command::Prop {
             command: PropCommand::Show { project, repo },
         } => property::show(project, repo),
-        Command::Repo {
-            command:
-                RepoCommand::Add {
-                    project,
-                    path,
-                    name,
-                    yes,
-                },
-        } => repo::add(&project, &path, name, yes),
-        Command::Repo {
-            command: RepoCommand::Scan { target },
-        } => repo::scan(&target),
+        Command::Repo { command } => run_repo(command),
         Command::Rpc {
             command: RpcCommand::Schema,
         } => rpc::schema(),
@@ -390,6 +382,30 @@ pub fn run() -> ExitCode {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn run_project(command: ProjectCommand) -> anyhow::Result<()> {
+    match command {
+        ProjectCommand::Add {
+            project,
+            directory,
+            name,
+            yes,
+        } => project::add(&project, directory, name, yes),
+    }
+}
+
+fn run_repo(command: RepoCommand) -> anyhow::Result<()> {
+    match command {
+        RepoCommand::Add {
+            project,
+            target,
+            directory,
+            name,
+            yes,
+        } => repo::add(&project, &target, directory, name, yes),
+        RepoCommand::Scan { target } => repo::scan(&target),
     }
 }
 

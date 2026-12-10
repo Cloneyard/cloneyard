@@ -1,44 +1,93 @@
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use tokio::signal::unix::{SignalKind, signal};
 
+use cloneyard_api::project::{List, Repo};
 use cloneyard_api::repo::{
-    Add, AddParams, Capped, Ci, CodeDir, Doc, History, Manifest, Scan, ScanParams, ScanResult,
+    Add, AddError, AddParams, Capped, Ci, CodeDir, Doc, History, Manifest, Scan, ScanParams,
+    ScanResult,
 };
 
 use crate::output::table;
-use crate::{connection, onboarding, project};
+use crate::{connection, onboarding, project, url};
 
 /// A scan reads every source file of a commit, which takes seconds in a large repo.
 pub(crate) const SCAN_TIMEOUT: Duration = Duration::from_secs(300);
 
-/// Adds the repo at `path` to `project`, then scans it and proposes its properties, all of them taken with `yes`.
+/// Adds the repo at `target` to `project`, or clones the URL `target` into `directory` first, then scans the repo and proposes its properties, all of them taken with `yes`.
 pub(crate) fn add(
     project: &str,
-    path: &Path,
+    target: &Path,
+    directory: Option<PathBuf>,
     name: Option<String>,
     yes: bool,
 ) -> anyhow::Result<()> {
+    let Some(url) = url::of(target) else {
+        if directory.is_some() {
+            bail!(
+                "a directory goes with a URL, and {} is not one",
+                target.display()
+            );
+        }
+        let repo = request_add(project, target, name)?;
+        return added(project, &repo, yes);
+    };
+    let directory = url::destination(url, directory)?;
+    let remote = url::remote(url)?;
+    let projects =
+        connection::with_client(async |client| Ok(client.request::<List>(()).await?))?.projects;
+    let Some(found) = projects.iter().find(|found| found.name == project) else {
+        bail!(AddError::UnknownProject {
+            name: project.to_owned()
+        });
+    };
+    if let Some(remote) = remote
+        && let Some((owner, repo)) = url::owner(&projects, &remote)
+    {
+        bail!(AddError::RemoteTaken {
+            remote,
+            project: owner.to_owned(),
+            repo: repo.to_owned()
+        });
+    }
+    if let Some(repo) = name.clone().or_else(|| url::last_name(&directory))
+        && found.repos.iter().any(|found| found.name == repo)
+    {
+        bail!(AddError::NameTaken {
+            project: project.to_owned(),
+            name: repo
+        });
+    }
+    url::clone(url, &directory)?;
+    let repo = request_add(project, &directory, name)
+        .map_err(|error| anyhow!("cloned {url} into {}, but {error:#}", directory.display()))?;
+    added(project, &repo, yes)
+}
+
+fn request_add(project: &str, path: &Path, name: Option<String>) -> anyhow::Result<Repo> {
     let params = AddParams {
         project: project.to_owned(),
         path: project::absolute(path)?,
         name,
     };
-    let repo = connection::with_client(async |client| Ok(client.request::<Add>(params).await?))?;
+    connection::with_client(async |client| Ok(client.request::<Add>(params).await?))
+}
+
+fn added(project: &str, repo: &Repo, yes: bool) -> anyhow::Result<()> {
     println!(
         "added repo {} to project {project} ({})",
         repo.name, repo.id
     );
-    onboarding::scan_and_propose(project, &repo, yes)
+    onboarding::scan_and_propose(project, repo, yes)
 }
 
 /// Scans the repo at `target`, a path or the URL of a repo to clone first, and prints the scan.
 pub(crate) fn scan(target: &Path) -> anyhow::Result<()> {
-    if let Some(url) = url_of(target) {
+    if let Some(url) = url::of(target) {
         return scan_url(url);
     }
     let path = project::absolute(target)?;
@@ -48,13 +97,6 @@ pub(crate) fn scan(target: &Path) -> anyhow::Result<()> {
     })?;
     print!("{}", render(&path, &scan));
     Ok(())
-}
-
-/// `target` when git would take it for a URL: one with `://`, or a `:` before any `/`.
-fn url_of(target: &Path) -> Option<&str> {
-    let target = target.to_str()?;
-    let (before, _) = target.split_once(':')?;
-    (target.contains("://") || !before.contains('/')).then_some(target)
 }
 
 /// Clones `url` into a temporary directory, scans the clone and removes the directory, after a failure and Ctrl+C too.
@@ -367,7 +409,7 @@ mod tests {
         Workflow,
     };
 
-    use super::{date, render, thousands, url_of};
+    use super::{date, render, thousands};
 
     fn list<T>(items: Vec<T>, more: u64) -> Capped<T> {
         Capped { items, more }
@@ -399,24 +441,6 @@ mod tests {
             docs: Capped::default(),
             agent_files: Vec::new(),
         }
-    }
-
-    #[test]
-    fn a_target_is_a_url_as_git_reads_one() {
-        let targets = [
-            "https://github.com/Cloneyard/cloneyard",
-            "git@github.com:Cloneyard/cloneyard.git",
-            "file:///srv/git/app",
-            "github.com:acme/app",
-            "/code/app",
-            "./a:b",
-            "app",
-        ];
-
-        assert_eq!(
-            targets.map(|target| url_of(Path::new(target)).is_some()),
-            [true, true, true, true, false, false, false]
-        );
     }
 
     #[test]

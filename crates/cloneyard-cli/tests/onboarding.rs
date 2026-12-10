@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use common::{Node, committed_repo, stderr_of_failure, stdout_of_success};
+use common::{Node, committed_repo, set_origin, stderr_of_failure, stdout_of_success};
 
 mod common;
 
@@ -229,4 +229,217 @@ fn repo_add_names_a_project_that_does_not_exist_before_any_scan() {
     let stderr = stderr_of_failure(&repo_add(&node, &backend, &["--yes"]));
 
     assert_eq!(stderr, "error: no project crm\n");
+}
+
+/// A repo `crm-backend` under `origin/` to clone from, and its `file://` URL.
+fn origin(node: &Node) -> String {
+    let path = node.home.path().join("origin").join("crm-backend");
+    committed_repo(
+        &path,
+        &[("composer.json", COMPOSER), ("package.json", "{}")],
+    );
+    format!("file://{}", path.display())
+}
+
+/// `code/` in the node's home, where a URL is cloned.
+fn code(node: &Node) -> PathBuf {
+    let code = node.home.path().join("code");
+    fs::create_dir_all(&code).unwrap();
+    code
+}
+
+fn in_code(node: &Node, command: &str, args: &[&str]) -> Output {
+    node.cy(command)
+        .args(args)
+        .current_dir(code(node))
+        .output()
+        .unwrap()
+}
+
+/// Has git in the node's home read `short` in a URL as `url`.
+fn instead_of(node: &Node, short: &str, url: &str) {
+    let config = format!("[url \"{url}\"]\n\tinsteadOf = {short}\n");
+    fs::write(node.home.path().join(".gitconfig"), config).unwrap();
+}
+
+#[test]
+fn repo_add_of_a_url_clones_it_where_git_would_and_proposes_its_properties() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let url = origin(&node);
+    add_crm(&node);
+
+    let output = in_code(&node, "repo", &["add", "crm", &url, "--yes"]);
+
+    let stdout = stdout_of_success(&output);
+    let backend = fs::canonicalize(code(&node).join("crm-backend")).unwrap();
+    assert!(
+        stdout.starts_with("added repo crm-backend to project crm ("),
+        "{stdout}"
+    );
+    assert_eq!(
+        after_added(&stdout)[1..],
+        [
+            "install = composer install && npm install (repo crm-backend)",
+            "test = composer run test (repo crm-backend)",
+            "branch = main (repo crm-backend)",
+        ]
+    );
+    assert_eq!(
+        stdout_of_success(&node.cy("projects").output().unwrap()),
+        format!("crm  crm-backend  {}\n", backend.display())
+    );
+}
+
+#[test]
+fn repo_add_of_a_url_clones_it_into_the_directory_given() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let url = origin(&node);
+    add_crm(&node);
+
+    let output = in_code(&node, "repo", &["add", "crm", &url, "api/backend"]);
+
+    let stdout = stdout_of_success(&output);
+    assert!(
+        stdout.starts_with("added repo backend to project crm ("),
+        "{stdout}"
+    );
+    assert!(code(&node).join("api/backend/composer.json").exists());
+}
+
+#[test]
+fn project_add_of_a_url_clones_it_and_adds_a_project_named_after_its_directory() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let url = origin(&node);
+
+    let output = in_code(&node, "project", &["add", &url, "--yes"]);
+
+    let stdout = stdout_of_success(&output);
+    assert!(
+        stdout.starts_with("added project crm-backend ("),
+        "{stdout}"
+    );
+    assert_eq!(
+        after_added(&stdout)[1..],
+        [
+            "install = composer install && npm install (repo crm-backend)",
+            "test = composer run test (repo crm-backend)",
+            "branch = main (repo crm-backend)",
+        ]
+    );
+}
+
+#[test]
+fn a_url_is_refused_before_it_is_cloned_for_what_the_daemon_would_refuse() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let url = origin(&node);
+    let backend = backend(&node);
+    set_origin(&backend, "git@github.com:acme/crm-backend.git");
+    instead_of(&node, "gh:", "git@github.com:");
+    add_crm(&node);
+    stdout_of_success(&repo_add(&node, &backend, &[]));
+
+    let refusals = [
+        in_code(&node, "repo", &["add", "web", &url, "web-backend"]),
+        in_code(&node, "repo", &["add", "crm", &url, "copy/crm-backend"]),
+        in_code(
+            &node,
+            "repo",
+            &["add", "crm", "https://github.com/acme/crm-backend", "copy"],
+        ),
+        in_code(
+            &node,
+            "repo",
+            &["add", "crm", "gh:acme/crm-backend.git", "copy"],
+        ),
+        in_code(&node, "repo", &["add", "crm", "gh:acme/crm-backend.git"]),
+        in_code(&node, "project", &["add", "gh:acme/crm-backend.git", "crm"]),
+        in_code(
+            &node,
+            "project",
+            &["add", "https://github.com/acme/crm-backend", "copy"],
+        ),
+        in_code(&node, "project", &["add", &url, "copy", "--name", "crm"]),
+    ]
+    .map(|output| stderr_of_failure(&output));
+
+    let taken =
+        "error: github.com/acme/crm-backend is already in project crm as repo crm-backend\n";
+    assert_eq!(
+        refusals,
+        [
+            "error: no project web\n",
+            "error: project crm already has a repo crm-backend\n",
+            taken,
+            taken,
+            taken,
+            taken,
+            taken,
+            "error: project crm already exists\n",
+        ]
+    );
+    assert_eq!(
+        fs::read_dir(code(&node))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>(),
+        ["crm-backend"]
+    );
+}
+
+#[test]
+fn a_url_git_cannot_clone_adds_nothing() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    add_crm(&node);
+    let missing = format!("file://{}", node.home.path().join("missing").display());
+
+    let output = in_code(&node, "repo", &["add", "crm", &missing]);
+
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.ends_with(&format!(
+            "error: cannot clone {missing}: git clone exit status: 128\n"
+        )),
+        "{stderr}"
+    );
+    assert!(!code(&node).join("missing").exists());
+    assert_eq!(
+        stdout_of_success(&node.cy("projects").output().unwrap()),
+        "crm\n"
+    );
+}
+
+#[test]
+fn a_directory_goes_only_with_a_url() {
+    let node = Node::new();
+
+    let refusals = [
+        node.cy("repo")
+            .args(["add", "crm", "./app", "copy"])
+            .output()
+            .unwrap(),
+        node.cy("project")
+            .args(["add", "./app", "copy"])
+            .output()
+            .unwrap(),
+        node.cy("repo")
+            .args(["add", "crm", "https://example.com"])
+            .output()
+            .unwrap(),
+    ]
+    .map(|output| stderr_of_failure(&output));
+
+    assert_eq!(
+        refusals,
+        [
+            "error: a directory goes with a URL, and ./app is not one\n",
+            "error: a directory goes with a URL, and ./app is not one\n",
+            "error: cannot tell a directory from https://example.com; give one\n",
+        ]
+    );
 }
