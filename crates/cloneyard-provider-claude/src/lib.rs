@@ -2,7 +2,7 @@
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::json;
 use tokio::process::Command;
@@ -42,12 +42,20 @@ fn foreign(name: &OsStr) -> bool {
     bytes.starts_with(b"ANTHROPIC_") || bytes.starts_with(b"CLAUDE") || bytes.starts_with(b"OTEL_")
 }
 
-/// The `--settings` of a clone: hooks that run `program hook <event>`, which no settings file in the checkout can turn off, and, `inside_sandbox`, Claude Code's own sandbox off, as its `bwrap` can't start inside Cloneyard's.
+/// The `--settings` of a clone: hooks that run `program hook <event>`, which no settings file in the checkout can turn off, `inside_sandbox`, Claude Code's own sandbox off, as its `bwrap` can't start inside Cloneyard's, and a rule to read each file in `read` without asking, as a file outside the checkout needs an approval that a headless clone can't get.
 #[must_use]
-pub fn settings(program: &str, inside_sandbox: bool) -> String {
+pub fn settings(program: &str, inside_sandbox: bool, read: &[PathBuf]) -> String {
     let mut settings = json!({"hooks": hook::settings(program), "disableAllHooks": false});
     if inside_sandbox {
         settings["sandbox"] = json!({"enabled": false});
+    }
+    if !read.is_empty() {
+        // `//` starts an absolute path in a permission rule.
+        let allow: Vec<String> = read
+            .iter()
+            .map(|file| format!("Read(/{})", file.display()))
+            .collect();
+        settings["permissions"] = json!({ "allow": allow });
     }
     settings.to_string()
 }
@@ -60,7 +68,7 @@ pub fn inside_sandbox(claude: &mut Command) {
 #[cfg(test)]
 mod tests {
     use std::ffi::OsStr;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
 
     use serde_json::{Value, json};
 
@@ -98,12 +106,26 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_let_the_clone_read_the_files_given_by_their_absolute_paths() {
+        let read = [PathBuf::from("/data/briefings/scans/01K.txt")];
+
+        let settings: Value = serde_json::from_str(&settings("/bin/cy", true, &read)).unwrap();
+
+        assert_eq!(
+            settings["permissions"],
+            json!({"allow": ["Read(//data/briefings/scans/01K.txt)"]})
+        );
+    }
+
+    #[test]
     fn the_settings_keep_the_hooks_on_and_turn_claude_codes_sandbox_off_only_inside_ours() {
-        let [outside, inside] = [false, true]
-            .map(|inside| serde_json::from_str::<Value>(&settings("/bin/cy", inside)).unwrap());
+        let [outside, inside] = [false, true].map(|inside| {
+            serde_json::from_str::<Value>(&settings("/bin/cy", inside, &[])).unwrap()
+        });
 
         assert_eq!(outside["disableAllHooks"], json!(false));
         assert_eq!(outside.get("sandbox"), None);
+        assert_eq!(outside.get("permissions"), None);
         assert_eq!(inside["sandbox"], json!({"enabled": false}));
         assert_eq!(inside["hooks"], outside["hooks"]);
         assert_eq!(

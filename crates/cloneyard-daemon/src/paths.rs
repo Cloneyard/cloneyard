@@ -57,6 +57,14 @@ pub(crate) fn briefing(data_dir: &Path, id: Ulid) -> PathBuf {
     data_dir.join("briefings").join(format!("{id}.md"))
 }
 
+/// The last scan of the repo with `id`, as text, which the daemon writes at each start of a clone of the repo: one file per repo, next to the briefings that name it.
+pub(crate) fn scan(data_dir: &Path, id: Ulid) -> PathBuf {
+    data_dir
+        .join("briefings")
+        .join("scans")
+        .join(format!("{id}.txt"))
+}
+
 /// Where the holders of interactive clones listen, a directory the clones can't write.
 pub(crate) fn holders(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("holders")

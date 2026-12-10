@@ -1900,8 +1900,14 @@
             },
             "type": "array"
           },
+          "scan": {
+            "description": "The size of the section that names the file with the repo's last scan in tokens, or 0 without one.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "text": {
-            "description": "The repo's commands that its properties set, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it; empty when there is neither.",
+            "description": "The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it; empty when there is none of them.",
             "type": "string"
           },
           "tokens": {
@@ -1914,6 +1920,7 @@
         "required": [
           "text",
           "commands",
+          "scan",
           "layers",
           "tokens",
           "budget"

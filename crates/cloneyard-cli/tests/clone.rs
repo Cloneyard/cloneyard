@@ -46,6 +46,11 @@ cat "$briefing" > "$out/briefing-$$"
 { echo planted >> "$briefing"; } 2> "$out/briefing-write-error"
 printf '%s' "$briefing" > "$out/briefing-path""#;
 
+/// Copies the scan file that the briefing names, as the clone reads it, to `scan-<pid>`, and tries to write it; after [`BRIEFING`].
+const SCAN: &str = r#"scan=$(sed -n 's/^.* Read \(.*\) for its stack.*$/\1/p' "$briefing")
+cat "$scan" > "$out/scan-$$" 2>&1
+{ echo planted >> "$scan"; } 2> "$out/scan-write-error-$$""#;
+
 const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 
 /// `hook <event> <fields>` runs `cy hook` as Claude Code does, with the session id and `fields` in the JSON on stdin.
@@ -295,6 +300,32 @@ fn briefing_of(node: &Node, handle: &str) -> PathBuf {
     data_dir.join("briefings").join(format!("{id}.md"))
 }
 
+/// The file with the last scan of the node's repo, which its clones read: the only one in `briefings/scans/` of the data dir.
+fn scan_file(node: &Node) -> PathBuf {
+    let scans = node.home.path().join("data/cloneyard/briefings/scans");
+    let files: Vec<PathBuf> = fs::read_dir(scans)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(files.len(), 1, "{files:?}");
+    files[0].clone()
+}
+
+/// The section of a briefing on the scan of repo `app` at the commit `HEAD` of `repo` is on, made today.
+fn scan_section(node: &Node, repo: &Path) -> String {
+    let head = git(repo, &["rev-parse", "--short=7", "HEAD"]);
+    let today = Command::new("date").args(["-u", "+%F"]).output().unwrap();
+    format!(
+        "# Scan\n\
+         \n\
+         Cloneyard scanned repo app at commit {} on {}. \
+         Read {} for its stack, commands, CI, lines of code, licence, history, docs and agent files.\n",
+        head.trim_end(),
+        String::from_utf8(today.stdout).unwrap().trim_end(),
+        scan_file(node).display()
+    )
+}
+
 /// Whether an account's `.claude.json` marks `checkout` as trusted, by its path without symlinks as Claude Code knows it.
 fn trusts(config: &str, checkout: &str) -> bool {
     let config: serde_json::Value = serde_json::from_str(config).unwrap();
@@ -354,7 +385,7 @@ fn the_clone_runs_claude_headless_on_its_session_and_account_in_its_checkout() {
             "-p\n--input-format\nstream-json\n--output-format\nstream-json\n--verbose\n\
              --session-id\n{session}\n--permission-prompts\nnone\n--settings\n{}\n\
              --append-system-prompt-file\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
             briefing_of(&node, "CT-0001").display()
         )
     );
@@ -994,7 +1025,7 @@ fn a_headless_clone_starts_with_its_briefing_from_a_file_outside_its_directory_t
         briefing.display()
     );
     assert!(
-        held.starts_with("# Rules\n") && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        held.contains("\n# Rules\n") && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
         "{held}"
     );
     assert_eq!(fs::read_to_string(&briefing).unwrap(), held);
@@ -1003,8 +1034,8 @@ fn a_headless_clone_starts_with_its_briefing_from_a_file_outside_its_directory_t
 }
 
 #[test]
-fn a_clone_starts_with_the_commands_of_its_repo_before_the_rules() {
-    let (node, _repo, _daemon) = node_with_project_and_account();
+fn a_clone_starts_with_the_commands_of_its_repo_and_its_scan_before_the_rules() {
+    let (node, repo, _daemon) = node_with_project_and_account();
     let output = node
         .cy("prop")
         .args([
@@ -1032,34 +1063,42 @@ fn a_clone_starts_with_the_commands_of_its_repo_before_the_rules() {
     let pid = recorded(&node, &session, "pid");
     let held =
         fs::read_to_string(record(&node, &session, &format!("briefing-{}", pid.trim()))).unwrap();
+    let commands = "# Commands\n\
+                    \n\
+                    Cloneyard has these commands for repo app:\n\
+                    \n\
+                    - test: python3 -m unittest\n";
     assert!(
-        held.starts_with(
-            "# Commands\n\
-             \n\
-             Cloneyard has these commands for repo app:\n\
-             \n\
-             - test: python3 -m unittest\n\
-             \n\
-             # Rules\n"
-        ) && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        held.starts_with(&format!(
+            "{commands}\n{}\n# Rules\n",
+            scan_section(&node, &repo)
+        )) && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
         "{held}"
     );
 }
 
 #[test]
-fn a_clone_without_rules_starts_with_an_empty_briefing_and_after_a_restart_resumes_with_the_rules_as_they_are_then()
+fn a_clone_without_rules_starts_with_its_scan_alone_and_after_a_restart_resumes_with_the_rules_and_the_scan_as_they_are_then()
  {
-    let (node, _repo, daemon) = node_with_project_and_account();
-    fake_headless(&node, &format!("{BRIEFING}\n{HOOK}\n{ANSWER_EACH}"));
+    let (node, repo, daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{BRIEFING}\n{SCAN}\n{HOOK}\n{ANSWER_EACH}"));
     stdout_of_success(&run(&node, "Say pong"));
     let idle = "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000";
     wait_for_state(&node, idle);
     let session = field(&show(&node, "CT-0001"), "session");
     let first = recorded(&node, &session, "pids");
+    let first_section = scan_section(&node, &repo);
+    let scan =
+        |node: &Node| stdout_of_success(&node.cy("repo").arg("scan").arg(&repo).output().unwrap());
+    let first_scan = scan(&node);
     daemon.terminate();
     wait_for_gone(&first);
     let _daemon = start_daemon(&node);
     set_rules(&node, &["--project", "app"], "Answer in Polish.");
+    fs::write(repo.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+    git(&repo, &["add", "CHANGELOG.md"]);
+    git(&repo, &["commit", "--quiet", "-m", "second"]);
+    let second_scan = scan(&node);
 
     stdout_of_success(&send(&node, "CT-0001", "And again"));
 
@@ -1068,11 +1107,19 @@ fn a_clone_without_rules_starts_with_an_empty_briefing_and_after_a_restart_resum
         fs::read_to_string(&pids).unwrap().lines().count() == 2
     });
     wait_for_state(&node, idle);
-    let held: Vec<String> = fs::read_to_string(&pids)
+    let pids: Vec<String> = fs::read_to_string(&pids)
         .unwrap()
         .lines()
-        .map(|pid| fs::read_to_string(record(&node, &session, &format!("briefing-{pid}"))).unwrap())
+        .map(str::to_owned)
         .collect();
+    let read = |name: &str| -> Vec<String> {
+        pids.iter()
+            .map(|pid| {
+                fs::read_to_string(record(&node, &session, &format!("{name}-{pid}"))).unwrap()
+            })
+            .collect()
+    };
+    let held = read("briefing");
     let args = recorded(&node, &session, "args");
     let briefing = briefing_of(&node, "CT-0001");
     assert!(
@@ -1088,12 +1135,18 @@ fn a_clone_without_rules_starts_with_an_empty_briefing_and_after_a_restart_resum
         )),
         "{args}"
     );
-    assert_eq!(held[0], "");
+    assert_eq!(held[0], first_section);
     assert!(
-        held[1].ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        held[1].starts_with(&format!("{}\n# Rules\n", scan_section(&node, &repo)))
+            && held[1].ends_with("\n## Project app\n\nAnswer in Polish.\n"),
         "{}",
         held[1]
     );
+    assert_ne!(first_scan, second_scan);
+    assert_eq!(read("scan"), [first_scan, second_scan]);
+    for error in read("scan-write-error") {
+        assert!(error.contains("Permission denied"), "{error}");
+    }
 }
 
 #[test]
@@ -1777,7 +1830,7 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
         recorded(&node, &session, "args"),
         format!(
             "--session-id\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
             briefing_of(&node, "CT-0001").display()
         )
     );
@@ -2227,7 +2280,7 @@ fn clone_send_to_an_interactive_clone_whose_claude_ended_between_its_turns_resum
         recorded(&node, &session, "args"),
         format!(
             "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n--\nAgain\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
             briefing_of(&node, "CT-0001").display()
         )
     );
@@ -2430,7 +2483,7 @@ fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_en
         recorded(&node, &session, "args"),
         format!(
             "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true),
+            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
             briefing_of(&node, "CT-0001").display()
         )
     );

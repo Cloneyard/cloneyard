@@ -219,7 +219,8 @@ fn thousands(number: u64) -> String {
 }
 
 /// The UTC date of a time in milliseconds since the Unix epoch, such as `2026-11-05`.
-fn date(milliseconds: i64) -> String {
+#[must_use]
+pub fn date(milliseconds: i64) -> String {
     // Howard Hinnant's days-to-civil algorithm.
     let days = milliseconds.div_euclid(86_400_000) + 719_468;
     let era = days.div_euclid(146_097);

@@ -107,10 +107,12 @@ impl TryFrom<SetFields> for SetParams {
 /// The text a clone starts with, compiled from its repo's commands and the rules of its layers, and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Briefing {
-    /// The repo's commands that its properties set, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it; empty when there is neither.
+    /// The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it; empty when there is none of them.
     pub text: String,
     /// The size of the section with the repo's commands in tokens, or 0 without one.
     pub commands: u64,
+    /// The size of the section that names the file with the repo's last scan in tokens, or 0 without one.
+    pub scan: u64,
     /// Every layer asked for, also one without rules, from the profile's to the repo's.
     pub layers: Vec<Layer>,
     /// The size of the text in tokens, its bytes divided by 4 and rounded up.
