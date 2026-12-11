@@ -1,9 +1,9 @@
 ---
 title: Projects
-description: Projects with several repos, cy repo add, the remote that tells repos apart, and how a clone picks the repo it gets a checkout of.
+description: Projects with several repos, adding a repo from a path or a URL, the properties its scan proposes, its remote, and the repo a clone gets.
 ---
 
-A project is a group of repos worked on together, such as a backend and its frontend. `cy project add <path>`, as in getting started, adds a project with one repo.
+A project is a group of repos worked on together, such as a backend and its frontend. `cy project add <path>`, as in getting started, adds a project with one repo, and `cy project add <url>` clones the repo first.
 
 ## Several repos
 
@@ -13,20 +13,79 @@ cy repo add crm ~/code/crm-backend
 cy repo add crm ~/code/crm-frontend
 ```
 
-```text frame="terminal" title="cy repo add crm ~/code/crm-backend"
-added repo crm-backend to project crm (01M9A7XK3D2QWJ5R8T4V6N0B1C)
-```
-
-The argument of `cy project add` is a path when it is `.` or `..` or holds a `/`, and otherwise the name of a project without a repo, so `./crm` adds the repo in `crm`. A repo takes the name of its directory, or the one given with `--name`, which must be unique in its project.
+The argument of `cy project add` is a [URL](#from-a-url) when it has `://` or a `:` before any `/`, a path when it is `.` or `..` or holds a `/`, and otherwise the name of a project without a repo, so `./crm` adds the repo in `crm`. A repo takes the name of its directory, or the one given with `--name`, which must be unique in its project.
 
 ```text frame="terminal" title="cy projects"
 crm  crm-backend   /home/you/code/crm-backend   gitlab.example.com/crm/backend
 crm  crm-frontend  /home/you/code/crm-frontend  gitlab.example.com/crm/frontend
 ```
 
+## Proposed properties
+
+Each repo added is [scanned](/cloneyard/repo-scan), and the scan proposes its `install`, `test`, `lint`, `build` and `branch` [properties](/cloneyard/properties#proposed-when-a-repo-is-added). In a terminal, `cy` asks about each:
+
+```text frame="terminal" title="cy repo add crm ~/code/crm-backend"
+added repo crm-backend to project crm (01M9A7XK3D2QWJ5R8T4V6N0B1C)
+scanned gitlab.example.com/crm/backend at main 215dfac
+
+install = composer install && npm install
+  1  composer install  composer.json
+  2  npm install       package.json
+Enter takes it, a number takes another, e edits, s skips:
+test = composer run test
+Enter takes it, e edits, s skips:
+lint = composer run lint
+  1  composer run lint     composer.json
+  2  composer run analyse  composer.json
+Enter takes it, a number takes another, e edits, s skips: 2
+build = npm run build
+Enter takes it, e edits, s skips:
+branch = main
+Enter takes it, e edits, s skips: s
+install = composer install && npm install (repo crm-backend)
+test = composer run test (repo crm-backend)
+lint = composer run analyse (repo crm-backend)
+build = npm run build (repo crm-backend)
+```
+
+Enter takes the value, a number one of the values listed, `e` a value you type and `s` skips the key. The values are set on the repo once every key is answered, so Ctrl+C sets none of them, and the end of the input skips the keys left. `--yes` takes every proposed value without asking. Without a terminal, as in a script, nothing is set, and `cy` prints the commands that would set them:
+
+```text frame="terminal" title="cy repo add crm ~/code/crm-frontend < /dev/null"
+added repo crm-frontend to project crm (01M9A7XN5F8QWJ5R8T4V6N0B1D)
+scanned gitlab.example.com/crm/frontend at main 5c1e2aa
+the scan proposes these properties, which only a terminal or --yes sets:
+cy prop set install 'npm install' --project crm --repo crm-frontend
+cy prop set build 'npm run build' --project crm --repo crm-frontend
+cy prop set branch main --project crm --repo crm-frontend
+```
+
+A repo whose scan fails stays added, with a warning on stderr that names the `cy repo scan` to run.
+
+## From a URL
+
+```bash
+cd ~/code
+cy repo add crm git@gitlab.example.com:crm/portal.git --yes
+```
+
+```text frame="terminal" title="cy repo add crm git@gitlab.example.com:crm/portal.git --yes"
+Cloning into 'portal'...
+added repo portal to project crm (01M9A7XQ2H4QWJ5R8T4V6N0B1E)
+scanned gitlab.example.com/crm/portal at main 9b04e1f
+install = composer install && npm install (repo portal)
+test = composer run test (repo portal)
+lint = composer run lint (repo portal)
+build = npm run build (repo portal)
+branch = main (repo portal)
+```
+
+`cy` clones the URL with your git, its config and credentials, which prints its progress and asks for a password in your terminal, into the directory that `git clone` would make in the current one, or into the directory given after the URL: `cy repo add crm git@gitlab.example.com:crm/portal.git apps/portal`. It is a full clone, as it is your checkout and the checkouts of clones borrow its objects. `cy project add <url> [directory]` adds a project named after the directory, or the name `--name` gives.
+
+Before it clones, `cy` refuses what the daemon would refuse, so nothing is downloaded in vain: a project that doesn't exist or already does, a repo name the project has, and a [remote](#remotes) that is already in a project. A URL without a path, such as `https://example.com`, needs a directory given. Ctrl+C during the clone ends git, which removes what it cloned, and adds nothing. A clone the daemon refuses after all stays where it is, and the error says where.
+
 ## Remotes
 
-A repo's remote is the host and path of its `origin`, the same for its SSH and HTTPS URLs: `git@gitlab.example.com:crm/backend.git` and `https://gitlab.example.com/crm/backend` are both `gitlab.example.com/crm/backend`. The user, a token and the port are left out. A second checkout of a remote, such as a copy or a linked worktree of a repo you added, is refused as the repo it already is:
+A repo's remote is the host and path of its `origin`, the same for its SSH and HTTPS URLs: `git@gitlab.example.com:crm/backend.git` and `https://gitlab.example.com/crm/backend` are both `gitlab.example.com/crm/backend`. The user, a token and the port are left out. A second checkout of a remote, such as a copy or a linked worktree of a repo you added, or its URL, is refused as the repo it already is:
 
 ```text frame="terminal" title="cy repo add crm ~/work/crm-backend"
 error: gitlab.example.com/crm/backend is already in project crm as repo crm-backend
@@ -34,7 +93,7 @@ error: gitlab.example.com/crm/backend is already in project crm as repo crm-back
 
 A repo whose `origin` is a path on the machine, or that has none, has no remote, and only its path tells it apart. A repo without a remote gets the one its `origin` has when the daemon next starts; a remote that changes later stays as it was.
 
-`cy repo scan` describes a repo's stack, commands and CI before you set it up, and the daemon keeps the last [scan](/cloneyard/repo-scan) under the repo's remote.
+`cy repo scan` describes a repo before you add it, and the daemon keeps the last [scan](/cloneyard/repo-scan) under the repo's remote, where an add of the repo later finds it.
 
 ## Clones
 

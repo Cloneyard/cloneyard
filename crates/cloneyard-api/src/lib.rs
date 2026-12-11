@@ -114,6 +114,7 @@ pub fn document() -> Document {
         method::<property::Set>(&mut generator),
         method::<property::Show>(&mut generator),
         method::<property::Unset>(&mut generator),
+        method::<property::Propose>(&mut generator),
         method::<account::Add>(&mut generator),
         method::<account::List>(&mut generator),
         method::<clone::Run>(&mut generator),

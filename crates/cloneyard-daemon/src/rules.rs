@@ -1,15 +1,19 @@
 use std::fmt::Write as _;
-use std::fs::{DirBuilder, File};
+use std::fs::{self, DirBuilder, File};
 use std::io::Write as _;
+use std::iter;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use cloneyard_api::clone::Clone;
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::property::{Key, Property};
+use cloneyard_api::repo::ScanResult;
 use cloneyard_api::rules::{Briefing, Layer, LayerError, SetParams, ShowParams};
+use cloneyard_scan::text;
 use cloneyard_store::Rules;
+use ulid::Ulid;
 
 use crate::node::Node;
 use crate::{paths, property};
@@ -30,8 +34,7 @@ pub(crate) async fn show(
         Ok(rules) => rules,
         Err(error) => return Ok(Err(error)),
     };
-    let commands = commands_of(node, project, repo).await?;
-    Ok(Ok(briefing(commands.as_ref(), rules)))
+    Ok(Ok(briefing_of(node, project, repo, rules).await?))
 }
 
 /// Sets the rules of a layer, without the blank lines around them, and gives the briefing that `show` gives for the same project and repo.
@@ -52,31 +55,50 @@ pub(crate) async fn set(
         Ok(rules) => rules,
         Err(error) => return Ok(Err(error)),
     };
-    let commands = commands_of(node, project, repo).await?;
-    Ok(Ok(briefing(commands.as_ref(), rules)))
+    Ok(Ok(briefing_of(node, project, repo, rules).await?))
 }
 
-/// The commands of repo `repo` in project `project`, when both are named.
-async fn commands_of(
+/// The briefing of `rules`, with the commands and the scan of repo `repo` in project `project` when both are named.
+async fn briefing_of(
     node: &Node,
     project: Option<String>,
     repo: Option<String>,
-) -> anyhow::Result<Option<Commands>> {
+    rules: Vec<Rules>,
+) -> anyhow::Result<Briefing> {
     let (Some(project), Some(repo)) = (project, repo) else {
-        return Ok(None);
+        return Ok(briefing(None, None, rules));
     };
+    let scanned = Scanned::of(node, &project, &repo).await?;
     let properties = property::of_repo(node, &project, &repo).await?;
-    Ok(Some(Commands::of(repo, &properties)))
+    let commands = Commands::of(repo, &properties);
+    Ok(briefing(Some(&commands), scanned.as_ref(), rules))
 }
 
-/// Writes the briefing of `clone`, from its repo's commands and the rules of its project and repo as they are now, to its file, also when it is empty, and gives the file; warns when it is over its budget.
-pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result<PathBuf> {
+/// The files a clone reads at its start, outside its directory.
+pub(crate) struct Written {
+    pub(crate) briefing: PathBuf,
+    /// The repo's last scan, when the briefing names it.
+    pub(crate) scan: Option<PathBuf>,
+}
+
+impl Written {
+    pub(crate) fn files(&self) -> Vec<PathBuf> {
+        iter::once(self.briefing.clone())
+            .chain(self.scan.clone())
+            .collect()
+    }
+}
+
+/// Writes the briefing of `clone`, from its repo's commands, its last scan and the rules of its project and repo as they are now, to its file, also when it is empty, and the scan to the file the briefing names; warns when the briefing is over its budget.
+pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result<Written> {
     let rules = node
         .store
         .rules(Some(clone.project.clone()), Some(clone.repo.clone()))
         .await??;
-    let commands = commands_of(node, Some(clone.project.clone()), Some(clone.repo.clone())).await?;
-    let briefing = briefing(commands.as_ref(), rules);
+    let scanned = Scanned::of(node, &clone.project, &clone.repo).await?;
+    let properties = property::of_repo(node, &clone.project, &clone.repo).await?;
+    let commands = Commands::of(clone.repo.clone(), &properties);
+    let briefing = briefing(Some(&commands), scanned.as_ref(), rules);
     if briefing.tokens > briefing.budget {
         tracing::warn!(
             handle = %clone.handle,
@@ -86,6 +108,18 @@ pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result
         );
     }
     let file = paths::briefing(&node.data_dir, clone.id);
+    write_private(&file, &briefing.text)?;
+    if let Some(scanned) = &scanned {
+        scanned.write(clone.id)?;
+    }
+    Ok(Written {
+        briefing: file,
+        scan: scanned.map(|scanned| scanned.file),
+    })
+}
+
+/// Writes `text` to `file`, which only the daemon's user can read, as its directory.
+fn write_private(file: &Path, text: &str) -> anyhow::Result<()> {
     if let Some(dir) = file.parent() {
         DirBuilder::new()
             .recursive(true)
@@ -98,10 +132,73 @@ pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result
         .write(true)
         .truncate(true)
         .mode(0o600)
-        .open(&file)
-        .and_then(|mut opened| opened.write_all(briefing.text.as_bytes()))
-        .with_context(|| format!("cannot write {}", file.display()))?;
-    Ok(file)
+        .open(file)
+        .and_then(|mut opened| opened.write_all(text.as_bytes()))
+        .with_context(|| format!("cannot write {}", file.display()))
+}
+
+/// The last scan of a repo, which read a commit, and the file its clones read it from.
+pub(crate) struct Scanned {
+    repo: String,
+    /// The repo's top level, which heads the text of a scan kept without a remote.
+    path: String,
+    scan: ScanResult,
+    file: PathBuf,
+}
+
+impl Scanned {
+    /// The last scan of repo `repo` in project `project` on this node, unless it has none or the scan read no commit.
+    async fn of(node: &Node, project: &str, repo: &str) -> anyhow::Result<Option<Self>> {
+        let found = node
+            .store
+            .projects(node.id)
+            .await?
+            .into_iter()
+            .find(|found| found.name == project)
+            .and_then(|found| found.repos.into_iter().find(|found| found.name == repo));
+        let Some(found) = found else {
+            return Ok(None);
+        };
+        let Some(scan) = node.store.last_scan(&found).await? else {
+            return Ok(None);
+        };
+        if scan.head.is_none() {
+            return Ok(None);
+        }
+        Ok(Some(Self {
+            file: paths::scan(&node.data_dir, found.id),
+            repo: found.name,
+            path: found.path,
+            scan,
+        }))
+    }
+
+    /// The section of the briefing that names the file.
+    fn section(&self) -> String {
+        let head = self.scan.head.as_deref().unwrap_or_default();
+        format!(
+            "# Scan\n\n\
+             Cloneyard scanned repo {} at commit {} on {}. \
+             Read {} for its stack, commands, CI, lines of code, licence, history, docs and agent files.\n",
+            self.repo,
+            &head[..head.len().min(7)],
+            text::date(self.scan.at),
+            self.file.display()
+        )
+    }
+
+    /// Writes the scan, as `cy repo scan` prints it, to its file, through a file of `clone`'s own that takes its place, as another clone of the repo may be writing it too.
+    fn write(&self, clone: Ulid) -> anyhow::Result<()> {
+        let temporary = self.file.with_extension(format!("{clone}.tmp"));
+        write_private(&temporary, &text::render(&self.path, &self.scan))?;
+        fs::rename(&temporary, &self.file).with_context(|| {
+            format!(
+                "cannot move {} to {}",
+                temporary.display(),
+                self.file.display()
+            )
+        })
+    }
 }
 
 /// The commands of a repo that its properties, its project's or the profile's set.
@@ -136,10 +233,15 @@ impl Commands {
     }
 }
 
-/// The briefing of `commands`, when a repo is asked for, and of the layers in `rules`, with the size of each.
-pub(crate) fn briefing(commands: Option<&Commands>, rules: Vec<Rules>) -> Briefing {
-    let section = commands.map_or_default(Commands::section);
-    let text = compile(&section, &rules);
+/// The briefing of `commands` and the repo's scan, when a repo is asked for, and of the layers in `rules`, with the size of each.
+pub(crate) fn briefing(
+    commands: Option<&Commands>,
+    scanned: Option<&Scanned>,
+    rules: Vec<Rules>,
+) -> Briefing {
+    let commands = commands.map_or_default(Commands::section);
+    let scan = scanned.map_or_default(Scanned::section);
+    let text = compile(&[&commands, &scan], &rules);
     let layers = rules
         .into_iter()
         .map(|Rules { kind, name, text }| Layer {
@@ -152,19 +254,23 @@ pub(crate) fn briefing(commands: Option<&Commands>, rules: Vec<Rules>) -> Briefi
     Briefing {
         tokens: tokens(&text),
         text,
-        commands: tokens(&section),
+        commands: tokens(&commands),
+        scan: tokens(&scan),
         layers,
         budget: BUDGET,
     }
 }
 
-/// The section with the commands, then the rules of the layers that have any, from the first to the last, each under a heading that names it, after a heading of their own and a line on what they are; empty when there are neither commands nor rules.
-pub(crate) fn compile(commands: &str, rules: &[Rules]) -> String {
+/// The `sections` that aren't empty, then the rules of the layers that have any, from the first to the last, each under a heading that names it, after a heading of their own and a line on what they are; a blank line between each two, and empty when there are neither sections nor rules.
+pub(crate) fn compile(sections: &[&str], rules: &[Rules]) -> String {
     let rules = compile_rules(rules);
-    if commands.is_empty() || rules.is_empty() {
-        return format!("{commands}{rules}");
-    }
-    format!("{commands}\n{rules}")
+    let parts: Vec<&str> = sections
+        .iter()
+        .copied()
+        .chain([rules.as_str()])
+        .filter(|part| !part.is_empty())
+        .collect();
+    parts.join("\n")
 }
 
 fn compile_rules(rules: &[Rules]) -> String {
@@ -208,14 +314,21 @@ pub(crate) fn tokens(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::PathBuf;
+
     use cloneyard_api::layer::LayerKind;
     use cloneyard_api::property::{self, Key, Property, Source, Value};
+    use cloneyard_api::repo::{Capped, Ci, History, ScanResult};
     use cloneyard_api::rules::{Briefing, LayerError, Set, SetParams, Show, ShowParams};
     use cloneyard_rpc::{ClientError, Error};
     use cloneyard_store::Rules;
     use tempfile::TempDir;
+    use ulid::Ulid;
 
-    use super::{BUDGET, Commands, compile, tidy, tokens};
+    use super::{BUDGET, Commands, Scanned, briefing, compile, tidy, tokens};
+    use crate::paths;
     use crate::router::tests::{TestClient, connect, new_repo, open_node};
 
     fn rules(kind: LayerKind, name: Option<&str>, text: &str) -> Rules {
@@ -262,7 +375,7 @@ mod tests {
     #[test]
     fn compiles_the_layers_in_order_each_under_its_heading() {
         let text = compile(
-            "",
+            &[],
             &[
                 rules(LayerKind::Profile, None, "Answer in Polish."),
                 rules(
@@ -323,7 +436,7 @@ mod tests {
         let commands = section(&[(Key::Test, "cargo test"), (Key::Install, "npm ci")]);
         let rules = [rules(LayerKind::Profile, None, "Answer in Polish.")];
 
-        let text = compile(&commands, &rules);
+        let text = compile(&[&commands], &rules);
 
         assert_eq!(
             text,
@@ -343,8 +456,89 @@ mod tests {
              \n\
              Answer in Polish.\n"
         );
-        assert_eq!(text, format!("{commands}\n{}", compile("", &rules)));
+        assert_eq!(text, format!("{commands}\n{}", compile(&[], &rules)));
         assert_eq!(tokens(&commands), 24);
+    }
+
+    /// A scan of commit `head` on 2026-11-05.
+    fn scan(head: Option<&str>) -> ScanResult {
+        ScanResult {
+            at: 1_793_872_800_000,
+            remote: None,
+            head: head.map(str::to_owned),
+            branch: Some("main".to_owned()),
+            history: History::default(),
+            stack: Capped::default(),
+            commands: Capped::default(),
+            ci: Ci::default(),
+            code: Capped::default(),
+            licence: None,
+            docs: Capped::default(),
+            agent_files: Vec::new(),
+        }
+    }
+
+    fn scanned(file: PathBuf) -> Scanned {
+        Scanned {
+            repo: "web".to_owned(),
+            path: "/code/web".to_owned(),
+            scan: scan(Some("d207c66f0b8e4e6f8c1a2b3c4d5e6f708192a3b4")),
+            file,
+        }
+    }
+
+    #[test]
+    fn puts_the_scan_between_the_commands_and_the_rules() {
+        let scanned = scanned(PathBuf::from("/data/briefings/scans/01K.txt"));
+        let commands = Commands::of("web".to_owned(), &with_commands(&[(Key::Test, "npm test")]));
+        let profile = vec![rules(LayerKind::Profile, None, "Answer in Polish.")];
+
+        let briefing = briefing(Some(&commands), Some(&scanned), profile.clone());
+
+        let section = "# Scan\n\
+                       \n\
+                       Cloneyard scanned repo web at commit d207c66 on 2026-11-05. \
+                       Read /data/briefings/scans/01K.txt for its stack, commands, CI, \
+                       lines of code, licence, history, docs and agent files.\n";
+        assert_eq!(scanned.section(), section);
+        assert_eq!(
+            briefing.text,
+            format!(
+                "{}\n{section}\n{}",
+                commands.section(),
+                compile(&[], &profile)
+            )
+        );
+        assert_eq!(
+            (briefing.commands, briefing.scan),
+            (tokens(&commands.section()), tokens(section))
+        );
+        assert_eq!(briefing.scan, 47);
+    }
+
+    #[test]
+    fn writes_the_scan_as_text_that_only_the_daemon_reads_in_place_of_the_last() {
+        let dir = TempDir::new().unwrap();
+        let file = dir.path().join("briefings/scans/01K.txt");
+        let mut scanned = scanned(file.clone());
+        scanned.write(Ulid::nil()).unwrap();
+        scanned.scan.branch = None;
+
+        scanned.write(Ulid::nil()).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&file).unwrap(),
+            cloneyard_scan::text::render("/code/web", &scanned.scan)
+        );
+        let mode =
+            |path: &std::path::Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&file), 0o600);
+        assert_eq!(mode(&dir.path().join("briefings")), 0o700);
+        assert_eq!(
+            fs::read_dir(file.parent().unwrap()).unwrap().count(),
+            1,
+            "the temporary file stays"
+        );
     }
 
     #[test]
@@ -353,17 +547,17 @@ mod tests {
         let rules = [rules(LayerKind::Repo, Some("web"), "Tests: `npm test`.")];
 
         assert_eq!(
-            compile(&commands, &[]),
+            compile(&[&commands], &[]),
             "# Commands\n\nCloneyard has these commands for repo web:\n\n- build: cargo build\n"
         );
         assert_eq!(section(&[]), "");
-        assert_eq!(compile(&section(&[]), &rules), compile("", &rules));
+        assert_eq!(compile(&[&section(&[])], &rules), compile(&[], &rules));
     }
 
     #[test]
     fn leaves_out_a_layer_without_rules_or_with_blank_ones() {
         let text = compile(
-            "",
+            &[],
             &[
                 rules(LayerKind::Profile, None, ""),
                 rules(LayerKind::Project, Some("app"), " \n\t\n"),
@@ -381,14 +575,17 @@ mod tests {
 
     #[test]
     fn compiles_no_layers_with_rules_to_an_empty_text() {
-        assert_eq!(compile("", &[]), "");
-        assert_eq!(compile("", &[rules(LayerKind::Profile, None, "\n\n")]), "");
+        assert_eq!(compile(&[], &[]), "");
+        assert_eq!(
+            compile(&[""], &[rules(LayerKind::Profile, None, "\n\n")]),
+            ""
+        );
     }
 
     #[test]
     fn keeps_the_headings_of_the_rules_themselves() {
         let text = compile(
-            "",
+            &[],
             &[rules(
                 LayerKind::Project,
                 Some("app"),
@@ -464,6 +661,57 @@ mod tests {
             (repo.text.as_str(), repo.tokens, repo.budget),
             ("", 0, BUDGET)
         );
+    }
+
+    #[tokio::test]
+    async fn shows_for_a_repo_the_file_of_its_last_scan_and_nothing_for_a_scan_without_a_commit() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        for (project, repo, path) in [("app", "web", "/code/web"), ("new", "new", "/code/new")] {
+            node.store
+                .add_project(node.id, project, Some(new_repo(repo, path)))
+                .await
+                .unwrap()
+                .unwrap();
+        }
+        let commit = "d207c66f0b8e4e6f8c1a2b3c4d5e6f708192a3b4";
+        for (path, head) in [("/code/web", Some(commit)), ("/code/new", None)] {
+            node.store
+                .keep_scan(node.id, path, None, scan(head))
+                .await
+                .unwrap();
+        }
+        let web = node.store.projects(node.id).await.unwrap()[0].repos[0].id;
+        let file = paths::scan(&node.data_dir, web);
+        let mut client = connect(node);
+
+        let scanned = client
+            .request::<Show>(params(Some("app"), Some("web")))
+            .await
+            .unwrap();
+        let unborn = client
+            .request::<Show>(params(Some("new"), Some("new")))
+            .await
+            .unwrap();
+        let project = client
+            .request::<Show>(params(Some("app"), None))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            scanned.text,
+            format!(
+                "# Scan\n\
+                 \n\
+                 Cloneyard scanned repo web at commit d207c66 on 2026-11-05. \
+                 Read {} for its stack, commands, CI, lines of code, licence, history, docs and agent files.\n",
+                file.display()
+            )
+        );
+        assert_eq!(scanned.scan, tokens(&scanned.text));
+        assert!(!file.exists(), "showing the briefing wrote the scan");
+        assert_eq!((unborn.text.as_str(), unborn.scan), ("", 0));
+        assert_eq!((project.text.as_str(), project.scan), ("", 0));
     }
 
     #[tokio::test]

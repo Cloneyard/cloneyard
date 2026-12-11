@@ -5,7 +5,7 @@ use std::process::Stdio;
 
 use anyhow::{Context as _, bail};
 use cloneyard_api::project::Repo;
-use cloneyard_api::repo::{AddError, AddParams, ScanError, ScanParams, ScanResult};
+use cloneyard_api::repo::{AddError, AddParams, ScanError, ScanParams, ScanResult, normalize};
 use cloneyard_store::{NewRepo, Store};
 use tokio::process::Command;
 use ulid::Ulid;
@@ -167,40 +167,6 @@ pub(crate) async fn remote(top_level: &Path) -> anyhow::Result<Option<String>> {
     Ok(normalize(url.trim_end()))
 }
 
-/// The host and path of a remote's URL, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS forms alike, without the user, a token, the port or `.git`; `None` for a local path, a `file://` URL and any other form.
-pub(crate) fn normalize(url: &str) -> Option<String> {
-    let (authority, path) = if let Some((scheme, rest)) = url.split_once("://") {
-        let scheme = scheme.to_ascii_lowercase();
-        if !matches!(
-            scheme.as_str(),
-            "ssh" | "git+ssh" | "ssh+git" | "git" | "http" | "https"
-        ) {
-            return None;
-        }
-        rest.split_once('/')?
-    } else {
-        // scp-like, as git reads it: a colon before any slash.
-        let (authority, path) = url.split_once(':')?;
-        if authority.contains('/') {
-            return None;
-        }
-        (authority, path)
-    };
-    let host = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = host.split_once(':').map_or(host, |(host, _)| host);
-    let path = path.trim_matches('/');
-    let path = path
-        .strip_suffix(".git")
-        .unwrap_or(path)
-        .trim_end_matches('/');
-    if host.is_empty() || path.is_empty() {
-        return None;
-    }
-    Some(format!("{}/{path}", host.to_ascii_lowercase()))
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs;
@@ -214,7 +180,7 @@ pub(crate) mod tests {
     use cloneyard_api::repo::{Add, AddError, AddParams, Scan, ScanError, ScanParams};
     use cloneyard_rpc::ClientError;
 
-    use super::{NotFound, fill_remotes, find, normalize, remote};
+    use super::{NotFound, fill_remotes, find, remote};
     use crate::router::tests::{TestClient, connect, new_repo, open_node};
 
     /// A git repo at `path` with `origin` at `url`, when there is one.
@@ -235,65 +201,6 @@ pub(crate) mod tests {
     fn git(args: &[&str]) {
         let status = Command::new("git").args(args).status().unwrap();
         assert!(status.success(), "git {args:?}");
-    }
-
-    #[test]
-    fn normalizes_the_ssh_and_https_urls_of_one_remote_alike() {
-        let urls = [
-            "git@github.com:Cloneyard/cloneyard.git",
-            "github.com:Cloneyard/cloneyard",
-            "ssh://git@github.com/Cloneyard/cloneyard.git",
-            "ssh://git@GitHub.com:22/Cloneyard/cloneyard",
-            "git+ssh://git@github.com/Cloneyard/cloneyard.git",
-            "https://github.com/Cloneyard/cloneyard",
-            "https://x-access-token:ghp_secret@github.com/Cloneyard/cloneyard.git/",
-            "HTTP://github.com/Cloneyard/cloneyard/",
-            "git://github.com/Cloneyard/cloneyard.git",
-        ];
-
-        for url in urls {
-            assert_eq!(
-                normalize(url).as_deref(),
-                Some("github.com/Cloneyard/cloneyard"),
-                "{url}"
-            );
-        }
-    }
-
-    #[test]
-    fn drops_the_port_and_keeps_the_case_of_the_path() {
-        assert_eq!(
-            [
-                "ssh://git@gitlab.example.com:2222/crm/Backend.git",
-                "https://gitlab.example.com/crm/Backend",
-                "https://gitlab.example.com/crm/backend",
-            ]
-            .map(normalize),
-            [
-                Some("gitlab.example.com/crm/Backend".to_owned()),
-                Some("gitlab.example.com/crm/Backend".to_owned()),
-                Some("gitlab.example.com/crm/backend".to_owned()),
-            ]
-        );
-    }
-
-    #[test]
-    fn gives_no_remote_for_a_local_url_or_another_form() {
-        let urls = [
-            "/srv/git/crm.git",
-            "../crm.git",
-            "crm",
-            "./a:b",
-            "file:///srv/git/crm.git",
-            "hg::https://example.com/crm",
-            "https://example.com",
-            "git@example.com:",
-            ":crm.git",
-        ];
-
-        for url in urls {
-            assert_eq!(normalize(url), None, "{url}");
-        }
     }
 
     #[tokio::test]
@@ -553,7 +460,7 @@ pub(crate) mod tests {
     }
 
     /// Commits `files` to the repo at `path` with a fixed author and no config but the repo's own.
-    fn commit(path: &Path, files: &[(&str, &str)]) {
+    pub(crate) fn commit(path: &Path, files: &[(&str, &str)]) {
         for (file, content) in files {
             fs::write(path.join(file), content).unwrap();
         }

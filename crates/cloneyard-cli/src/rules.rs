@@ -9,7 +9,7 @@ use cloneyard_api::rules::{Briefing, Layer, Set, SetParams, Show, ShowParams};
 use crate::connection;
 use crate::output::{grouped, table};
 
-/// Prints the briefing of the layers asked for, then the size of the repo's commands, of each layer with rules and of the whole, with a warning on stderr when it is over its budget.
+/// Prints the briefing of the layers asked for, then the size of the repo's commands, of the section on its scan, of each layer with rules and of the whole, with a warning on stderr when it is over its budget.
 pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
     let params = ShowParams { project, repo };
     let briefing =
@@ -94,12 +94,13 @@ fn editor() -> String {
         .unwrap_or_else(|| "vi".to_owned())
 }
 
-/// A line for the repo's commands when there are any, one for each layer with rules and one for the whole briefing against its budget.
+/// A line for the repo's commands and one for the section on its scan when there are any, one for each layer with rules and one for the whole briefing against its budget.
 fn sizes(briefing: &Briefing) -> Vec<String> {
-    let commands =
-        (briefing.commands > 0).then(|| vec!["commands".to_owned(), grouped(briefing.commands)]);
-    let mut rows: Vec<Vec<String>> = commands
+    let sections = [("commands", briefing.commands), ("scan", briefing.scan)];
+    let mut rows: Vec<Vec<String>> = sections
         .into_iter()
+        .filter(|(_, tokens)| *tokens > 0)
+        .map(|(label, tokens)| vec![label.to_owned(), grouped(tokens)])
         .chain(
             briefing
                 .layers
@@ -159,10 +160,11 @@ mod tests {
     }
 
     #[test]
-    fn sizes_name_the_commands_each_layer_with_rules_and_the_whole_against_its_budget() {
+    fn sizes_name_the_commands_the_scan_each_layer_with_rules_and_the_whole_against_its_budget() {
         let briefing = Briefing {
             text: "# Commands\n".to_owned(),
             commands: 24,
+            scan: 47,
             layers: vec![
                 layer(LayerKind::Profile, None, "Answer in Polish.\n", 5),
                 layer(LayerKind::Project, Some("app"), "", 0),
@@ -171,15 +173,21 @@ mod tests {
             tokens: 1_310,
             budget: 2_000,
         };
+        let without_commands = Briefing {
+            commands: 0,
+            ..briefing.clone()
+        };
 
         assert_eq!(
             sizes(&briefing),
             [
                 "commands     24 tokens",
+                "scan         47 tokens",
                 "profile       5 tokens",
                 "repo web  1,234 tokens",
                 "briefing  1,310 of 2,000 tokens",
             ]
         );
+        assert_eq!(sizes(&without_commands)[0], "scan         47 tokens");
     }
 }

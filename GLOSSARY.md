@@ -25,7 +25,7 @@ The host and path of the server a repo is cloned from, such as `github.com/Clone
 _Avoid_: remote URL, origin, upstream
 
 **Scan**:
-A description of a repo read from its last commit and its history without running anything from it; a repo keeps its last scan.
+A description of a repo read from its last commit and its history without running anything from it; a repo keeps its last scan, which its clones read.
 _Avoid_: analysis, audit, index
 
 **Restricted project**:

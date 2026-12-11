@@ -1,9 +1,9 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
-use std::process::Output;
+use std::process::{Command, Output};
 
-use common::{Node, repo, stderr_of_failure, stdout_of_success};
+use common::{Node, committed_repo, repo, stderr_of_failure, stdout_of_success};
 
 mod common;
 
@@ -104,6 +104,68 @@ fn rules_show_of_a_repo_puts_its_commands_before_the_rules_and_their_size_first(
              briefing  64 of 2,000 tokens\n"
         ),
         "{with_rules}"
+    );
+}
+
+#[test]
+fn rules_show_of_a_scanned_repo_names_the_file_with_its_last_scan_and_its_size() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let web = node.home.path().join("web");
+    committed_repo(&web, &[("README.md", "web\n")]);
+    stdout_of_success(&node.cy("project").args(["add", "app"]).output().unwrap());
+    let added = stdout_of_success(
+        &node
+            .cy("repo")
+            .args(["add", "app"])
+            .arg(&web)
+            .output()
+            .unwrap(),
+    );
+    let id = added
+        .lines()
+        .next()
+        .and_then(|line| line.strip_suffix(')'))
+        .and_then(|line| line.rsplit_once('('))
+        .unwrap()
+        .1;
+    let git = |args: &[&str]| {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(&web)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(output.stdout)
+            .unwrap()
+            .trim_end()
+            .to_owned()
+    };
+    let today = Command::new("date").args(["-u", "+%F"]).output().unwrap();
+
+    let shown = rules_show(&node, &["--project", "app", "--repo", "web"]);
+
+    let file = node
+        .home
+        .path()
+        .join(format!("data/cloneyard/briefings/scans/{id}.txt"));
+    let section = format!(
+        "# Scan\n\
+         \n\
+         Cloneyard scanned repo web at commit {} on {}. \
+         Read {} for its stack, commands, CI, lines of code, licence, history, docs and agent files.\n",
+        git(&["rev-parse", "--short=7", "HEAD"]),
+        String::from_utf8(today.stdout).unwrap().trim_end(),
+        file.display()
+    );
+    let tokens = section.len().div_ceil(4);
+    assert_eq!(
+        stdout_of_success(&shown),
+        format!(
+            "{section}\n\
+             scan      {tokens} tokens\n\
+             briefing  {tokens} of 2,000 tokens\n"
+        )
     );
 }
 

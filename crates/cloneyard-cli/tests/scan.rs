@@ -4,38 +4,9 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Node, stderr_of_failure, stdout_of_success};
+use common::{Node, committed_repo, stderr_of_failure, stdout_of_success};
 
 mod common;
-
-/// Commits `files` to a new repo at `path`, with no config but the repo's own.
-fn committed_repo(path: &Path, files: &[(&str, &str)]) {
-    fs::create_dir_all(path).unwrap();
-    for (file, content) in files {
-        let file = path.join(file);
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
-        fs::write(file, content).unwrap();
-    }
-    for args in [
-        &["init", "--quiet", "--initial-branch=main"][..],
-        &["add", "--all"],
-        &["commit", "--quiet", "--allow-empty", "-m", "first"],
-    ] {
-        let status = Command::new("git")
-            .arg("-C")
-            .arg(path)
-            .args(args)
-            .env("GIT_CONFIG_GLOBAL", "/dev/null")
-            .env("GIT_AUTHOR_NAME", "Ada")
-            .env("GIT_AUTHOR_EMAIL", "ada@example.com")
-            .env("GIT_AUTHOR_DATE", "2026-11-05T10:00:00Z")
-            .env("GIT_COMMITTER_NAME", "Ada")
-            .env("GIT_COMMITTER_EMAIL", "ada@example.com")
-            .status()
-            .unwrap();
-        assert!(status.success(), "git {args:?}");
-    }
-}
 
 const WORKFLOW: &str = "\
 name: CI

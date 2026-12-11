@@ -172,6 +172,77 @@ impl TryFrom<UnsetFields> for UnsetParams {
     }
 }
 
+pub struct Propose;
+
+impl Method for Propose {
+    const NAME: &'static str = "property.propose";
+    const SUMMARY: Option<&'static str> =
+        Some("Proposes the properties of a repo from its last scan");
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Proposes the commands of the repo's last scan and the branch its clones would start from, for each of install, test, lint, build and branch that no layer sets: the repo's, its project's or the profile's. It sets nothing.",
+    );
+    type Params = ProposeParams;
+    type Result = Proposals;
+    type Error = ProposeError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProposeParams {
+    /// The name of the project the repo is in.
+    pub project: String,
+    /// The name of the repo in its project.
+    pub repo: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum ProposeError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    #[error("no repo {name} in project {project}")]
+    UnknownRepo { project: String, name: String },
+    #[error("repo {repo} of project {project} has no scan")]
+    NotScanned { project: String, repo: String },
+}
+
+impl MethodError for ProposeError {
+    const ERRORS: &'static [ErrorCode] = &[
+        UNKNOWN_PROJECT,
+        UNKNOWN_REPO,
+        ErrorCode {
+            variant: "NotScanned",
+            code: 1606,
+            message: "Repo has no scan",
+        },
+    ];
+}
+
+/// What a repo's last scan proposes for the keys no layer sets.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Proposals {
+    /// One per key with a value to propose, in the order of `PropertyKey`.
+    pub proposals: Vec<Proposal>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "PropertyProposal")]
+pub struct Proposal {
+    pub key: Key,
+    /// The value proposed: the first candidate, or for `install` the installs of several manifests joined with ` && `.
+    pub value: String,
+    /// Every value found for the key, the best first.
+    pub candidates: Vec<Candidate>,
+}
+
+/// A value found for a key, and where.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "PropertyCandidate")]
+pub struct Candidate {
+    /// As it would be set, such as `npm install`, or `cd web && npm install` for a manifest in `web/`.
+    pub value: String,
+    /// What the value comes from: the file of a command, such as `web/package.json`, or `origin/HEAD` and `HEAD` for a branch.
+    pub source: String,
+}
+
 /// Every property, as the layers asked for resolve it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Properties {

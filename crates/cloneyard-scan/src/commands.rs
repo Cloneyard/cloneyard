@@ -59,7 +59,7 @@ pub(crate) fn commands(files: &mut Files<'_>) -> anyhow::Result<Capped<RepoComma
                 format!("{dir}/{file}")
             }
         };
-        let found: Vec<(CommandKind, String)> = match name {
+        let found: Vec<Found> = match name {
             "Cargo.toml" => tool("cargo build", "cargo test", "cargo clippy"),
             "go.mod" => tool("go build ./...", "go test ./...", "go vet ./..."),
             "pyproject.toml" => {
@@ -70,11 +70,11 @@ pub(crate) fn commands(files: &mut Files<'_>) -> anyhow::Result<Capped<RepoComma
                 } else {
                     "pip install -e ."
                 };
-                vec![(CommandKind::Install, install.to_owned())]
+                vec![(CommandKind::Install, install.to_owned(), None)]
             }
             "composer.json" => {
                 let text = files.text(&path)?.unwrap_or_default();
-                let mut found = vec![(CommandKind::Install, "composer install".to_owned())];
+                let mut found = vec![(CommandKind::Install, "composer install".to_owned(), None)];
                 found.extend(scripts(&text, "composer run"));
                 found
             }
@@ -84,27 +84,35 @@ pub(crate) fn commands(files: &mut Files<'_>) -> anyhow::Result<Capped<RepoComma
                     .find(|lock| files.has(&beside(lock)))
                     .map_or("npm", |lock| lock.split(['-', '.']).next().unwrap_or("npm"));
                 let text = files.text(&path)?.unwrap_or_default();
-                let mut found = vec![(CommandKind::Install, format!("{manager} install"))];
+                let mut found = vec![(CommandKind::Install, format!("{manager} install"), None)];
                 found.extend(scripts(&text, &format!("{manager} run")));
                 found
             }
             "Makefile" => recipes(&files.text(&path)?.unwrap_or_default(), "make", true),
             _ => recipes(&files.text(&path)?.unwrap_or_default(), "just", false),
         };
-        commands.extend(found.into_iter().map(|(kind, command)| RepoCommand {
-            kind,
-            command,
-            source: path.clone(),
-        }));
+        commands.extend(
+            found
+                .into_iter()
+                .map(|(kind, command, script)| RepoCommand {
+                    kind,
+                    command,
+                    source: path.clone(),
+                    script,
+                }),
+        );
     }
     Ok(capped(commands, COMMANDS))
 }
 
-fn tool(build: &str, test: &str, lint: &str) -> Vec<(CommandKind, String)> {
+/// A command's kind, the command and the script of the repo's own it runs, if any.
+type Found = (CommandKind, String, Option<String>);
+
+fn tool(build: &str, test: &str, lint: &str) -> Vec<Found> {
     vec![
-        (CommandKind::Build, build.to_owned()),
-        (CommandKind::Test, test.to_owned()),
-        (CommandKind::Lint, lint.to_owned()),
+        (CommandKind::Build, build.to_owned(), None),
+        (CommandKind::Test, test.to_owned(), None),
+        (CommandKind::Lint, lint.to_owned(), None),
     ]
 }
 
@@ -117,7 +125,7 @@ fn kind(name: &str) -> Option<CommandKind> {
 }
 
 /// The `scripts` of a `composer.json` or `package.json` whose names say their kind, by kind.
-fn scripts(text: &str, run: &str) -> Vec<(CommandKind, String)> {
+fn scripts(text: &str, run: &str) -> Vec<Found> {
     let Ok(json) = serde_json::from_str::<Json>(text) else {
         return Vec::new();
     };
@@ -132,7 +140,7 @@ fn scripts(text: &str, run: &str) -> Vec<(CommandKind, String)> {
 }
 
 /// The recipes of a `justfile` or the targets of a `Makefile` whose names say their kind, by kind; nothing is run to find them.
-pub(crate) fn recipes(text: &str, run: &str, targets: bool) -> Vec<(CommandKind, String)> {
+pub(crate) fn recipes(text: &str, run: &str, targets: bool) -> Vec<Found> {
     let mut names = Vec::new();
     for line in text.lines() {
         if line.starts_with(char::is_whitespace) {
@@ -172,17 +180,17 @@ pub(crate) fn recipes(text: &str, run: &str, targets: bool) -> Vec<(CommandKind,
     by_kind(names.into_iter(), run)
 }
 
-fn by_kind<'a>(names: impl Iterator<Item = &'a str>, run: &str) -> Vec<(CommandKind, String)> {
-    let mut found: Vec<(CommandKind, String)> = Vec::new();
+fn by_kind<'a>(names: impl Iterator<Item = &'a str>, run: &str) -> Vec<Found> {
+    let mut found: Vec<Found> = Vec::new();
     for name in names {
         if let Some(kind) = kind(name) {
             let command = format!("{run} {name}");
-            if !found.iter().any(|(_, known)| *known == command) {
-                found.push((kind, command));
+            if !found.iter().any(|(_, known, _)| *known == command) {
+                found.push((kind, command, Some(name.to_owned())));
             }
         }
     }
-    found.sort_by_key(|(kind, _)| *kind);
+    found.sort_by_key(|(kind, _, _)| *kind);
     found
 }
 
@@ -256,6 +264,40 @@ mod tests {
     }
 
     #[test]
+    fn a_command_names_the_script_it_runs_and_a_command_of_the_tool_none() {
+        let listed = [
+            ("Cargo.toml", ""),
+            ("composer.json", r#"{"scripts": {"test": "pest"}}"#),
+            ("package.json", r#"{"scripts": {"lint": "eslint ."}}"#),
+            ("justfile", "fmt:\n    cargo fmt\n"),
+            ("Makefile", "build:\n"),
+        ];
+
+        let scripts: Vec<(String, Option<String>)> = commands(&mut files(&listed))
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|command| (command.command, command.script))
+            .collect();
+
+        let script = |name: &str| Some(name.to_owned());
+        assert_eq!(
+            scripts,
+            [
+                ("cargo build".to_owned(), None),
+                ("cargo test".to_owned(), None),
+                ("cargo clippy".to_owned(), None),
+                ("make build".to_owned(), script("build")),
+                ("composer install".to_owned(), None),
+                ("composer run test".to_owned(), script("test")),
+                ("just fmt".to_owned(), script("fmt")),
+                ("npm install".to_owned(), None),
+                ("npm run lint".to_owned(), script("lint")),
+            ]
+        );
+    }
+
+    #[test]
     fn pyproject_installs_with_the_tool_of_its_lock() {
         assert_eq!(
             found(&[
@@ -291,10 +333,10 @@ dev:
         assert_eq!(
             recipes(makefile, "make", true),
             [
-                (Install, "make deps".to_owned()),
-                (Test, "make test".to_owned()),
-                (Lint, "make lint".to_owned()),
-                (Build, "make build".to_owned()),
+                (Install, "make deps".to_owned(), Some("deps".to_owned())),
+                (Test, "make test".to_owned(), Some("test".to_owned())),
+                (Lint, "make lint".to_owned(), Some("lint".to_owned())),
+                (Build, "make build".to_owned(), Some("build".to_owned())),
             ]
         );
     }

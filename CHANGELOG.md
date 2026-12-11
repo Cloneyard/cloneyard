@@ -43,5 +43,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy clone run` without `--account` runs on the `account` property, and a project's `allowed-accounts` refuses every other account ([#56](https://github.com/Cloneyard/cloneyard/issues/56)).
 - The `branch` property names the local or remote-tracking branch of the repo that a clone's branch starts from ([#56](https://github.com/Cloneyard/cloneyard/issues/56)).
 - A repo's `install`, `test`, `lint` and `build` properties reach its clones in a section of the briefing before the rules ([#56](https://github.com/Cloneyard/cloneyard/issues/56)).
+- `cy project add` and `cy repo add` take a URL, which `cy` clones with your git after it checks what the daemon would refuse ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
+- A repo you add is scanned, and its scan proposes the repo's `install`, `test`, `lint`, `build` and `branch`, which `cy` asks about in a terminal and `--yes` takes ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
+- A clone reads its repo's last scan from a file its briefing names, and `cy rules show` prints that section's size ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master

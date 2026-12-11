@@ -113,6 +113,7 @@ fn a_briefing_names_each_layer_by_its_kind_and_the_profile_by_null() {
     let briefing = Briefing {
         text: "# Rules".to_owned(),
         commands: 0,
+        scan: 0,
         layers: vec![
             Layer {
                 kind: LayerKind::Profile,

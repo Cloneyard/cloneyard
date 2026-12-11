@@ -76,7 +76,7 @@ fn lines(properties: &Properties) -> Vec<String> {
 }
 
 /// The property `key` in `properties`.
-fn of<'a>(properties: &'a Properties, key: &str) -> anyhow::Result<&'a Property> {
+pub(crate) fn of<'a>(properties: &'a Properties, key: &str) -> anyhow::Result<&'a Property> {
     properties
         .properties
         .iter()
@@ -85,7 +85,7 @@ fn of<'a>(properties: &'a Properties, key: &str) -> anyhow::Result<&'a Property>
 }
 
 /// The property as `test = cargo test (repo web)`, or as `test is not set`.
-fn line(property: &Property) -> String {
+pub(crate) fn line(property: &Property) -> String {
     match (&property.value, &property.source) {
         (Some(value), Some(source)) => {
             format!("{} = {} ({})", property.key, shown(value), layer(source))
