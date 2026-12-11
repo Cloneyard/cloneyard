@@ -72,6 +72,12 @@ test = npm test (project app)
 
 `cy prop unset` removes a property from a layer and prints what the key falls back to, or `test is not set`. A key the layer doesn't set stays as it is.
 
+## Proposed when a repo is added
+
+When a repo is added, its [scan](/cloneyard/repo-scan) proposes `install`, `test`, `lint`, `build` and `branch`, each only when no layer sets it, and `cy` [asks about them](/cloneyard/projects#proposed-properties) or takes them with `--yes`.
+
+A command comes from the scan's commands of its kind: a recipe of a `justfile` or a target of a `Makefile` first, then a script of a manifest, then the command of a manifest's tool, such as `cargo test`, and in each a script named after the key first, so `composer run lint` comes before `composer run analyse`. The others are listed to pick from. A command of a manifest in a subdirectory runs there, as `cd web && npm run build`, and an `install` without a recipe, target or script joins the tools' commands, as `composer install && npm install`. `branch` is the branch `origin/HEAD` names, the remote's default, as `main` when the repo has that branch and as `origin/main` otherwise; the branch the repo is on comes second.
+
 ## Accounts
 
 `cy clone run` without `--account` runs the clone on the `account` property of the project, or of your profile:

@@ -57,9 +57,23 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
 
    ```text frame="terminal" title="cy project add ."
    added project cloneyard (01M7R5WVZ8JTATRW81TQGTBJHD)
+   scanned github.com/Cloneyard/cloneyard at master d207c66
+
+   test = cargo test
+   Enter takes it, e edits, s skips:
+   lint = cargo clippy
+   Enter takes it, e edits, s skips:
+   build = cargo build
+   Enter takes it, e edits, s skips:
+   branch = master
+   Enter takes it, e edits, s skips:
+   test = cargo test (repo cloneyard)
+   lint = cargo clippy (repo cloneyard)
+   build = cargo build (repo cloneyard)
+   branch = master (repo cloneyard)
    ```
 
-   A path inside a repo adds the repo at its top level. The project takes the name of the repo's directory, or the one given with `--name`.
+   A path inside a repo adds the repo at its top level. The project takes the name of the repo's directory, or the one given with `--name`. Cloneyard [scans](/cloneyard/repo-scan) the repo and proposes the commands that its clones are told about and the branch they start from: Enter takes each, and `s` skips it.
 
 5. List the projects:
 
