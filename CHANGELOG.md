@@ -47,4 +47,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A repo you add is scanned, and its scan proposes the repo's `install`, `test`, `lint`, `build` and `branch`, which `cy` asks about in a terminal and `--yes` takes ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
 - A clone reads its repo's last scan from a file its briefing names, and `cy rules show` prints that section's size ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
 
+### Fixed
+
+- A FIFO in a clone's spool no longer hangs the daemon, and a link there no longer makes it read or delete files elsewhere ([#70](https://github.com/Cloneyard/cloneyard/issues/70)).
+
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
