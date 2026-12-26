@@ -168,7 +168,7 @@ fn printed(response: &Map<String, Value>) -> Value {
 }
 
 /// `text`, or, when it has more than `limit` characters, its first `head` and its last ones, `limit` in all, with the number left out between them.
-fn cut(text: &str, limit: usize, head: usize) -> String {
+pub(crate) fn cut(text: &str, limit: usize, head: usize) -> String {
     let left_out = text.chars().count().saturating_sub(limit);
     if left_out == 0 {
         return text.to_owned();
@@ -178,7 +178,7 @@ fn cut(text: &str, limit: usize, head: usize) -> String {
     format!("{start} […{left_out} characters left out…] {end}")
 }
 
-fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+pub(crate) fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     payload.get(key).and_then(Value::as_str)
 }
 

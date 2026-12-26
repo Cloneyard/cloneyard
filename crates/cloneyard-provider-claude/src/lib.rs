@@ -9,6 +9,7 @@ use tokio::process::Command;
 use uuid::Uuid;
 
 pub mod config;
+pub mod digest;
 pub mod headless;
 pub mod hook;
 pub mod interactive;
