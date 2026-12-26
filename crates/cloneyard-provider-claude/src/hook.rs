@@ -22,6 +22,9 @@ const TOOL_EVENTS: [&str; 3] = ["PreToolUse", "PostToolUse", "PostToolUseFailure
 /// How long Claude Code waits for a hook, in seconds; `cy hook` only writes a file.
 const TIMEOUT: u64 = 10;
 
+/// The most characters a payload keeps of a command's stdout, and as many of its stderr.
+const OUTPUT: usize = 1_000;
+
 /// The `hooks` of the settings: for each of `EVENTS`, a hook that runs `program hook <event>` and that Claude Code waits for, so one session's hooks run in order.
 pub(crate) fn settings(program: &str) -> Value {
     let program = quote(program);
@@ -62,7 +65,7 @@ pub struct Hook {
     pub target: Option<Target>,
     /// The state of the clone that the hook tells, if any.
     pub state: Option<State>,
-    /// The JSON without `tool_response`, which can hold a whole file.
+    /// The JSON; of its `tool_response`, which can hold a whole file, it keeps only what a command printed.
     pub payload: String,
 }
 
@@ -138,7 +141,10 @@ pub fn parse(event: &str, json: &[u8]) -> Result<Hook, Invalid> {
         "Stop" => Some(State::Idle),
         _ => None,
     };
-    payload.remove("tool_response");
+    let response = payload.remove("tool_response");
+    if let (Some("Bash"), Some(Value::Object(response))) = (tool.as_deref(), response) {
+        payload.insert("tool_response".to_owned(), printed(&response));
+    }
     Ok(Hook {
         session_id,
         tool,
@@ -147,6 +153,29 @@ pub fn parse(event: &str, json: &[u8]) -> Result<Hook, Invalid> {
         state,
         payload: Value::Object(payload).to_string(),
     })
+}
+
+/// The `stdout` and `stderr` of a command's `tool_response`, a long one mostly from its end, where a test run sums up.
+fn printed(response: &Map<String, Value>) -> Value {
+    ["stdout", "stderr"]
+        .into_iter()
+        .filter_map(|stream| {
+            let printed = text(response, stream)?;
+            Some((stream.to_owned(), json!(cut(printed, OUTPUT, OUTPUT / 3))))
+        })
+        .collect::<Map<_, _>>()
+        .into()
+}
+
+/// `text`, or, when it has more than `limit` characters, its first `head` and its last ones, `limit` in all, with the number left out between them.
+fn cut(text: &str, limit: usize, head: usize) -> String {
+    let left_out = text.chars().count().saturating_sub(limit);
+    if left_out == 0 {
+        return text.to_owned();
+    }
+    let start: String = text.chars().take(head).collect();
+    let end: String = text.chars().skip(head + left_out).collect();
+    format!("{start} […{left_out} characters left out…] {end}")
 }
 
 fn text<'a>(payload: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
@@ -221,6 +250,55 @@ mod tests {
                 "hook_event_name": "PostToolUse",
                 "tool_name": "Read",
                 "tool_input": {"file_path": "README.md"},
+            })
+        );
+    }
+
+    /// The `tool_response` that the payload of a `Bash` call keeps of `response`.
+    fn kept_response(response: &Value) -> Value {
+        let payload = json!({
+            "session_id": "s",
+            "tool_name": "Bash",
+            "tool_input": {"command": "cargo test"},
+            "tool_response": response,
+        });
+        let parsed = hook("PostToolUse", &payload).unwrap();
+        serde_json::from_str::<Value>(&parsed.payload).unwrap()["tool_response"].take()
+    }
+
+    #[test]
+    fn a_command_keeps_what_it_printed_of_its_tool_response() {
+        let kept = [
+            json!({"stdout": "3 passed\n", "stderr": "warning: unused", "interrupted": false}),
+            json!({"stdout": "", "stderr": "", "isImage": false}),
+        ]
+        .map(|response| kept_response(&response));
+
+        assert_eq!(
+            kept,
+            [
+                json!({"stdout": "3 passed\n", "stderr": "warning: unused"}),
+                json!({"stdout": "", "stderr": ""}),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_long_output_keeps_a_third_of_1000_characters_from_its_start_and_the_rest_from_its_end() {
+        let whole = format!("{}{}", "ą".repeat(333), "z".repeat(667));
+        let long = format!("{}{}{}", "ą".repeat(333), "middle", "z".repeat(667));
+
+        let kept = kept_response(&json!({"stdout": long, "stderr": whole}));
+
+        assert_eq!(
+            kept,
+            json!({
+                "stdout": format!(
+                    "{} […6 characters left out…] {}",
+                    "ą".repeat(333),
+                    "z".repeat(667)
+                ),
+                "stderr": whole,
             })
         );
     }
