@@ -23,6 +23,7 @@ use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, unlinkat};
 use rustix::io::Errno;
 use tokio::io::unix::AsyncFd;
+use tokio::sync::Notify;
 use ulid::Ulid;
 
 /// The variable that tells `cy hook` the spool of its clone.
@@ -87,6 +88,7 @@ pub(crate) struct Spools {
     watched: Mutex<HashMap<i32, (Ulid, PathBuf)>>,
     /// Held during a pass, so no two passes take the same file.
     passing: tokio::sync::Mutex<()>,
+    passed: Notify,
 }
 
 impl Spools {
@@ -102,7 +104,13 @@ impl Spools {
             inotify: AsyncFd::new(inotify).context("cannot poll inotify")?,
             watched: Mutex::default(),
             passing: tokio::sync::Mutex::new(()),
+            passed: Notify::new(),
         })
+    }
+
+    /// Waits for a pass over a watched spool, unless one has ended since the last wait; for one task alone.
+    pub(crate) async fn passed(&self) {
+        self.passed.notified().await;
     }
 
     /// Creates the spool of clone `clone` in its directory `clone_dir`, mode 0700, unless an earlier process of the clone left it there, and watches it.
@@ -146,6 +154,7 @@ impl Spools {
         }
         let _passing = self.passing.lock().await;
         pass(store, clone, &spool).await;
+        self.passed.notify_one();
     }
 
     /// Takes what the watched spool of clone `clone` holds now.
@@ -158,6 +167,7 @@ impl Spools {
         if let Some(spool) = spool {
             let _passing = self.passing.lock().await;
             pass(store, clone, &spool).await;
+            self.passed.notify_one();
         }
     }
 
@@ -203,6 +213,7 @@ impl Spools {
             for (clone, spool) in changed {
                 pass(store, clone, &spool).await;
             }
+            self.passed.notify_one();
         }
     }
 

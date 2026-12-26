@@ -338,10 +338,13 @@ pub(crate) fn left_by_holder(files: &paths::Holder) -> Left {
     })
 }
 
-/// The last line of `log` that isn't blank.
+/// The last line of the file `log` that isn't blank.
 pub(crate) fn last_line(log: &Path) -> Option<String> {
-    let text = fs::read(log).ok()?;
-    String::from_utf8_lossy(&text)
+    last_line_of(&fs::read(log).ok()?)
+}
+
+pub(crate) fn last_line_of(text: &[u8]) -> Option<String> {
+    String::from_utf8_lossy(text)
         .lines()
         .rev()
         .map(str::trim)
@@ -475,7 +478,8 @@ async fn log(handle: Handle, stderr: impl AsyncRead + Unpin) -> Option<String> {
     last
 }
 
-fn cut_short(status: io::Result<ExitStatus>, stderr: Option<&str>) -> String {
+/// Why a `claude` that ended with `status` gave no result, with the last line of its `stderr`.
+pub(crate) fn cut_short(status: io::Result<ExitStatus>, stderr: Option<&str>) -> String {
     let ended = match status {
         Ok(status) => format!("claude ended without a result ({status})"),
         Err(error) => format!("cannot wait for claude: {error}"),

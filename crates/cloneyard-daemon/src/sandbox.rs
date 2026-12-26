@@ -1,10 +1,12 @@
 //! What the daemon puts in a clone's sandbox, and whether it sandboxes clones at all.
 
+use std::env;
 use std::fs::{self, DirBuilder};
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use cloneyard_provider_claude as provider;
 use cloneyard_sandbox::Policy;
 use tokio::process::Command;
 
@@ -12,7 +14,7 @@ use crate::node::Node;
 use crate::paths;
 
 /// The program that enters the sandbox: the daemon's own binary, through `cy sandbox`.
-pub(crate) const ENTER: &str = "/proc/self/exe";
+const ENTER: &str = "/proc/self/exe";
 
 /// The paths in a home that hold keys, tokens or logins.
 const SECRETS: &[&str] = &[
@@ -69,8 +71,26 @@ impl Sandboxing {
     }
 }
 
-/// The sandbox of a clone in `clone_dir` on the account in `account_dir`, which reads the files in `read`: its briefing and its repo's scan.
-pub(crate) async fn policy(
+/// `claude` in the sandbox of the clone in `clone_dir` on the account in `account_dir`, where it also reads what is at the paths in `read`.
+pub(crate) async fn enter(
+    node: &Node,
+    clone_dir: &Path,
+    account_dir: &Path,
+    read: &[PathBuf],
+    mut claude: Command,
+) -> Result<Command, String> {
+    let home = env::home_dir();
+    let policy = policy(node, home.as_deref(), clone_dir, account_dir, read)
+        .await
+        .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
+    provider::inside_sandbox(&mut claude);
+    use_caches(&mut claude, &node.data_dir);
+    cloneyard_sandbox::command(Path::new(ENTER), &policy, claude.as_std())
+        .map(Command::from)
+        .map_err(|error| format!("cannot start claude: {error}"))
+}
+
+async fn policy(
     node: &Node,
     home: Option<&Path>,
     clone_dir: &Path,
@@ -92,7 +112,7 @@ struct Paths {
     writable: Vec<PathBuf>,
 }
 
-/// A clone can't read the secrets in `home`, the data dir, the holders' directory, the accounts or the repos of the node, apart from its own directory, its account's, the objects its checkout borrows, the daemon's binary and the files in `read`, and it writes only in its own directory, its account's, the caches, `/tmp` and `/dev`.
+/// A clone can't read the secrets in `home`, the data dir, the holders' directory, the accounts or the repos of the node, apart from its own directory, its account's, the daemon's binary and what is at the paths in `read`, and it writes only in its own directory, its account's, the caches, `/tmp` and `/dev`.
 async fn paths(
     node: &Node,
     home: Option<&Path>,
@@ -121,10 +141,9 @@ async fn paths(
             .flat_map(|project| project.repos)
             .map(|repo| PathBuf::from(repo.path)),
     );
-    let mut visible = borrowed_objects(&clone_dir.join("checkout"))?;
+    let mut visible = read.to_vec();
     // The hooks run it, and it may sit in the `target/` of a repo that is hidden.
     visible.push(PathBuf::from(&node.program));
-    visible.extend_from_slice(read);
     let writable = vec![
         clone_dir.to_owned(),
         account_dir.to_owned(),
@@ -140,7 +159,7 @@ async fn paths(
 }
 
 /// The object directories the checkout reads through `objects/info/alternates`.
-fn borrowed_objects(checkout: &Path) -> anyhow::Result<Vec<PathBuf>> {
+pub(crate) fn borrowed_objects(checkout: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let path = checkout.join(".git/objects/info/alternates");
     let alternates =
         fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
@@ -163,7 +182,7 @@ fn caches(data_dir: &Path) -> anyhow::Result<PathBuf> {
 }
 
 /// Points the build tools of `command` at the caches in `data_dir`.
-pub(crate) fn use_caches(command: &mut Command, data_dir: &Path) {
+fn use_caches(command: &mut Command, data_dir: &Path) {
     let caches = data_dir.join("caches");
     command
         .env("XDG_CACHE_HOME", &caches)
@@ -180,7 +199,7 @@ mod tests {
     use cloneyard_api::account::Provider;
     use tempfile::TempDir;
 
-    use super::paths;
+    use super::{borrowed_objects, paths};
     use crate::router::tests::{new_repo, open_node};
 
     #[tokio::test]
@@ -206,10 +225,7 @@ mod tests {
                 .unwrap();
         }
         let clone_dir = dir.path().join("clones/01K");
-        let info = clone_dir.join("checkout/.git/objects/info");
-        fs::create_dir_all(&info).unwrap();
-        fs::write(info.join("alternates"), "/code/app/.git/objects\n").unwrap();
-
+        let objects = PathBuf::from("/code/app/.git/objects");
         let briefing = dir.path().join("briefings/01K.md");
         let scan = dir.path().join("briefings/scans/01J.txt");
 
@@ -218,7 +234,7 @@ mod tests {
             Some(Path::new("/home/me")),
             &clone_dir,
             Path::new("/accounts/personal"),
-            &[briefing.clone(), scan.clone()],
+            &[objects.clone(), briefing.clone(), scan.clone()],
         )
         .await
         .unwrap();
@@ -243,12 +259,7 @@ mod tests {
         }
         assert_eq!(
             paths.visible,
-            [
-                PathBuf::from("/code/app/.git/objects"),
-                PathBuf::from(&node.program),
-                briefing,
-                scan
-            ]
+            [objects, briefing, scan, PathBuf::from(&node.program)]
         );
         assert_eq!(
             paths.writable,
@@ -262,30 +273,23 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn a_checkout_without_alternates_names_the_file() {
+    #[test]
+    fn a_checkout_borrows_the_objects_its_alternates_name_and_one_without_names_the_file() {
         let dir = TempDir::new().unwrap();
-        let node = open_node(&dir).await;
-        let clone_dir = dir.path().join("clones/01K");
+        let info = dir.path().join(".git/objects/info");
+        let error = borrowed_objects(dir.path()).unwrap_err();
+        fs::create_dir_all(&info).unwrap();
+        fs::write(info.join("alternates"), "/code/app/.git/objects\n").unwrap();
 
-        let error = paths(
-            &node,
-            None,
-            &clone_dir,
-            Path::new("/accounts/personal"),
-            &[dir.path().join("briefings/01K.md")],
-        )
-        .await
-        .unwrap_err();
+        let borrowed = borrowed_objects(dir.path()).unwrap();
 
         assert_eq!(
             format!("{error:#}"),
             format!(
                 "cannot read {}: No such file or directory (os error 2)",
-                clone_dir
-                    .join("checkout/.git/objects/info/alternates")
-                    .display()
+                info.join("alternates").display()
             )
         );
+        assert_eq!(borrowed, [PathBuf::from("/code/app/.git/objects")]);
     }
 }

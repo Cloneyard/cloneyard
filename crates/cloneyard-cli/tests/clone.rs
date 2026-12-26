@@ -57,9 +57,31 @@ const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 const HOOK: &str =
     r#"hook() { printf '{"session_id":"%s"%s}' "$session" "$2" | "$CY" hook "$1"; }"#;
 
-/// Ends the turn with an answer, then waits for the end of stdin as a headless `claude` does.
+/// Ends the turn with an answer, then waits for the end of stdin as a headless `claude` does, in `wait`, as a shell that gets a SIGTERM while it starts a `cat` to wait for would miss it.
 const ANSWER: &str = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
-cat > /dev/null"#;
+exec 3<&0
+cat <&3 > /dev/null &
+wait"#;
+
+/// Ends the session on SIGTERM with a `SessionEnd` hook, as Claude Code does; after [`HOOK`].
+const END_SESSION: &str = "trap 'hook SessionEnd; exit 143' TERM";
+
+/// In the turn that writes a handoff, records what it got as session `handoff` and why it can't read the repo, waits while `$HOME/hold` is there and answers with `$HOME/handoff`; before the rest of a body.
+const HAND_OFF: &str = r#"case " $* " in
+*" --json-schema "*)
+    out="$CLAUDE_CONFIG_DIR/clones/handoff"
+    mkdir -p "$out"
+    echo $$ > "$out/pid"
+    printf '%s\n' "$@" > "$out/args"
+    env > "$out/env"
+    pwd > "$out/cwd"
+    cat "$HOME/app/README.md" 2> "$out/read-error"
+    cat > "$out/input"
+    while [ -e "$HOME/hold" ]; do sleep 0.02; done
+    cat "$HOME/handoff"
+    exit
+    ;;
+esac"#;
 
 /// Records its arguments, pid and directory, then answers every message on stdin with a `UserPromptSubmit` and a `Stop` hook and a result, until stdin ends.
 const ANSWER_EACH: &str = r#"out="$CLAUDE_CONFIG_DIR/clones/$session"
@@ -289,6 +311,15 @@ fn set_rules(node: &Node, args: &[&str], text: &str) {
         .output()
         .unwrap();
     stdout_of_success(&output);
+}
+
+/// Stops the clone with `handle` once its first turn has ended.
+fn stop_when_idle(node: &Node, handle: &str) {
+    wait_until("the turn to end", || {
+        field(&show(node, handle), "state") == "idle"
+    });
+    let output = node.cy("clone").args(["stop", handle]).output().unwrap();
+    assert_eq!(stdout_of_success(&output), format!("stopped {handle}\n"));
 }
 
 /// Where the daemon writes the briefing of the clone with `handle`: `briefings/<clone id>.md` in its data dir, which holds `clones/<clone id>/checkout`.
@@ -1546,6 +1577,70 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
         ["PreToolUse Read", "PostToolUse Read", "SessionEnd"]
     );
     assert_eq!(fs::read_dir(&spool).unwrap().count(), 0);
+}
+
+/// A `claude` whose session has one turn, in which the user wrote `Say pong`, and hands off when it ends.
+fn fake_that_hands_off(node: &Node) {
+    fake_headless(
+        node,
+        &format!(
+            r#"{HAND_OFF}
+{RECORD}
+{HOOK}
+{END_SESSION}
+hook UserPromptSubmit ',"prompt":"Say pong"'
+hook Stop ',"last_assistant_message":"pong"'
+{ANSWER}"#
+        ),
+    );
+}
+
+#[test]
+fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its_directory_and_sandbox()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    stdout_of_success(&run(&node, "Say pong"));
+
+    stop_when_idle(&node, "CT-0001");
+
+    let checkout = PathBuf::from(field(&show(&node, "CT-0001"), "checkout"));
+    let clone_dir = checkout.parent().unwrap().to_str().unwrap();
+    let turn = |name| recorded(&node, "handoff", name);
+    assert_eq!(
+        turn("input"),
+        "<session>\nUser: Say pong\nAssistant: pong\n</session>\n\nWrite the handoff of this session."
+    );
+    assert!(turn("args").starts_with("-p\n--model\nhaiku\n"));
+    assert_eq!(turn("cwd").trim_end(), clone_dir);
+    let denied = turn("read-error");
+    assert!(denied.contains("Permission denied"), "{denied}");
+    let env = turn("env");
+    let account = format!(
+        "CLAUDE_CONFIG_DIR={}",
+        claude_dir(&node, "personal").display()
+    );
+    assert!(env.lines().any(|line| line == account), "{env}");
+    for foreign in ["CLONEYARD_", "OTEL_", "CLAUDE_CODE_"] {
+        assert!(!env.lines().any(|line| line.starts_with(foreign)), "{env}");
+    }
+}
+
+#[test]
+fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    fs::write(node.home.path().join("hold"), "").unwrap();
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    let cut = recorded(&node, "handoff", "pid");
+
+    daemon.terminate();
+
+    wait_for_gone(&cut);
+    fs::remove_file(record(&node, "handoff", "pid")).unwrap();
+    let _daemon = start_daemon(&node);
+    assert_ne!(recorded(&node, "handoff", "pid"), cut);
 }
 
 #[test]
