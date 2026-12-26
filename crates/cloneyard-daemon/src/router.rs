@@ -169,6 +169,13 @@ fn clones(router: Router, node: &Arc<Node>) -> Router {
                 async move { reply(crate::clone::events(&node, params).await) }
             }
         })
+        .handle::<clone::Handoff>({
+            let node = Arc::clone(node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::handoff::last(&node, params).await) }
+            }
+        })
 }
 
 /// Sends a method's own error with its code, and any other failure as -32603.

@@ -6,7 +6,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use ulid::Ulid;
 
-use crate::{ErrorCode, Method, MethodError, NoError};
+use crate::{ErrorCode, Method, MethodError, NoError, handoff};
 
 pub struct Run;
 
@@ -414,6 +414,34 @@ pub struct HookEvent {
     pub hook: String,
     /// The tool of a tool hook, such as `Bash`.
     pub tool: Option<String>,
+}
+
+pub struct Handoff;
+
+impl Method for Handoff {
+    const NAME: &'static str = "clone.handoff";
+    const SUMMARY: Option<&'static str> =
+        Some("Returns what a clone's last session left for the next one in the repo");
+    type Params = HandleParams;
+    type Result = HandoffResult;
+    type Error = HandoffError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "CloneHandoffResult")]
+pub struct HandoffResult {
+    /// The clone's last handoff, or null when it has none: no session of it ended or was compacted yet, or nothing happened in them.
+    pub handoff: Option<handoff::Handoff>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum HandoffError {
+    #[error("no clone {handle}")]
+    UnknownClone { handle: Handle },
+}
+
+impl MethodError for HandoffError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE];
 }
 
 /// A coding agent that Cloneyard runs on an account, in a checkout of its own.

@@ -72,6 +72,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "clone.attach",
             "clone.resize",
             "clone.events",
+            "clone.handoff",
             "usage.tools"
         ]
     );
@@ -100,6 +101,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "clone.attach",
             "clone.resize",
             "clone.events",
+            "clone.handoff",
             "usage.tools"
         ]
     );
@@ -601,10 +603,12 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
             ),
         ]
     );
-    assert_eq!(
-        errors("clone.events"),
-        [(json!(1202), json!("No such clone"), json!(["handle"]))]
-    );
+    for name in ["clone.events", "clone.handoff"] {
+        assert_eq!(
+            errors(name),
+            [(json!(1202), json!("No such clone"), json!(["handle"]))]
+        );
+    }
 }
 
 /// The code, message and required fields of each error of method `name`.
@@ -738,11 +742,15 @@ fn results_refer_to_shared_schemas_in_components() {
             "Ci",
             "Clone",
             "CloneEventsResult",
+            "CloneHandoffResult",
             "CloneListResult",
             "CodeDir",
             "CommandKind",
             "Doc",
             "Handle",
+            "Handoff",
+            "HandoffItem",
+            "HandoffState",
             "History",
             "HookEvent",
             "Layer",

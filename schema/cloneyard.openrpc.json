@@ -1784,6 +1784,43 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "clone.handoff",
+      "summary": "Returns what a clone's last session left for the next one in the repo",
+      "params": [
+        {
+          "name": "handle",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Handle"
+          }
+        }
+      ],
+      "result": {
+        "name": "CloneHandoffResult",
+        "schema": {
+          "$ref": "#/components/schemas/CloneHandoffResult"
+        }
+      },
+      "errors": [
+        {
+          "code": 1202,
+          "message": "No such clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "usage.tools",
       "summary": "Returns the tool calls of the clones on this node since a point in time, per tool and what the calls were about",
       "params": [
@@ -2187,6 +2224,22 @@
         ],
         "type": "object"
       },
+      "CloneHandoffResult": {
+        "properties": {
+          "handoff": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Handoff"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The clone's last handoff, or null when it has none: no session of it ended or was compacted yet, or nothing happened in them."
+          }
+        },
+        "type": "object"
+      },
       "CloneListResult": {
         "properties": {
           "clones": {
@@ -2269,6 +2322,129 @@
         "description": "A clone's short name on its node, such as `CT-0042`.",
         "pattern": "^CT-[0-9]{4,}$",
         "type": "string"
+      },
+      "Handoff": {
+        "description": "What a clone's session leaves for the next one in the repo, written once the session ends or is compacted.",
+        "properties": {
+          "at": {
+            "description": "When the session ended or was compacted, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "compacted": {
+            "description": "Whether the session was compacted, after which it can go on, rather than ended.",
+            "type": "boolean"
+          },
+          "cost_usd_micros": {
+            "description": "What the provider estimates that writing it cost, in millionths of a US dollar, or null when it isn't `written`; on a subscription, at API prices.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "done": {
+            "description": "What was finished, oldest first.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "id": {
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "in_progress": {
+            "description": "What was started and not finished.",
+            "items": {
+              "$ref": "#/components/schemas/HandoffItem"
+            },
+            "type": "array"
+          },
+          "next_steps": {
+            "description": "What is still to do, in order.",
+            "items": {
+              "$ref": "#/components/schemas/HandoffItem"
+            },
+            "type": "array"
+          },
+          "open_questions": {
+            "description": "What someone still has to decide.",
+            "items": {
+              "$ref": "#/components/schemas/HandoffItem"
+            },
+            "type": "array"
+          },
+          "reason": {
+            "description": "Why the handoff is `failed`, or null in any other state.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The provider's id of the session.",
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/HandoffState"
+          }
+        },
+        "required": [
+          "id",
+          "session",
+          "at",
+          "compacted",
+          "state",
+          "done",
+          "in_progress",
+          "next_steps",
+          "open_questions"
+        ],
+        "type": "object"
+      },
+      "HandoffItem": {
+        "description": "Something that is still open.",
+        "properties": {
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Handle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The earlier clone that left it and whose handoff this one goes on from, or null when this handoff's own clone did."
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "HandoffState": {
+        "oneOf": [
+          {
+            "const": "due",
+            "description": "It is being written, or waits for its turn.",
+            "type": "string"
+          },
+          {
+            "const": "written",
+            "description": "Its lists say what the session left.",
+            "type": "string"
+          },
+          {
+            "const": "failed",
+            "description": "It could not be written, as its reason says; the clone's next handoff covers what it would have.",
+            "type": "string"
+          }
+        ]
       },
       "History": {
         "description": "The commits reachable from `HEAD`.",

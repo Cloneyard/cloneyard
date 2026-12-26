@@ -1,9 +1,10 @@
 use anyhow::Context as _;
 use cloneyard_api::clone::Handle;
-use rusqlite::{Connection, OptionalExtension as _};
+use cloneyard_api::handoff::{Handoff, Item, State};
+use rusqlite::{Connection, OptionalExtension as _, Params};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::store::{Store, ulid};
@@ -115,6 +116,20 @@ impl Store {
         .await
         .with_context(|| format!("cannot record the end of handoff {id}"))
     }
+
+    /// The last handoff of clone `clone_id` that isn't skipped, by the time of its event, or `None` when it has none.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or holds an invalid value.
+    pub async fn last_handoff(&self, clone_id: Ulid) -> anyhow::Result<Option<Handoff>> {
+        self.call(move |connection| {
+            let condition = "handoff.clone_id = ?1 AND handoff.state <> 'skipped'";
+            last(connection, condition, [clone_id.to_string()])
+        })
+        .await
+        .with_context(|| format!("cannot read the last handoff of clone {clone_id}"))
+    }
 }
 
 fn due(connection: &Connection, node_id: Ulid) -> anyhow::Result<Option<DueHandoff>> {
@@ -174,6 +189,93 @@ fn due(connection: &Connection, node_id: Ulid) -> anyhow::Result<Option<DueHando
     }))
 }
 
+/// The handoff that `condition` holds for whose event is the newest.
+fn last(
+    connection: &Connection,
+    condition: &str,
+    params: impl Params,
+) -> anyhow::Result<Option<Handoff>> {
+    let found = connection
+        .query_row(
+            &format!(
+                "SELECT handoff.id, handoff.clone_id, session.provider_id, hook_event.at, \
+                 hook_event.hook = 'PreCompact', handoff.state, handoff.reason, \
+                 handoff.cost_usd_micros, handoff.done, handoff.in_progress, handoff.next_steps, \
+                 handoff.open_questions FROM handoff \
+                 JOIN hook_event ON hook_event.id = handoff.event_id \
+                 JOIN session ON session.id = hook_event.session_id \
+                 WHERE {condition} ORDER BY hook_event.at DESC, hook_event.seq DESC LIMIT 1"
+            ),
+            params,
+            |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, bool>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, Option<String>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    [row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?],
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, owner, session, at, compacted, state, reason, cost, lists)) = found else {
+        return Ok(None);
+    };
+    let owner = ulid(&owner)?;
+    let HandoffLists {
+        done,
+        in_progress,
+        next_steps,
+        open_questions,
+    } = lists_of(&lists)?;
+    let items = |items: Vec<HandoffItem>| -> anyhow::Result<Vec<Item>> {
+        items
+            .into_iter()
+            .map(|HandoffItem { text, clone }| {
+                let from = (clone != owner).then(|| handle(connection, clone));
+                Ok(Item {
+                    text,
+                    from: from.transpose()?,
+                })
+            })
+            .collect()
+    };
+    Ok(Some(Handoff {
+        id: ulid(&id)?,
+        session,
+        at,
+        compacted,
+        state: state_of(&state)?,
+        reason,
+        cost_usd_micros: cost
+            .map(|cost| u64::try_from(cost).with_context(|| format!("invalid cost {cost}")))
+            .transpose()?,
+        done,
+        in_progress: items(in_progress)?,
+        next_steps: items(next_steps)?,
+        open_questions: items(open_questions)?,
+    }))
+}
+
+fn handle(connection: &Connection, clone: Ulid) -> anyhow::Result<Handle> {
+    connection
+        .query_row(
+            "SELECT handle FROM clone WHERE id = ?1",
+            [clone.to_string()],
+            |row| row.get(0).map(Handle::new),
+        )
+        .with_context(|| format!("cannot read the handle of clone {clone}"))
+}
+
+fn state_of(text: &str) -> anyhow::Result<State> {
+    serde_json::from_value(Value::String(text.to_owned()))
+        .with_context(|| format!("invalid state {text:?} of a handoff"))
+}
+
 fn lists_of(
     [done, in_progress, next_steps, questions]: &[String; 4],
 ) -> anyhow::Result<HandoffLists> {
@@ -192,6 +294,7 @@ fn list<T: DeserializeOwned>(json: &str) -> anyhow::Result<Vec<T>> {
 #[cfg(test)]
 mod tests {
     use cloneyard_api::clone::Clone;
+    use cloneyard_api::handoff::{Handoff, Item, State};
     use serde_json::json;
     use tempfile::TempDir;
     use ulid::Ulid;
@@ -443,6 +546,88 @@ mod tests {
                 state("SessionEnd", "due"),
                 state("PreCompact", "skipped"),
                 state("SessionEnd", "written"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn the_last_handoff_of_a_clone_is_the_one_of_its_newest_event_also_when_an_older_one_is_written_later()
+     {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let clone = add(&store, &fixture, "first").await;
+        let other = add(&store, &fixture, "other").await;
+        let none = store.last_handoff(clone.id).await.unwrap();
+        record(&store, &clone, "PreCompact", 1).await;
+        record(&store, &clone, "SessionEnd", 2).await;
+        record(&store, &other, "SessionEnd", 3).await;
+        for end in [
+            HandoffEnd::Skipped,
+            HandoffEnd::Failed {
+                reason: "Not logged in".to_owned(),
+            },
+            written(&lists(&clone, "Add the tests.")),
+        ] {
+            let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
+            store.end_handoff(due.id, end).await.unwrap();
+        }
+
+        let last = store.last_handoff(clone.id).await.unwrap().unwrap();
+        let skipped = store.last_handoff(other.id).await.unwrap();
+
+        assert_eq!((none, skipped), (None, None));
+        assert_eq!(
+            last,
+            Handoff {
+                id: last.id,
+                session: "first".to_owned(),
+                at: 2,
+                compacted: false,
+                state: State::Failed,
+                reason: Some("Not logged in".to_owned()),
+                cost_usd_micros: None,
+                done: Vec::new(),
+                in_progress: Vec::new(),
+                next_steps: Vec::new(),
+                open_questions: Vec::new(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_item_of_the_last_handoff_that_another_clone_left_has_its_handle() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let first = add(&store, &fixture, "first").await;
+        let second = add(&store, &fixture, "second").await;
+        record(&store, &second, "PreCompact", 1).await;
+        let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
+        let mut lists = lists(&first, "Add the tests.");
+        lists.next_steps.push(HandoffItem {
+            text: "Describe the export.".to_owned(),
+            clone: second.id,
+        });
+
+        store.end_handoff(due.id, written(&lists)).await.unwrap();
+
+        let last = store.last_handoff(second.id).await.unwrap().unwrap();
+        assert_eq!(
+            (last.compacted, last.state, last.cost_usd_micros, last.done),
+            (true, State::Written, Some(1_412), lists.done)
+        );
+        assert_eq!(
+            last.next_steps,
+            [
+                Item {
+                    text: "Add the tests.".to_owned(),
+                    from: Some(first.handle),
+                },
+                Item {
+                    text: "Describe the export.".to_owned(),
+                    from: None,
+                },
             ]
         );
     }

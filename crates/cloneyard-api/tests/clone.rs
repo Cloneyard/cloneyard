@@ -1,8 +1,10 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::clone::{
-    AttachError, Clone, EventsError, EventsResult, Handle, HandleParams, HookEvent, Mode,
-    ResizeError, RunError, RunParams, SendError, Session, State, StopError, Usage,
+    AttachError, Clone, EventsError, EventsResult, Handle, HandleParams, HandoffError,
+    HandoffResult, HookEvent, Mode, ResizeError, RunError, RunParams, SendError, Session, State,
+    StopError, Usage,
 };
+use cloneyard_api::handoff::{self, Handoff, Item};
 use regex::Regex;
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -152,6 +154,7 @@ fn each_error_of_the_other_clone_methods_has_its_own_code_and_its_fields_as_data
         }
         .encode(),
         EventsError::UnknownClone { handle }.encode(),
+        HandoffError::UnknownClone { handle }.encode(),
         SendError::UnknownClone { handle }.encode(),
         SendError::Busy {
             handle,
@@ -192,6 +195,7 @@ fn each_error_of_the_other_clone_methods_has_its_own_code_and_its_fields_as_data
         [
             (1202, json!({"handle": "CT-0001"})),
             (1203, json!({"handle": "CT-0001", "state": "done"})),
+            (1202, json!({"handle": "CT-0001"})),
             (1202, json!({"handle": "CT-0001"})),
             (1202, json!({"handle": "CT-0001"})),
             (1205, json!({"handle": "CT-0001", "state": "working"})),
@@ -498,6 +502,61 @@ fn hook_events_go_on_the_wire_with_their_time_session_hook_and_tool() {
     );
     assert_eq!(
         serde_json::from_value::<EventsResult>(json).unwrap(),
+        result
+    );
+}
+
+#[test]
+fn a_handoff_goes_on_the_wire_with_its_state_and_the_clones_that_left_its_open_items() {
+    let id = Ulid::generate();
+    let result = HandoffResult {
+        handoff: Some(Handoff {
+            id,
+            session: "2f6c".to_owned(),
+            at: 1_766_700_000_123,
+            compacted: false,
+            state: handoff::State::Written,
+            reason: None,
+            cost_usd_micros: Some(1_412),
+            done: vec!["Added the export.".to_owned()],
+            in_progress: Vec::new(),
+            next_steps: vec![
+                Item {
+                    text: "Make JSON the default.".to_owned(),
+                    from: Some(Handle::new(1)),
+                },
+                Item {
+                    text: "Remove to_csv.".to_owned(),
+                    from: None,
+                },
+            ],
+            open_questions: Vec::new(),
+        }),
+    };
+
+    let json = serde_json::to_value(&result).unwrap();
+
+    assert_eq!(
+        json,
+        json!({"handoff": {
+            "id": id.to_string(),
+            "session": "2f6c",
+            "at": 1_766_700_000_123_i64,
+            "compacted": false,
+            "state": "written",
+            "reason": null,
+            "cost_usd_micros": 1_412,
+            "done": ["Added the export."],
+            "in_progress": [],
+            "next_steps": [
+                {"text": "Make JSON the default.", "from": "CT-0001"},
+                {"text": "Remove to_csv.", "from": null},
+            ],
+            "open_questions": [],
+        }})
+    );
+    assert_eq!(
+        serde_json::from_value::<HandoffResult>(json).unwrap(),
         result
     );
 }

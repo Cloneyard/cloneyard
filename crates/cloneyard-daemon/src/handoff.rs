@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use cloneyard_api::clone::Clone;
+use cloneyard_api::clone::{Clone, HandleParams, HandoffError, HandoffResult};
 use cloneyard_provider_claude::answer::{self, Answer};
 use cloneyard_provider_claude::digest::{digest, relative};
 use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists};
@@ -39,6 +39,20 @@ Leave a list empty when there is nothing for it, without an item that says so. A
 
 /// What it is told besides when an earlier handoff left something open.
 const PREVIOUS: &str = "The session started from the handoff in <previous_handoff>, whose open items have ids. Give in `settled` the ids of those that the session finished, dropped or answered, and of those that an item of your lists says again or better. The others stay in the handoff word for word, without you.";
+
+/// The last handoff of a clone, written or not.
+pub(crate) async fn last(
+    node: &Node,
+    params: HandleParams,
+) -> anyhow::Result<Result<HandoffResult, HandoffError>> {
+    let HandleParams { handle } = params;
+    let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
+        return Ok(Err(HandoffError::UnknownClone { handle }));
+    };
+    Ok(Ok(HandoffResult {
+        handoff: node.store.last_handoff(clone.id).await?,
+    }))
+}
 
 /// Writes the handoffs that are due, one at a time and the newest first, and again after each pass over a spool, which may have made one due.
 pub(crate) async fn write_due(node: Arc<Node>) {
@@ -291,8 +305,10 @@ mod tests {
     use std::path::PathBuf;
     use std::time::{Duration, Instant};
 
-    use cloneyard_api::clone::Handle;
+    use cloneyard_api::clone::{Handle, HandleParams, Handoff, HandoffError};
+    use cloneyard_api::handoff::State;
     use cloneyard_provider_claude::answer::Answer;
+    use cloneyard_rpc::ClientError;
     use cloneyard_store::{DueHandoff, HandoffItem, HandoffLists};
     use serde_json::json;
     use tempfile::TempDir;
@@ -304,7 +320,7 @@ mod tests {
         write_newest,
     };
     use crate::node::Node;
-    use crate::router::tests::open_node;
+    use crate::router::tests::{connect, open_node};
     use crate::spool::tests::add_clone;
     use crate::{paths, spool};
 
@@ -559,6 +575,36 @@ mod tests {
             .unwrap()
             .map(Result::unwrap)
             .collect()
+    }
+
+    #[tokio::test]
+    async fn a_clone_has_no_handoff_before_its_session_ends_and_then_a_due_one() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, _) = add_clone(&node, dir.path(), "s0").await;
+        end_session(&node, &dir, "s1", Some("Add the export.")).await;
+        let mut client = connect(node);
+
+        let mut states = Vec::new();
+        for handle in [clone.handle, Handle::new(2)] {
+            let params = HandleParams { handle };
+            let handoff = client.request::<Handoff>(params).await.unwrap().handoff;
+            states.push(handoff.map(|handoff| (handoff.session, handoff.state)));
+        }
+        let unknown = client
+            .request::<Handoff>(HandleParams {
+                handle: Handle::new(3),
+            })
+            .await;
+
+        assert_eq!(states, [None, Some(("s1".to_owned(), State::Due))]);
+        assert!(
+            matches!(
+                unknown,
+                Err(ClientError::Method(HandoffError::UnknownClone { handle })) if handle == Handle::new(3)
+            ),
+            "{unknown:?}"
+        );
     }
 
     #[tokio::test]
