@@ -20,7 +20,7 @@ use cloneyard_holder::Report;
 use cloneyard_provider_claude::hook::{self, Hook, Target};
 use cloneyard_store::{NewHookEvent, Store};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, unlinkat};
 use rustix::io::Errno;
 use tokio::io::unix::AsyncFd;
 use ulid::Ulid;
@@ -237,16 +237,17 @@ pub(crate) async fn pass_all(store: &Store, data_dir: &Path) {
 
 /// Takes the events in clone `clone`'s `spool` in name order, deleting each file after its commit; a file the database can't take stays, with the ones after it.
 async fn pass(store: &Store, clone: Ulid, spool: &Path) {
-    let files = match pending(spool) {
-        Ok(files) => files,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return,
+    let (dir, names) = match pending(spool) {
+        Ok(pending) => pending,
+        Err(Errno::NOENT) => return,
         Err(error) => {
             tracing::warn!(%clone, spool = %spool.display(), %error, "cannot list a spool");
             return;
         }
     };
-    for (name, path) in files {
-        match take(store, clone, &name, &path).await {
+    for name in names {
+        let path = spool.join(&name);
+        match take(store, clone, &dir, &name).await {
             Ok(None) => {}
             Ok(Some(reason)) => {
                 tracing::warn!(%clone, file = %path.display(), reason, "dropped a file of the spool");
@@ -256,41 +257,46 @@ async fn pass(store: &Store, clone: Ulid, spool: &Path) {
                 return;
             }
         }
-        if let Err(error) = fs::remove_file(&path) {
+        if let Err(error) = unlinkat(&dir, &name, AtFlags::empty()) {
             tracing::warn!(%clone, file = %path.display(), %error, "cannot delete a hook event");
         }
     }
 }
 
-/// The `*.json` files in `spool`, by name.
-fn pending(spool: &Path) -> io::Result<Vec<(String, PathBuf)>> {
-    let mut files = Vec::new();
-    for entry in fs::read_dir(spool)? {
+/// The names of the `*.json` files in `spool`, in order, and the directory itself, opened once for the whole pass, as the clone can put a link in its place at any time.
+fn pending(spool: &Path) -> rustix::io::Result<(OwnedFd, Vec<String>)> {
+    let dir = rustix::fs::open(
+        spool,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?;
+    let mut names = Vec::new();
+    for entry in Dir::read_from(&dir)? {
         let entry = entry?;
-        if let Some(name) = entry.file_name().to_str()
+        if let Ok(name) = entry.file_name().to_str()
             && Path::new(name).extension() == Some(OsStr::new("json"))
             && !name.starts_with('.')
             // A pass can't delete a directory, so it would come back at every one.
-            && !entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry.file_type() != FileType::Directory
         {
-            files.push((name.to_owned(), entry.path()));
+            names.push(name.to_owned());
         }
     }
-    files.sort_unstable();
-    Ok(files)
+    names.sort_unstable();
+    Ok((dir, names))
 }
 
-/// Records the event in the file `name` at `path`, or gives why it drops the file.
+/// Records the event in the file `name` of the spool `dir`, or gives why it drops the file.
 async fn take(
     store: &Store,
     clone: Ulid,
+    dir: &OwnedFd,
     name: &str,
-    path: &Path,
 ) -> anyhow::Result<Option<String>> {
     let Some((at, event)) = parse_name(name) else {
         return Ok(Some("invalid name".to_owned()));
     };
-    let payload = match read(path) {
+    let payload = match read(dir, name) {
         Ok(payload) => payload,
         Err(error) => return Ok(Some(format!("cannot read it: {error}"))),
     };
@@ -335,10 +341,11 @@ async fn take(
     Ok(added.err().map(|refused| refused.to_string()))
 }
 
-/// What the regular file at `path` holds; the clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
-fn read(path: &Path) -> anyhow::Result<Vec<u8>> {
-    let file = File::from(rustix::fs::open(
-        path,
+/// What the regular file `name` in `dir` holds; the clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
+fn read(dir: &OwnedFd, name: &str) -> anyhow::Result<Vec<u8>> {
+    let file = File::from(openat(
+        dir,
+        name,
         OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
         Mode::empty(),
     )?);
@@ -576,9 +583,10 @@ pub(crate) mod tests {
         symlink(path("full"), path("link")).unwrap();
         fs::create_dir(path("directory")).unwrap();
 
-        let full = read(&path("full")).unwrap();
+        let opened = File::open(dir.path()).unwrap().into();
+        let full = read(&opened, "full").unwrap();
         let refused = ["fifo", "link", "directory", "larger"]
-            .map(|name| read(&path(name)).unwrap_err().to_string());
+            .map(|name| read(&opened, name).unwrap_err().to_string());
 
         assert_eq!(u64::try_from(full.len()).unwrap(), LIMIT);
         assert_eq!(
@@ -618,8 +626,27 @@ pub(crate) mod tests {
 
         assert_eq!(hooks(&node, &clone).await, ["SessionEnd"]);
         assert_eq!(names(&spool), ["00000000000000000003-1-Stop.json"]);
-        assert_eq!(pending(&spool).unwrap(), Vec::<(String, PathBuf)>::new());
+        assert_eq!(pending(&spool).unwrap().1, Vec::<String>::new());
         assert!(elsewhere.exists());
+    }
+
+    #[tokio::test]
+    async fn a_pass_neither_takes_nor_deletes_the_files_behind_a_link_in_place_of_the_spool() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let elsewhere = TempDir::new().unwrap();
+        let files = ["00000000000000000001-1-Stop.json", "package.json"];
+        for file in files {
+            fs::write(elsewhere.path().join(file), payload("s1")).unwrap();
+        }
+        let spool = super::dir(&clone_dir);
+        symlink(elsewhere.path(), &spool).unwrap();
+
+        pass(&node.store, clone.id, &spool).await;
+
+        assert_eq!(hooks(&node, &clone).await, Vec::<String>::new());
+        assert_eq!(names(elsewhere.path()), files);
     }
 
     #[tokio::test]
