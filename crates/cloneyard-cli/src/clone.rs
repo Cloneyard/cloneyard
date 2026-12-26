@@ -5,6 +5,8 @@ use cloneyard_api::clone::{
     self, Events, EventsParams, Handle, HandleParams, HookEvent, List, Mode, Run, RunParams,
     SendParams, Show, State, Stop, Usage,
 };
+use cloneyard_api::handoff::{self, Handoff, Item};
+use cloneyard_scan::text;
 
 use crate::connection;
 use crate::output::{table, tokens};
@@ -122,14 +124,16 @@ fn cost(micros: u64) -> String {
 }
 
 pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
-    let (clone, events) = connection::with_client(async |client| {
+    let (clone, handoff, events) = connection::with_client(async |client| {
         let clone = client.request::<Show>(HandleParams { handle }).await?;
+        let params = HandleParams { handle };
+        let handoff = client.request::<clone::Handoff>(params).await?.handoff;
         let params = EventsParams {
             handle,
             limit: LAST_EVENTS,
         };
         let events = client.request::<Events>(params).await?.events;
-        Ok((clone, events))
+        Ok((clone, handoff, events))
     })?;
     let mut lines = vec![
         ("handle", clone.handle.to_string()),
@@ -151,11 +155,59 @@ pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
         lines.push(("session", session.provider_id));
         lines.push(("usage", usage_cells(&session.usage).join("  ")));
     }
+    lines.extend(handoff.map_or_default(handoff_lines));
     lines.extend(event_lines(&events, now()));
     for (key, value) in lines {
         println!("{key:8}  {value}");
     }
     Ok(())
+}
+
+/// A line on when the clone handed off, or why it didn't, and one for each item, with the clone that left it when it was an earlier one.
+fn handoff_lines(handoff: Handoff) -> Vec<(&'static str, String)> {
+    let about = match handoff.state {
+        handoff::State::Due => "being written".to_owned(),
+        handoff::State::Failed => format!(
+            "failed: {}",
+            handoff.reason.as_deref().unwrap_or("no reason given")
+        ),
+        handoff::State::Written => format!(
+            "{}, its session {}",
+            time(handoff.at),
+            if handoff.compacted {
+                "compacted"
+            } else {
+                "ended"
+            }
+        ),
+    };
+    let mut lines = vec![("handoff", about)];
+    lines.extend(handoff.done.into_iter().map(|item| ("done", item)));
+    for (key, items) in [
+        ("progress", handoff.in_progress),
+        ("next", handoff.next_steps),
+        ("question", handoff.open_questions),
+    ] {
+        lines.extend(items.into_iter().map(|Item { text, from }| {
+            let item = match from {
+                Some(clone) => format!("{text} ({clone})"),
+                None => text,
+            };
+            (key, item)
+        }));
+    }
+    lines
+}
+
+/// A time in milliseconds since the Unix epoch, to the minute.
+fn time(millis: i64) -> String {
+    let minutes = millis.div_euclid(60_000).rem_euclid(24 * 60);
+    format!(
+        "{} {:02}:{:02} UTC",
+        text::date(millis),
+        minutes / 60,
+        minutes % 60
+    )
 }
 
 /// A line for each event, with its hook, its tool and how long ago it ran as of `now`, in milliseconds since the Unix epoch.
@@ -212,10 +264,11 @@ pub(crate) fn stop(handle: Handle) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::clone::{HookEvent, Usage};
+    use cloneyard_api::clone::{Handle, HookEvent, Usage};
+    use cloneyard_api::handoff::{Handoff, Item, State};
     use ulid::Ulid;
 
-    use super::{cost, event_lines, usage_cells};
+    use super::{cost, event_lines, handoff_lines, usage_cells};
 
     fn event(hook: &str, tool: Option<&str>, at: i64) -> HookEvent {
         HookEvent {
@@ -252,6 +305,84 @@ mod tests {
                 "event  Stop              0s ago",
                 "event  SessionEnd        0s ago",
             ]
+        );
+    }
+
+    fn handoff(state: State) -> Handoff {
+        Handoff {
+            id: Ulid::generate(),
+            session: "2f6c".to_owned(),
+            at: 1_798_225_259_999,
+            compacted: false,
+            state,
+            reason: None,
+            cost_usd_micros: None,
+            done: Vec::new(),
+            in_progress: Vec::new(),
+            next_steps: Vec::new(),
+            open_questions: Vec::new(),
+        }
+    }
+
+    fn item(text: &str, from: Option<u32>) -> Item {
+        Item {
+            text: text.to_owned(),
+            from: from.map(Handle::new),
+        }
+    }
+
+    #[test]
+    fn a_written_handoff_shows_its_time_and_a_line_per_item_with_the_earlier_clone_that_left_it() {
+        let lines = handoff_lines(Handoff {
+            done: vec![
+                "Added the export.".to_owned(),
+                "Fixed the tests.".to_owned(),
+            ],
+            in_progress: vec![item("The docs lack the export.", None)],
+            next_steps: vec![
+                item("Make JSON the default.", Some(1)),
+                item("Remove to_csv.", None),
+            ],
+            open_questions: vec![item("Do the amounts stay strings?", Some(1))],
+            ..handoff(State::Written)
+        });
+
+        assert_eq!(
+            lines,
+            [
+                ("handoff", "2026-12-25 19:00 UTC, its session ended"),
+                ("done", "Added the export."),
+                ("done", "Fixed the tests."),
+                ("progress", "The docs lack the export."),
+                ("next", "Make JSON the default. (CT-0001)"),
+                ("next", "Remove to_csv."),
+                ("question", "Do the amounts stay strings? (CT-0001)"),
+            ]
+            .map(|(key, value)| (key, value.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_handoff_shows_that_it_is_being_written_why_it_failed_or_that_the_session_compacted() {
+        let compacted = Handoff {
+            compacted: true,
+            ..handoff(State::Written)
+        };
+        let failed = Handoff {
+            reason: Some("claude gave no answer within 60 s".to_owned()),
+            ..handoff(State::Failed)
+        };
+
+        let shown = [handoff(State::Due), failed, compacted].map(handoff_lines);
+
+        assert_eq!(
+            shown,
+            [
+                "being written",
+                "failed: claude gave no answer within 60 s",
+                "2026-12-25 19:00 UTC, its session compacted",
+            ]
+            .map(|about| [("handoff", about.to_owned())])
         );
     }
 

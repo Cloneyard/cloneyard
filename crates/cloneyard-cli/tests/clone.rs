@@ -1595,6 +1595,117 @@ hook Stop ',"last_assistant_message":"pong"'
     );
 }
 
+/// Has the turns that write handoffs from now on print `result`; a sandboxed one can read only a file that is there when it starts.
+fn answer_with(node: &Node, result: &serde_json::Value) {
+    fs::write(node.home.path().join("handoff"), result.to_string()).unwrap();
+}
+
+/// Has the turns that write handoffs from now on answer with one step that is done and one that is next.
+fn hand_off(node: &Node, done: &str, next: &str) {
+    answer_with(
+        node,
+        &serde_json::json!({
+            "type": "result",
+            "is_error": false,
+            "structured_output": {
+                "done": [done],
+                "in_progress": [],
+                "next_steps": [next],
+                "open_questions": [],
+            },
+            "total_cost_usd": 0.0014,
+        }),
+    );
+}
+
+/// The keys and values that `cy clone show <handle>` prints from the handoff on, once that is written or has failed.
+fn handoff_of(node: &Node, handle: &str) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    wait_until("the handoff", || {
+        lines = show(node, handle);
+        lines.retain(|(key, _)| {
+            ["handoff", "done", "progress", "next", "question"].contains(&key.as_str())
+        });
+        lines
+            .first()
+            .is_some_and(|(_, about)| about != "being written")
+    });
+    lines
+}
+
+#[test]
+fn clone_show_prints_what_a_stopped_clone_handed_off_once_it_is_written() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+
+    let due = field(&show(&node, "CT-0001"), "handoff");
+    fs::remove_file(hold).unwrap();
+    let written = handoff_of(&node, "CT-0001");
+
+    assert_eq!(due, "being written");
+    let today = Command::new("date").args(["-u", "+%F"]).output().unwrap();
+    let about = field(&written, "handoff");
+    assert!(
+        about.starts_with(String::from_utf8(today.stdout).unwrap().trim_end())
+            && about.ends_with(" UTC, its session ended"),
+        "{about}"
+    );
+    assert_eq!(
+        written[1..],
+        [("done", "Said pong."), ("next", "Say ping.")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+}
+
+#[test]
+fn a_clone_whose_checkout_is_gone_is_still_handed_off() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0001"), "state") == "idle"
+    });
+    fs::remove_dir_all(field(&show(&node, "CT-0001"), "checkout")).unwrap();
+
+    stop_when_idle(&node, "CT-0001");
+
+    let left = handoff_of(&node, "CT-0001");
+    assert_eq!(
+        left[1..],
+        [("done", "Said pong."), ("next", "Say ping.")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+}
+
+#[test]
+fn clone_show_prints_why_a_handoff_failed_without_control_characters() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    answer_with(
+        &node,
+        &serde_json::json!({
+            "type": "result",
+            "is_error": true,
+            "terminal_reason": "api_error",
+            "result": "Not logged in\u{7} · \u{1b}Please run /login",
+        }),
+    );
+    stdout_of_success(&run(&node, "Say pong"));
+
+    stop_when_idle(&node, "CT-0001");
+
+    assert_eq!(
+        field(&handoff_of(&node, "CT-0001"), "handoff"),
+        "failed: api_error: Not logged in · Please run /login"
+    );
+}
+
 #[test]
 fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its_directory_and_sandbox()
  {
@@ -1627,9 +1738,37 @@ fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its
 }
 
 #[test]
+fn a_clone_whose_turn_finds_nothing_to_hand_off_has_no_handoff() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    answer_with(
+        &node,
+        &serde_json::json!({
+            "type": "result",
+            "is_error": false,
+            "structured_output": {
+                "done": [], "in_progress": [], "next_steps": [], "open_questions": [],
+            },
+            "total_cost_usd": 0.0004,
+        }),
+    );
+    stdout_of_success(&run(&node, "Say pong"));
+
+    stop_when_idle(&node, "CT-0001");
+
+    recorded(&node, "handoff", "pid");
+    wait_until("the end of the turn", || {
+        show(&node, "CT-0001")
+            .iter()
+            .all(|(key, _)| key != "handoff")
+    });
+}
+
+#[test]
 fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
     fs::write(node.home.path().join("hold"), "").unwrap();
     stdout_of_success(&run(&node, "Say pong"));
     stop_when_idle(&node, "CT-0001");
@@ -1641,6 +1780,8 @@ fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
     fs::remove_file(record(&node, "handoff", "pid")).unwrap();
     let _daemon = start_daemon(&node);
     assert_ne!(recorded(&node, "handoff", "pid"), cut);
+    fs::remove_file(node.home.path().join("hold")).unwrap();
+    assert_eq!(field(&handoff_of(&node, "CT-0001"), "next"), "Say ping.");
 }
 
 #[test]
