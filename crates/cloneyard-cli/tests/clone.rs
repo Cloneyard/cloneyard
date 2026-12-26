@@ -1549,6 +1549,37 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
 }
 
 #[test]
+fn a_fifo_that_a_clone_plants_in_its_spool_stops_neither_the_events_of_another_one_nor_the_daemon()
+{
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+mkfifo "$CLONEYARD_SPOOL/.fifo" &&
+    mv "$CLONEYARD_SPOOL/.fifo" "$CLONEYARD_SPOOL/00000000000000000001-1-Stop.json" &&
+    echo planted > "$out/planted"
+{ANSWER}"#
+        ),
+    );
+    stdout_of_success(&run(&node, "Plant a FIFO"));
+    let planter = show(&node, "CT-0001");
+    recorded(&node, &field(&planter, "session"), "planted");
+    let spool = Path::new(&field(&planter, "checkout")).with_file_name("spool");
+    wait_until("the daemon to drop the FIFO", || {
+        fs::read_dir(&spool).unwrap().count() == 0
+    });
+    fake_headless(&node, &format!("{RECORD}\n{HOOK}\nhook Stop\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Say pong"));
+
+    wait_until("the event of the other clone", || {
+        events(&node, "CT-0002") == ["Stop"]
+    });
+    assert!(daemon.terminate().success());
+}
+
+#[test]
 fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores_no_email() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{RECORD}\n{SEND_TELEMETRY}\n{ANSWER}"));

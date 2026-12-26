@@ -2,9 +2,9 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::future::Future;
-use std::io::{self, Write as _};
+use std::io::{self, Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
@@ -20,6 +20,7 @@ use cloneyard_holder::Report;
 use cloneyard_provider_claude::hook::{self, Hook, Target};
 use cloneyard_store::{NewHookEvent, Store};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
+use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use tokio::io::unix::AsyncFd;
 use ulid::Ulid;
@@ -269,6 +270,8 @@ fn pending(spool: &Path) -> io::Result<Vec<(String, PathBuf)>> {
         if let Some(name) = entry.file_name().to_str()
             && Path::new(name).extension() == Some(OsStr::new("json"))
             && !name.starts_with('.')
+            // A pass can't delete a directory, so it would come back at every one.
+            && !entry.file_type().is_ok_and(|kind| kind.is_dir())
         {
             files.push((name.to_owned(), entry.path()));
         }
@@ -287,17 +290,7 @@ async fn take(
     let Some((at, event)) = parse_name(name) else {
         return Ok(Some("invalid name".to_owned()));
     };
-    let payload = match fs::metadata(path) {
-        Ok(metadata) if metadata.len() > LIMIT => {
-            return Ok(Some(format!(
-                "{} bytes, more than the {LIMIT} a hook event may have",
-                metadata.len()
-            )));
-        }
-        Ok(_) => fs::read(path),
-        Err(error) => Err(error),
-    };
-    let payload = match payload {
+    let payload = match read(path) {
         Ok(payload) => payload,
         Err(error) => return Ok(Some(format!("cannot read it: {error}"))),
     };
@@ -342,6 +335,25 @@ async fn take(
     Ok(added.err().map(|refused| refused.to_string()))
 }
 
+/// What the regular file at `path` holds; the clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
+fn read(path: &Path) -> anyhow::Result<Vec<u8>> {
+    let file = File::from(rustix::fs::open(
+        path,
+        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+        Mode::empty(),
+    )?);
+    if !file.metadata()?.is_file() {
+        bail!("not a regular file");
+    }
+    let mut file = file.take(LIMIT + 1);
+    let mut payload = Vec::new();
+    file.read_to_end(&mut payload)?;
+    if file.limit() == 0 {
+        bail!("more than the {LIMIT} bytes a hook event may have");
+    }
+    Ok(payload)
+}
+
 /// Gives the clone the state in an OSC 7501 report of its terminal; `clear` and a state Cloneyard doesn't know change nothing.
 async fn terminal_state(
     store: &Store,
@@ -376,18 +388,20 @@ fn parse_name(name: &str) -> Option<(i64, &str)> {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::fs::{self, File};
+    use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
     use std::time::Duration;
 
     use cloneyard_api::account::Provider;
     use cloneyard_api::clone::{Clone, Mode, State};
     use cloneyard_store::NewClone;
+    use rustix::fs::{CWD, mkfifoat};
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::sync::oneshot;
     use ulid::Ulid;
 
-    use super::{LIMIT, dir, pass, write};
+    use super::{LIMIT, dir, pass, pending, read, write};
     use crate::node::Node;
     use crate::router::tests::{new_repo, open_node};
 
@@ -456,6 +470,10 @@ pub(crate) mod tests {
         json!({"session_id": session, "tool_name": "Bash"})
             .to_string()
             .into_bytes()
+    }
+
+    fn fifo(path: &Path) {
+        mkfifoat(CWD, path, rustix::fs::Mode::RWXU).unwrap();
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -547,6 +565,63 @@ pub(crate) mod tests {
         assert_eq!(names(&spool), [".00000000000000000001-1-Stop.tmp"]);
     }
 
+    #[test]
+    fn read_takes_a_file_up_to_the_limit_and_refuses_a_fifo_a_link_a_directory_and_a_larger_one() {
+        let dir = TempDir::new().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        for (name, size) in [("full", LIMIT), ("larger", LIMIT + 1)] {
+            File::create(path(name)).unwrap().set_len(size).unwrap();
+        }
+        fifo(&path("fifo"));
+        symlink(path("full"), path("link")).unwrap();
+        fs::create_dir(path("directory")).unwrap();
+
+        let full = read(&path("full")).unwrap();
+        let refused = ["fifo", "link", "directory", "larger"]
+            .map(|name| read(&path(name)).unwrap_err().to_string());
+
+        assert_eq!(u64::try_from(full.len()).unwrap(), LIMIT);
+        assert_eq!(
+            refused,
+            [
+                "not a regular file",
+                "Too many levels of symbolic links (os error 40)",
+                "not a regular file",
+                "more than the 16777216 bytes a hook event may have",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_pass_drops_a_fifo_and_a_link_leaves_a_directory_for_good_and_takes_the_file_after_them()
+     {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let elsewhere = dir.path().join("elsewhere.json");
+        fs::write(&elsewhere, payload("s1")).unwrap();
+        fifo(&spool.join("00000000000000000001-1-Stop.json"));
+        symlink(
+            &elsewhere,
+            spool.join("00000000000000000002-1-PreCompact.json"),
+        )
+        .unwrap();
+        fs::create_dir(spool.join("00000000000000000003-1-Stop.json")).unwrap();
+        fs::write(
+            spool.join("00000000000000000004-1-SessionEnd.json"),
+            payload("s1"),
+        )
+        .unwrap();
+
+        pass(&node.store, clone.id, &spool).await;
+
+        assert_eq!(hooks(&node, &clone).await, ["SessionEnd"]);
+        assert_eq!(names(&spool), ["00000000000000000003-1-Stop.json"]);
+        assert_eq!(pending(&spool).unwrap(), Vec::<(String, PathBuf)>::new());
+        assert!(elsewhere.exists());
+    }
+
     #[tokio::test]
     async fn a_file_written_into_a_watched_spool_is_taken_while_the_node_follows_it() {
         let dir = TempDir::new().unwrap();
@@ -587,7 +662,7 @@ pub(crate) mod tests {
         let kept = node.spools.watch(clone.id, &clone_dir).unwrap();
         node.spools.unwatch(&node.store, clone.id).await;
         fs::remove_dir(&spool).unwrap();
-        std::os::unix::fs::symlink(dir.path(), &spool).unwrap();
+        symlink(dir.path(), &spool).unwrap();
 
         let error = node.spools.watch(clone.id, &clone_dir).unwrap_err();
 
