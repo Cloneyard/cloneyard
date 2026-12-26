@@ -561,6 +561,7 @@ mod tests {
             checkout: "/data/clones/x/checkout".to_owned(),
             session: "s1".to_owned(),
             unsandboxed: false,
+            handoff: None,
         }
     }
 

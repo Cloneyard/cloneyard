@@ -106,6 +106,7 @@ pub(crate) async fn run(
                 checkout,
                 session: session_id.to_string(),
                 unsandboxed: node.sandboxing == Sandboxing::Off,
+                handoff: None,
             },
             |handle| format!("cloneyard/{}", handle.to_string().to_lowercase()),
         )
@@ -878,6 +879,7 @@ mod tests {
                     checkout: "/data/clones/x/checkout".to_owned(),
                     session: "s1".to_owned(),
                     unsandboxed: false,
+                    handoff: None,
                 },
                 |handle| format!("branch-{handle}"),
             )
@@ -1492,6 +1494,7 @@ mod tests {
                     file: file.to_owned(),
                     payload: "{}".to_owned(),
                     state: None,
+                    hands_off: false,
                 })
                 .await
                 .unwrap()

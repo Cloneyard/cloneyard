@@ -65,6 +65,8 @@ pub struct Hook {
     pub target: Option<Target>,
     /// The state of the clone that the hook tells, if any.
     pub state: Option<State>,
+    /// Whether the session hands off with it: it has ended, or is about to be compacted.
+    pub hands_off: bool,
     /// The JSON; of its `tool_response`, which can hold a whole file, it keeps only what a command printed.
     pub payload: String,
 }
@@ -151,6 +153,7 @@ pub fn parse(event: &str, json: &[u8]) -> Result<Hook, Invalid> {
         tool_use_id,
         target,
         state,
+        hands_off: matches!(event, "SessionEnd" | "PreCompact"),
         payload: Value::Object(payload).to_string(),
     })
 }
@@ -408,6 +411,16 @@ mod tests {
                 None,
             ]
         );
+    }
+
+    #[test]
+    fn a_session_hands_off_when_it_ends_or_is_about_to_be_compacted() {
+        let hands_off: Vec<&str> = EVENTS
+            .into_iter()
+            .filter(|event| hook(event, &json!({"session_id": "s"})).unwrap().hands_off)
+            .collect();
+
+        assert_eq!(hands_off, ["PreCompact", "SessionEnd"]);
     }
 
     #[test]

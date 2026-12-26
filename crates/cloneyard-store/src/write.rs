@@ -30,6 +30,7 @@ pub(crate) enum Entity {
     Session,
     Rules,
     Property,
+    Handoff,
 }
 
 impl Entity {
@@ -45,6 +46,7 @@ impl Entity {
             Self::Session => "session",
             Self::Rules => "rules",
             Self::Property => "property",
+            Self::Handoff => "handoff",
         }
     }
 
@@ -58,7 +60,8 @@ impl Entity {
             | Self::Clone
             | Self::Session
             | Self::Rules
-            | Self::Property => &["id"],
+            | Self::Property
+            | Self::Handoff => &["id"],
             Self::RepoPath => &["repo_id", "node_id"],
             Self::AccountDir => &["account_id", "node_id"],
         }

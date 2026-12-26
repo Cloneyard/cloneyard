@@ -309,6 +309,7 @@ async fn take(
         tool_use_id,
         target,
         state,
+        hands_off,
         payload,
     } = match hook::parse(event, &payload) {
         Ok(hook) => hook,
@@ -336,6 +337,7 @@ async fn take(
                 hook::State::Blocked => State::Blocked,
                 hook::State::Idle => State::Idle,
             }),
+            hands_off,
         })
         .await?;
     Ok(added.err().map(|refused| refused.to_string()))
@@ -459,6 +461,7 @@ pub(crate) mod tests {
                     checkout: clone_dir.join("checkout").to_str().unwrap().to_owned(),
                     session: session.to_owned(),
                     unsandboxed: false,
+                    handoff: None,
                 },
                 |handle| format!("branch-{handle}"),
             )

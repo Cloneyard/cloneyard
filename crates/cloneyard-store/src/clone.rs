@@ -22,6 +22,8 @@ pub struct NewClone {
     pub session: String,
     /// Whether it runs without the sandbox.
     pub unsandboxed: bool,
+    /// The handoff it starts with.
+    pub handoff: Option<Ulid>,
 }
 
 impl Store {
@@ -57,6 +59,7 @@ impl Store {
                     ("branch", json!(branch(handle))),
                     ("checkout", json!(clone.checkout)),
                     ("unsandboxed", json!(clone.unsandboxed)),
+                    ("handoff_id", json!(clone.handoff)),
                 ],
             )?;
             changes.insert(
@@ -508,17 +511,29 @@ pub(crate) mod tests {
         session: &str,
         mode: Mode,
     ) -> Clone {
-        let id = Ulid::generate();
         let clone = NewClone {
+            mode,
+            ..new_clone(fixture, session)
+        };
+        add_new(store, fixture, clone).await
+    }
+
+    pub(crate) fn new_clone(fixture: &Fixture, session: &str) -> NewClone {
+        let id = Ulid::generate();
+        NewClone {
             id,
             project_id: fixture.project,
             repo_id: fixture.repo,
             account_id: fixture.account,
-            mode,
+            mode: Mode::Headless,
             checkout: format!("/data/clones/{id}/checkout"),
             session: session.to_owned(),
             unsandboxed: false,
-        };
+            handoff: None,
+        }
+    }
+
+    pub(crate) async fn add_new(store: &Store, fixture: &Fixture, clone: NewClone) -> Clone {
         store
             .add_clone(fixture.node, clone, |handle| format!("branch-{handle}"))
             .await
@@ -573,22 +588,12 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
-        let id = Ulid::generate();
         let clone = NewClone {
-            id,
-            project_id: fixture.project,
-            repo_id: fixture.repo,
-            account_id: fixture.account,
-            mode: Mode::Headless,
-            checkout: format!("/data/clones/{id}/checkout"),
-            session: "2f6c".to_owned(),
             unsandboxed: true,
+            ..new_clone(&fixture, "2f6c")
         };
 
-        let added = store
-            .add_clone(fixture.node, clone, |handle| format!("branch-{handle}"))
-            .await
-            .unwrap();
+        let added = add_new(&store, &fixture, clone).await;
 
         assert!(added.unsandboxed);
         assert_eq!(store.clones(fixture.node).await.unwrap(), [added]);
@@ -654,6 +659,7 @@ pub(crate) mod tests {
                         "branch": "branch-CT-0001",
                         "checkout": clone.checkout,
                         "unsandboxed": false,
+                        "handoff_id": null,
                     }),
                 },
                 Logged {
