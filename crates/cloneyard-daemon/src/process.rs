@@ -8,12 +8,13 @@ use std::time::Duration;
 
 use cloneyard_api::clone::{Handle, State};
 use cloneyard_provider_claude::headless::{self, Event, Outcome};
+use cloneyard_rpc::frame::{self, Frame};
 use cloneyard_scan::text::plain;
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
 use tokio::io::unix::AsyncFd;
-use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWriteExt as _, BufReader, Interest};
+use tokio::io::{AsyncRead, AsyncWriteExt as _, BufReader, Interest};
 use tokio::process::{Child, ChildStdin};
 use tokio::sync::{Notify, OwnedMutexGuard, watch};
 use tokio::task::JoinHandle;
@@ -426,17 +427,19 @@ async fn follow(
         .map(|stderr| tokio::spawn(log(handle, stderr)));
     if let Some(stdout) = child.stdout.take() {
         let mut stdout = BufReader::new(stdout);
-        let mut line = Vec::new();
         loop {
-            line.clear();
-            match stdout.read_until(b'\n', &mut line).await {
-                Ok(0) => break,
-                Ok(_) => {}
+            let line = match frame::read(&mut stdout).await {
+                Ok(Frame::Line(line)) => line,
+                Ok(Frame::TooLong) => {
+                    tracing::warn!(%handle, "skipped a line of stdout: {}", frame::too_long());
+                    continue;
+                }
+                Ok(Frame::Eof) => break,
                 Err(error) => {
                     tracing::warn!(%handle, %error, "cannot read the output of a clone");
                     break;
                 }
-            }
+            };
             match headless::parse(&String::from_utf8_lossy(&line)) {
                 Some(Event::Init { session_id }) if !sessions.contains(&session_id) => {
                     if let Err(error) = node.store.add_session(id, &session_id).await {
@@ -465,16 +468,22 @@ async fn follow(
 /// Logs each line of stderr at debug level, and gives the last one that isn't blank.
 async fn log(handle: Handle, stderr: impl AsyncRead + Unpin) -> Option<String> {
     let mut stderr = BufReader::new(stderr);
-    let mut line = Vec::new();
     let mut last = None;
-    while matches!(stderr.read_until(b'\n', &mut line).await, Ok(1..)) {
+    loop {
+        let line = match frame::read(&mut stderr).await {
+            Ok(Frame::Line(line)) => line,
+            Ok(Frame::TooLong) => {
+                tracing::warn!(%handle, "skipped a line of stderr: {}", frame::too_long());
+                continue;
+            }
+            Ok(Frame::Eof) | Err(_) => break,
+        };
         let text = String::from_utf8_lossy(&line);
         let text = text.trim();
         tracing::debug!(%handle, stderr = text);
         if !text.is_empty() {
             last = Some(text.to_owned());
         }
-        line.clear();
     }
     last
 }
@@ -758,6 +767,31 @@ mod tests {
                 "Not [31mlogged in",
                 "claude ended without a result (exit status: 3): boom ]0;planted [31mred"
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_line_of_stdout_over_16_mib_is_skipped_and_the_result_after_it_ends_the_turn() {
+        let dir = TempDir::new().unwrap();
+        let long =
+            r#"printf '{"type":"system","subtype":"init","session_id":"s2"%16777216s}\n' ''"#;
+
+        let clone = run(&dir, &format!("{INIT}\n{long}\n{RESULT}")).await;
+
+        assert_eq!((clone.state, clone.reason), (State::Idle, None));
+        assert_eq!(clone.sessions.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_line_of_stderr_over_16_mib_is_skipped_and_the_one_before_it_is_the_reason() {
+        let dir = TempDir::new().unwrap();
+        let long = "echo 'Not logged in' >&2\nprintf '%16777217s\\n' long >&2\nexit 3";
+
+        let clone = run(&dir, &format!("{INIT}\n{long}")).await;
+
+        assert_eq!(
+            clone.reason.as_deref(),
+            Some("claude ended without a result (exit status: 3): Not logged in")
         );
     }
 

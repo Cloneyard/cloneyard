@@ -1,3 +1,5 @@
+//! One message per line, with a limit on the length of a line, so the other side can't make this one keep an endless line.
+
 use std::io;
 
 use serde::Serialize;
@@ -6,17 +8,27 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 const MAX_LINE_MIB: usize = 16;
 const MAX_LINE_BYTES: usize = MAX_LINE_MIB * 1024 * 1024;
 
-pub(crate) fn too_long() -> String {
+/// What is wrong with a [`Frame::TooLong`].
+#[must_use]
+pub fn too_long() -> String {
     format!("the line is longer than {MAX_LINE_MIB} MiB")
 }
 
-pub(crate) enum Frame {
+#[derive(Debug)]
+pub enum Frame {
+    /// A line without its end.
     Line(Vec<u8>),
+    /// A line over the limit, which is skipped up to its end.
     TooLong,
     Eof,
 }
 
-pub(crate) async fn read<R: AsyncBufRead + Unpin>(reader: &mut R) -> io::Result<Frame> {
+/// The next line of `reader`.
+///
+/// # Errors
+///
+/// When `reader` can't be read.
+pub async fn read<R: AsyncBufRead + Unpin>(reader: &mut R) -> io::Result<Frame> {
     let mut line = Vec::new();
     let limit = MAX_LINE_BYTES as u64 + 1;
     let read = (&mut *reader)
