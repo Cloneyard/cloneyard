@@ -1,6 +1,6 @@
 # A headless clone keeps its process between turns and starts again at its next message
 
-A headless clone lives for more than one turn. After a `result` its `claude -p` stays, with its stdin open, and the clone is `idle`, or `error` with the reason when the result has `is_error`; `clone.send` writes the next message to that stdin. So `error` says that the last turn failed or was cut, not that the clone is over. A clone that is `idle` or `error` takes a message, one that is `working` or `blocked` refuses it, as nothing queues messages, and only `stopped` and `done` are for good. No headless clone ends `done` any more.
+A headless clone lives for more than one turn. After a `result` its `claude -p` stays, with its stdin open, and the clone is `idle`, or `error` with the reason when the result has `is_error`; `clone.send` writes the next message to that stdin. So `error` says that the last turn failed or was cut, not that the clone is over. A clone that is `idle` or `error` takes a message, one that is `working` or `blocked` refuses it, as nothing queues messages, and only `stopped` and `done` are for good. No headless clone ends `done` any more. The daemon keeps no line of `claude`'s stdout or stderr over 16 MiB: it logs the line once and reads on after its end, so a clone can't fill the daemon's memory.
 
 The process is not the clone. When a clone gets a message and the daemon runs no process for it, because the daemon restarted or `claude` ended, the daemon starts `claude -p --resume <session>` on the clone's last session, in the checkout and the sandbox, with a new telemetry token and the message as its first line. Nothing starts when the daemon does. On SIGTERM the daemon ends the processes as before: a clone in a turn becomes `error` with `the daemon stopped during its turn`, and an idle one stays `idle`.
 
@@ -15,6 +15,7 @@ Measured on Claude Code 2.1.323:
 - A session whose first message never reached its transcript can't be resumed: `No conversation found with session ID`.
 - A `claude` whose daemon was killed works on until its turn ends, 28 s in the test, and a second process may resume a session that still runs.
 - An idle headless `claude` holds 213 MB.
+- The lines the daemon needs are short, 5 KB for `system/init` and up to 4 KB for a `result`; the line of a tool result, which it ignores, had 1.4 MB for an image, 13 MB for an edit of a 12 MB file and 39 MB for a 15 MB PDF.
 
 ## Considered options
 
