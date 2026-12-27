@@ -1,16 +1,21 @@
 //! Claude Code's own settings of an account, in `.claude.json` in its config directory.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write as _};
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read as _, Write as _};
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context as _, bail};
+use rustix::fs::{Mode, OFlags};
+use rustix::io::Errno;
 use serde_json::{Map, Value};
 
 /// Held while this process changes a `.claude.json`, so two changes don't race for the same temporary file.
 static CHANGING: Mutex<()> = Mutex::new(());
+
+/// The most bytes a `.claude.json` may have.
+const LIMIT: u64 = 16 * 1024 * 1024;
 
 /// Marks Claude Code's first-run screens, the theme picker and the welcome screen, as seen in `dir`.
 ///
@@ -58,12 +63,12 @@ fn change(
 ) -> anyhow::Result<()> {
     let _changing = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
     let path = dir.join(".claude.json");
-    let mut config: Map<String, Value> = match fs::read(&path) {
-        Ok(json) => {
+    let kept = read(&path).with_context(|| format!("cannot read {}", path.display()))?;
+    let mut config: Map<String, Value> = match kept {
+        Some(json) => {
             serde_json::from_slice(&json).with_context(|| format!("invalid {}", path.display()))?
         }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Map::new(),
-        Err(error) => return Err(error).with_context(|| format!("cannot read {}", path.display())),
+        None => Map::new(),
     };
     edit(&mut config, &path)?;
     let json = serde_json::to_vec_pretty(&config)?;
@@ -79,17 +84,50 @@ fn change(
     fs::rename(&temporary, &path).with_context(|| format!("cannot write {}", path.display()))
 }
 
+/// What the regular file at `path` holds, or `None` when it is missing; a clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
+fn read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+    let file = match rustix::fs::open(path, flags, Mode::empty()) {
+        Ok(opened) => File::from(opened),
+        Err(Errno::NOENT) => return Ok(None),
+        Err(Errno::LOOP) => bail!("it is a symbolic link"),
+        Err(error) => return Err(error.into()),
+    };
+    if !file.metadata()?.is_file() {
+        bail!("it is not a regular file");
+    }
+    let mut file = file.take(LIMIT + 1);
+    let mut json = Vec::new();
+    file.read_to_end(&mut json)?;
+    if file.limit() == 0 {
+        bail!("it has more than {LIMIT} bytes");
+    }
+    Ok(Some(json))
+}
+
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::{self, File};
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
 
+    use rustix::fs::{CWD, Mode, mkfifoat};
     use serde_json::{Value, json};
     use tempfile::TempDir;
 
-    use super::{skip_onboarding, trust};
+    use super::{LIMIT, read, skip_onboarding, trust};
 
     fn config(dir: &TempDir) -> Value {
         serde_json::from_slice(&fs::read(dir.path().join(".claude.json")).unwrap()).unwrap()
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
     }
 
     #[test]
@@ -122,7 +160,7 @@ mod tests {
                 },
             })
         );
-        assert!(!dir.path().join(".claude.json.cloneyard").exists());
+        assert_eq!(names(dir.path()), [".claude.json"]);
     }
 
     #[test]
@@ -156,6 +194,51 @@ mod tests {
                 "invalid <path>: the project /c is not an object",
             ]
         );
+    }
+
+    #[test]
+    fn a_change_refuses_a_link_a_fifo_a_directory_and_a_file_over_the_limit() {
+        let elsewhere = TempDir::new().unwrap();
+        let hidden = elsewhere.path().join("hidden.json");
+        fs::write(&hidden, r#"{"token": "hidden"}"#).unwrap();
+        let plants: [&dyn Fn(&Path); 4] = [
+            &|path| symlink(&hidden, path).unwrap(),
+            &|path| mkfifoat(CWD, path, Mode::RWXU).unwrap(),
+            &|path| fs::create_dir(path).unwrap(),
+            &|path| File::create(path).unwrap().set_len(LIMIT + 1).unwrap(),
+        ];
+
+        let errors = plants.map(|plant| {
+            let dir = TempDir::new().unwrap();
+            let path = dir.path().join(".claude.json");
+            plant(&path);
+
+            let error = trust(dir.path(), "/c").unwrap_err();
+
+            assert_eq!(names(dir.path()), [".claude.json"]);
+            format!("{error:#}").replace(&path.display().to_string(), "<path>")
+        });
+
+        assert_eq!(
+            errors,
+            [
+                "cannot read <path>: it is a symbolic link",
+                "cannot read <path>: it is not a regular file",
+                "cannot read <path>: it is not a regular file",
+                "cannot read <path>: it has more than 16777216 bytes",
+            ]
+        );
+    }
+
+    #[test]
+    fn read_takes_a_file_up_to_the_limit() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join(".claude.json");
+        File::create(&path).unwrap().set_len(LIMIT).unwrap();
+
+        let json = read(&path).unwrap().unwrap();
+
+        assert_eq!(u64::try_from(json.len()).unwrap(), LIMIT);
     }
 
     #[test]

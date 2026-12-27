@@ -2183,6 +2183,44 @@ mkfifo "$CLONEYARD_SPOOL/.fifo" &&
 }
 
 #[test]
+fn a_fifo_that_a_clone_plants_as_its_accounts_config_stops_neither_another_account_nor_the_daemon()
+{
+    let (node, _repo, daemon) = node_with_project_and_account();
+    stdout_of_success(&account_add(&node, "work").output().unwrap());
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+rm "$CLAUDE_CONFIG_DIR/.claude.json" &&
+    mkfifo "$CLAUDE_CONFIG_DIR/.claude.json" &&
+    echo planted > "$out/planted"
+{ANSWER}"#
+        ),
+    );
+    stdout_of_success(&run(&node, "Plant a FIFO"));
+    let planter = show(&node, "CT-0001");
+    recorded(&node, &field(&planter, "session"), "planted");
+
+    let refused = run(&node, "Say pong");
+    let started = node
+        .cy("clone")
+        .args(["run", "--project", "app", "--account", "work", "Say pong"])
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&refused),
+        format!(
+            "error: clone CT-0002 did not start: cannot trust the checkout: \
+             cannot read {}: it is not a regular file\n",
+            claude_dir(&node, "personal").join(".claude.json").display()
+        )
+    );
+    assert_eq!(stdout_of_success(&started), "CT-0003\n");
+    assert!(daemon.terminate().success());
+}
+
+#[test]
 fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores_no_email() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{RECORD}\n{SEND_TELEMETRY}\n{ANSWER}"));
