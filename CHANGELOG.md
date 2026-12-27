@@ -46,6 +46,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy project add` and `cy repo add` take a URL, which `cy` clones with your git after it checks what the daemon would refuse ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
 - A repo you add is scanned, and its scan proposes the repo's `install`, `test`, `lint`, `build` and `branch`, which `cy` asks about in a terminal and `--yes` takes ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
 - A clone reads its repo's last scan from a file its briefing names, and `cy rules show` prints that section's size ([#57](https://github.com/Cloneyard/cloneyard/issues/57)).
+- When a clone's session ends or is compacted, a short turn of Haiku on the clone's account writes its handoff: what is done, in progress and next, and the questions still open, which `cy clone show` prints ([#58](https://github.com/Cloneyard/cloneyard/issues/58)).
+- A new clone starts from the last handoff in its repo, at the end of its briefing, where `cy rules show` prints it with its size, and what is still open goes on from handoff to handoff ([#58](https://github.com/Cloneyard/cloneyard/issues/58)).
+- `cy clone run --from <handle>` starts a clone from the last handoff of the clone you name, in any repo of the project ([#58](https://github.com/Cloneyard/cloneyard/issues/58)).
+- The hook event of a `Bash` call keeps what its command printed, up to 1,000 characters each of stdout and stderr ([#58](https://github.com/Cloneyard/cloneyard/issues/58)).
 
 ### Fixed
 
