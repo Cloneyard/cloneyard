@@ -1,3 +1,4 @@
+use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
@@ -125,9 +126,13 @@ fn clone_and_scan(url: &str, checkout: &Path) -> anyhow::Result<ScanResult> {
                 clone(url, checkout).await?;
                 request(checkout).await
             } => scanned,
-            _ = interrupt.recv() => bail!("interrupted, so {url} was not scanned"),
+            _ = interrupt.recv() => Err(interrupted(url)),
         }
     })
+}
+
+fn interrupted(url: &str) -> anyhow::Error {
+    anyhow!("interrupted, so {url} was not scanned")
 }
 
 /// A treeless clone of one branch, whose checkout brings the files of its last commit; git shows its progress and asks for credentials on this terminal.
@@ -142,6 +147,10 @@ async fn clone(url: &str, checkout: &Path) -> anyhow::Result<()> {
         .status()
         .await
         .context("cannot run git")?;
+    // Git can be gone before cy sees the SIGINT that both of them got.
+    if status.signal() == Some(SignalKind::interrupt().as_raw_value()) {
+        return Err(interrupted(url));
+    }
     if !status.success() {
         bail!("cannot clone {url}: git clone {status}");
     }
