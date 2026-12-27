@@ -1,6 +1,6 @@
 ---
 title: Clones
-description: Headless and interactive clones, their states, cy attach, how cy clone send gives a clone its next message, cy clone stop, and daemon restarts.
+description: Headless and interactive clones, their states, cy attach, messages with cy clone send, cy clone stop, handoffs to the next clone, and daemon restarts.
 ---
 
 A clone lives for more than one turn: after an answer it waits for its next message, until you stop it. A headless clone runs `claude -p` from a prompt, and an interactive one runs Claude Code's own terminal interface, which you can attach to.
@@ -103,6 +103,53 @@ A message sent to an interactive clone while one of Claude Code's dialogs is up,
 error: clone CT-0001 is stopped, so it takes no more messages
 ```
 
+## Handoffs
+
+When a clone's session ends or is compacted, Cloneyard writes down what it leaves, and the repo's next clone starts from that:
+
+```text frame="terminal" title="cy clone run --project app, after cy clone stop CT-0001"
+CT-0002
+starts from the handoff of CT-0001
+```
+
+`cy clone show` prints a clone's last handoff:
+
+```text frame="terminal" title="cy clone show CT-0002"
+from      CT-0001
+handoff   2026-12-27 12:38 UTC, its session ended
+done      Described `orders/totals.py` in `README.md`.
+next      Add `--csv` to `orders/cli.py`, with the table still the default. (CT-0001)
+question  Do the totals need a currency column? Kim decides. (CT-0001)
+```
+
+What is still open goes on from handoff to handoff until a clone settles it, with the handle of the clone that left it. `progress` lines list what a session started and didn't finish.
+
+- `cy clone stop`, `/exit`, `/clear` and `/compact` give a clone a handoff. One that is only idle gets none, as its session goes on.
+- Haiku writes it in a short turn on the clone's account, from the clone's [hook events](/cloneyard/hook-events), for about $0.001.
+- `cy clone run` waits up to 60 s for one that is still being written.
+- A clone is told to take its handoff as background, to start on none of it unless you ask, and that your [rules](/cloneyard/rules) win over it.
+- A clone keeps the handoff it started from, however often it starts again.
+
+The next clone's checkout has the earlier work only once that is on the branch it starts from. A clone you ask to go on without it is told to say so and name the earlier clone's branch, not to write the work again.
+
+`--from` starts a clone from the last handoff of the clone you name, in any repo of the project:
+
+```bash
+cy clone run --project app --repo web --from CT-0001 "Show the new totals"
+```
+
+A clone that has none yet is refused:
+
+```text frame="terminal" title="cy clone run --project app --from CT-0004"
+error: clone CT-0004 has no handoff; it gets one when its session ends or compacts
+```
+
+When a handoff can't be written, `cy clone show` prints the reason, such as `failed: api_error: Not logged in · Please run /login`, and the next clone starts from the last one that was written in the repo. `--from` tries the failed one again.
+
+<Aside type="caution">
+What a session read can reach the next clone through its handoff, text planted in a file or a web page included. A handoff stays in its project.
+</Aside>
+
 ## When the daemon restarts
 
 The daemon keeps the `claude` process of a clone between its turns. When it stops, it ends the processes of headless clones and leaves the holders of interactive ones running, each in a systemd user scope of its own, or in a session of its own without a systemd user instance:
@@ -124,8 +171,9 @@ After the start:
 - A headless clone that was `idle` is still `idle`. Its next message starts `claude -p --resume` on its session, in its checkout and its [sandbox](/cloneyard/sandbox), and an interactive clone without a holder gets `claude --resume` in a new one at its next message or `cy attach`.
 - A headless clone that was in a turn is `error` with `the daemon stopped during its turn`, and takes a message like any other clone in `error`.
 - A turn that ended while the daemon was down leaves the clone `idle`, as the `Stop` in its [spool](/cloneyard/hook-events#while-the-daemon-is-down) says.
+- A headless clone that did something since its last [handoff](#handoffs) gets a new one, as the stop ended its session.
 
-A clone that starts again on its session gets its [briefing](/cloneyard/rules#what-a-clone-gets) written anew, but keeps the rules its session started with until a [compaction](/cloneyard/rules#when-a-change-reaches-a-clone).
+A clone that starts again on its session gets its [briefing](/cloneyard/rules#what-a-clone-gets) written anew, with the handoff it began with, but keeps the rules its session started with until a [compaction](/cloneyard/rules#when-a-change-reaches-a-clone).
 
 A daemon that was killed leaves the processes of its headless clones running too. The next daemon ends them at its start, before it reads the spools, so no two processes work on one session. It ends a holder that speaks a protocol it doesn't, after an upgrade, the same way, with a warning, and that clone starts again on its session at its next message.
 

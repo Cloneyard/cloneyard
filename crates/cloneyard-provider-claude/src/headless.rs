@@ -68,7 +68,7 @@ pub fn parse(line: &str) -> Option<Event> {
 }
 
 // An error arrives as `is_error: true` with `subtype: success`, so the subtype says nothing.
-fn outcome(result: &Value) -> Outcome {
+pub(crate) fn outcome(result: &Value) -> Outcome {
     if result.get("is_error").and_then(Value::as_bool) != Some(true) {
         return Outcome::Done;
     }

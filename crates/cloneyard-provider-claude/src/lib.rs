@@ -8,7 +8,9 @@ use serde_json::json;
 use tokio::process::Command;
 use uuid::Uuid;
 
+pub mod answer;
 pub mod config;
+pub mod digest;
 pub mod headless;
 pub mod hook;
 pub mod interactive;

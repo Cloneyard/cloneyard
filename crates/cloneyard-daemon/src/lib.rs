@@ -5,6 +5,7 @@ mod adoption;
 mod clone;
 mod config;
 mod daemon;
+mod handoff;
 mod leftover;
 mod node;
 mod otlp;

@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 
 use crate::node::Node;
 use crate::sandbox::Sandboxing;
-use crate::{otlp, paths, process, router};
+use crate::{handoff, otlp, paths, process, router};
 
 /// How long the receiver of telemetry has to answer its last requests at shutdown.
 const RECEIVER_GRACE: Duration = Duration::from_secs(1);
@@ -131,6 +131,7 @@ impl Daemon {
                 node.spools.follow(&node.store, stopped).await;
             }
         });
+        let writing = tokio::spawn(handoff::write_due(Arc::clone(&node)));
         let mut connections = JoinSet::new();
         let mut shutdown = pin!(shutdown);
         tracing::info!(
@@ -166,6 +167,13 @@ impl Daemon {
         }
 
         connections.shutdown().await;
+        // A handoff that isn't written by now stays due for the next start.
+        writing.abort();
+        if let Err(error) = writing.await
+            && !error.is_cancelled()
+        {
+            tracing::error!(%error, "the handoff task failed");
+        }
         node.processes.shutdown(process::GRACE).await;
         // Only now, as a clone sends its last telemetry while it ends.
         let _ = stop_receiving.send(());

@@ -8,6 +8,7 @@ use cloneyard_store::Store;
 use tokio::sync::OnceCell;
 use ulid::Ulid;
 
+use crate::handoff::Handoffs;
 use crate::otlp::Tokens;
 use crate::paths;
 use crate::process::{self, Processes};
@@ -28,6 +29,7 @@ pub(crate) struct Node {
     /// The daemon's own binary, as `cy hook` writes a clone's hook events.
     pub(crate) program: String,
     pub(crate) spools: Spools,
+    pub(crate) handoffs: Handoffs,
     /// The port on `127.0.0.1` of the receiver of the clones' telemetry.
     pub(crate) telemetry_port: u16,
     pub(crate) tokens: Tokens,
@@ -100,6 +102,7 @@ impl Node {
             processes: Processes::new(records),
             program,
             spools,
+            handoffs: Handoffs::default(),
             telemetry_port,
             tokens: Tokens::default(),
             holders: OnceCell::new(),

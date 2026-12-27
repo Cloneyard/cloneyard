@@ -1,4 +1,3 @@
-use std::env;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::io;
@@ -34,7 +33,7 @@ use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::rules::Written;
 use crate::sandbox::{self, Sandboxing};
-use crate::{adoption, paths, property, rules, scope, spool};
+use crate::{adoption, handoff, paths, property, rules, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -48,7 +47,7 @@ const HOLDER_START: Duration = Duration::from_secs(10);
 /// How often the daemon looks whether a holder greets.
 const HOLDER_POLL: Duration = Duration::from_millis(10);
 
-/// Records a `working` clone on the account named or the project's default one, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
+/// Records a `working` clone on the account named or the project's default one, with the handoff it starts from, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
 pub(crate) async fn run(
     node: &Arc<Node>,
     params: RunParams,
@@ -59,6 +58,7 @@ pub(crate) async fn run(
         account,
         mode,
         prompt,
+        from,
     } = params;
     if mode == Mode::Headless && prompt.is_none() {
         return Ok(Err(RunError::NoPrompt { mode }));
@@ -81,6 +81,10 @@ pub(crate) async fn run(
         .dir
         .as_deref()
         .with_context(|| format!("account {} has no directory on this node", account.name))?;
+    let handoff = match handoff::choose(node, &project, &repo, from, handoff::WAIT).await? {
+        Ok(handoff) => handoff,
+        Err(error) => return Ok(Err(error)),
+    };
     let id = Ulid::generate();
     let _exclusive = node.processes.exclusive(id).await;
     let checkout = node
@@ -106,6 +110,7 @@ pub(crate) async fn run(
                 checkout,
                 session: session_id.to_string(),
                 unsandboxed: node.sandboxing == Sandboxing::Off,
+                handoff,
             },
             |handle| format!("cloneyard/{}", handle.to_string().to_lowercase()),
         )
@@ -289,15 +294,7 @@ async fn start(
 
 /// Starts `claude` for a clone the daemon runs no process for, on its last session, with `message`, when there is one, as its first one.
 async fn resume(node: &Arc<Node>, clone: &Clone, message: Option<String>) -> Result<(), String> {
-    let account_dir = node
-        .store
-        .accounts(node.id)
-        .await
-        .map_err(|error| format!("cannot read the accounts: {error:#}"))?
-        .into_iter()
-        .find(|account| account.name == clone.account)
-        .and_then(|account| account.dir)
-        .ok_or_else(|| format!("account {} has no directory on this node", clone.account))?;
+    let account_dir = account_dir(node, clone).await?;
     let sessions: Vec<String> = clone
         .sessions
         .iter()
@@ -315,6 +312,18 @@ async fn resume(node: &Arc<Node>, clone: &Clone, message: Option<String>) -> Res
         }
         Mode::Interactive => hold(node, clone, account_dir, session, message.as_deref()).await,
     }
+}
+
+/// The directory on this node of the clone's account.
+pub(crate) async fn account_dir(node: &Node, clone: &Clone) -> Result<String, String> {
+    node.store
+        .accounts(node.id)
+        .await
+        .map_err(|error| format!("cannot read the accounts: {error:#}"))?
+        .into_iter()
+        .find(|account| account.name == clone.account)
+        .and_then(|account| account.dir)
+        .ok_or_else(|| format!("account {} has no directory on this node", clone.account))
 }
 
 /// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, with its spool and its telemetry, in the sandbox, which reads the files `written` for it, unless the clone is unsandboxed, the clone's directory and its telemetry token.
@@ -342,20 +351,10 @@ async fn prepare<'a>(
     if clone.unsandboxed {
         return Ok((claude, clone_dir, token));
     }
-    let policy = sandbox::policy(
-        node,
-        env::home_dir().as_deref(),
-        clone_dir,
-        account_dir,
-        &written.files(),
-    )
-    .await
-    .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
-    provider::inside_sandbox(&mut claude);
-    sandbox::use_caches(&mut claude, &node.data_dir);
-    let command = cloneyard_sandbox::command(Path::new(sandbox::ENTER), &policy, claude.as_std())
-        .map(Command::from)
-        .map_err(|error| format!("cannot start claude: {error}"))?;
+    let mut read = sandbox::borrowed_objects(checkout)
+        .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
+    read.extend(written.files());
+    let command = sandbox::enter(node, clone_dir, account_dir, &read, claude).await?;
     Ok((command, clone_dir, token))
 }
 
@@ -878,6 +877,7 @@ mod tests {
                     checkout: "/data/clones/x/checkout".to_owned(),
                     session: "s1".to_owned(),
                     unsandboxed: false,
+                    handoff: None,
                 },
                 |handle| format!("branch-{handle}"),
             )
@@ -897,6 +897,7 @@ mod tests {
             account: Some(account.to_owned()),
             mode: Mode::Headless,
             prompt: Some("Say pong".to_owned()),
+            from: None,
         }
     }
 
@@ -1492,6 +1493,7 @@ mod tests {
                     file: file.to_owned(),
                     payload: "{}".to_owned(),
                     state: None,
+                    hands_off: false,
                 })
                 .await
                 .unwrap()

@@ -109,5 +109,9 @@ A named value of your profile, a project or a repo that clones use, such as a re
 _Avoid_: config, setting, option
 
 **Briefing**:
-The text a clone starts with, which the daemon compiles from its repo's commands and the rules of the profile, the clone's project and its repo.
+The text a clone starts with, which the daemon compiles from its repo's commands, the rules of the profile, the clone's project and its repo, and the handoff the clone starts from.
 _Avoid_: context, system prompt
+
+**Handoff**:
+What a session leaves for the next clone once it ends or is compacted: what is done, in progress and next, and which questions are open, with all that is still open from the handoff before it.
+_Avoid_: summary, notes, memory

@@ -269,6 +269,7 @@ mod tests {
                     file: id.clone(),
                     payload: "{}".to_owned(),
                     state: None,
+                    hands_off: false,
                 })
                 .await
                 .unwrap()

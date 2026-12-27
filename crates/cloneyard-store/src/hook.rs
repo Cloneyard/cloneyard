@@ -29,6 +29,8 @@ pub struct NewHookEvent {
     pub payload: String,
     /// The state that the hook gives a clone that is working, blocked or idle.
     pub state: Option<State>,
+    /// Whether a handoff of the clone is due with it.
+    pub hands_off: bool,
 }
 
 /// Why a hook event was not added.
@@ -41,7 +43,7 @@ pub enum Refused {
 }
 
 impl Store {
-    /// Adds a hook event of a clone in one transaction, with its session when that is new, and gives a headless clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
+    /// Adds a hook event of a clone in one transaction, with its session when that is new and the handoff that is due with it, and gives a headless clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
     ///
     /// # Errors
     ///
@@ -59,6 +61,7 @@ impl Store {
             file,
             payload,
             state,
+            hands_off,
         } = event;
         self.write(move |changes| {
             let current: Option<(String, String)> = changes
@@ -88,10 +91,11 @@ impl Store {
                     }));
                 }
             };
+            let id = Ulid::generate();
             changes.append(
                 "hook_event",
                 &[
-                    ("id", json!(Ulid::generate())),
+                    ("id", json!(id)),
                     ("clone_id", json!(clone_id)),
                     ("session_id", json!(session_id)),
                     ("hook", json!(hook)),
@@ -104,6 +108,17 @@ impl Store {
                     ("payload", json!(payload)),
                 ],
             )?;
+            if hands_off {
+                changes.insert(
+                    Entity::Handoff,
+                    &[
+                        ("id", json!(Ulid::generate())),
+                        ("clone_id", json!(clone_id)),
+                        ("event_id", json!(id)),
+                        ("state", json!("due")),
+                    ],
+                )?;
+            }
             let current = state_of(&current)?;
             // An interactive clone's terminal gives its state, as a rejected permission fires no `Stop`.
             if let Some(state) = state
@@ -165,7 +180,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cloneyard_api::clone::{Clone, HookEvent, Mode, State};
     use serde_json::{Value, json};
     use tempfile::TempDir;
@@ -176,7 +191,7 @@ mod tests {
     use crate::clone::tests::{Fixture, add, add_in, fixture};
     use crate::store::tests::{change_log, open, sql};
 
-    fn event(clone: &Clone, session: &str, hook: &str, file: &str) -> NewHookEvent {
+    pub(crate) fn event(clone: &Clone, session: &str, hook: &str, file: &str) -> NewHookEvent {
         NewHookEvent {
             clone_id: clone.id,
             session: session.to_owned(),
@@ -189,6 +204,7 @@ mod tests {
             file: file.to_owned(),
             payload: json!({"session_id": session}).to_string(),
             state: None,
+            hands_off: false,
         }
     }
 

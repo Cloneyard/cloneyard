@@ -153,6 +153,9 @@ enum CloneCommand {
         /// The account the clone runs on, instead of the project's default one, its account property
         #[arg(long)]
         account: Option<String>,
+        /// The clone whose last handoff the new one starts from, in any repo of the project, instead of the last one left in the repo
+        #[arg(long, value_name = "HANDLE")]
+        from: Option<Handle>,
         /// Run Claude Code's own terminal interface, which `cy attach` shows, instead of a headless clone
         #[arg(long)]
         interactive: bool,
@@ -311,10 +314,11 @@ pub fn run() -> ExitCode {
                     project,
                     repo,
                     account,
+                    from,
                     interactive,
                     prompt,
                 },
-        } => clone::run(project, repo, account, interactive, prompt),
+        } => clone::run(project, repo, account, from, interactive, prompt),
         Command::Clone {
             command: CloneCommand::Send { handle, message },
         } => clone::send(handle, message),

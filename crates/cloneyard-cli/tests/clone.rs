@@ -57,9 +57,31 @@ const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 const HOOK: &str =
     r#"hook() { printf '{"session_id":"%s"%s}' "$session" "$2" | "$CY" hook "$1"; }"#;
 
-/// Ends the turn with an answer, then waits for the end of stdin as a headless `claude` does.
+/// Ends the turn with an answer, then waits for the end of stdin as a headless `claude` does, in `wait`, as a shell that gets a SIGTERM while it starts a `cat` to wait for would miss it.
 const ANSWER: &str = r#"echo '{"type":"result","subtype":"success","is_error":false,"result":"pong"}'
-cat > /dev/null"#;
+exec 3<&0
+cat <&3 > /dev/null &
+wait"#;
+
+/// Ends the session on SIGTERM with a `SessionEnd` hook, as Claude Code does; after [`HOOK`].
+const END_SESSION: &str = "trap 'hook SessionEnd; exit 143' TERM";
+
+/// In the turn that writes a handoff, records what it got as session `handoff` and why it can't read the repo, waits while `$HOME/hold` is there and answers with `$HOME/handoff`; before the rest of a body.
+const HAND_OFF: &str = r#"case " $* " in
+*" --json-schema "*)
+    out="$CLAUDE_CONFIG_DIR/clones/handoff"
+    mkdir -p "$out"
+    echo $$ > "$out/pid"
+    printf '%s\n' "$@" > "$out/args"
+    env > "$out/env"
+    pwd > "$out/cwd"
+    cat "$HOME/app/README.md" 2> "$out/read-error"
+    cat > "$out/input"
+    while [ -e "$HOME/hold" ]; do sleep 0.02; done
+    cat "$HOME/handoff"
+    exit
+    ;;
+esac"#;
 
 /// Records its arguments, pid and directory, then answers every message on stdin with a `UserPromptSubmit` and a `Stop` hook and a result, until stdin ends.
 const ANSWER_EACH: &str = r#"out="$CLAUDE_CONFIG_DIR/clones/$session"
@@ -289,6 +311,15 @@ fn set_rules(node: &Node, args: &[&str], text: &str) {
         .output()
         .unwrap();
     stdout_of_success(&output);
+}
+
+/// Stops the clone with `handle` once its first turn has ended.
+fn stop_when_idle(node: &Node, handle: &str) {
+    wait_until("the turn to end", || {
+        field(&show(node, handle), "state") == "idle"
+    });
+    let output = node.cy("clone").args(["stop", handle]).output().unwrap();
+    assert_eq!(stdout_of_success(&output), format!("stopped {handle}\n"));
 }
 
 /// Where the daemon writes the briefing of the clone with `handle`: `briefings/<clone id>.md` in its data dir, which holds `clones/<clone id>/checkout`.
@@ -1546,6 +1577,404 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
         ["PreToolUse Read", "PostToolUse Read", "SessionEnd"]
     );
     assert_eq!(fs::read_dir(&spool).unwrap().count(), 0);
+}
+
+/// A `claude` whose session has one turn, in which the user wrote `Say pong`, and hands off when it ends.
+fn fake_that_hands_off(node: &Node) {
+    fake_headless(
+        node,
+        &format!(
+            r#"{HAND_OFF}
+{RECORD}
+{HOOK}
+{END_SESSION}
+hook UserPromptSubmit ',"prompt":"Say pong"'
+hook Stop ',"last_assistant_message":"pong"'
+{ANSWER}"#
+        ),
+    );
+}
+
+/// Has the turns that write handoffs from now on print `result`; a sandboxed one can read only a file that is there when it starts.
+fn answer_with(node: &Node, result: &serde_json::Value) {
+    fs::write(node.home.path().join("handoff"), result.to_string()).unwrap();
+}
+
+/// Has the turns that write handoffs from now on answer with one step that is done and one that is next.
+fn hand_off(node: &Node, done: &str, next: &str) {
+    answer_with(
+        node,
+        &serde_json::json!({
+            "type": "result",
+            "is_error": false,
+            "structured_output": {
+                "done": [done],
+                "in_progress": [],
+                "next_steps": [next],
+                "open_questions": [],
+            },
+            "total_cost_usd": 0.0014,
+        }),
+    );
+}
+
+/// Has the turns that write handoffs from now on fail with an `api_error` for the reason `why`.
+fn refuse_to_hand_off(node: &Node, why: &str) {
+    answer_with(
+        node,
+        &serde_json::json!({
+            "type": "result",
+            "is_error": true,
+            "terminal_reason": "api_error",
+            "result": why,
+        }),
+    );
+}
+
+/// The keys and values that `cy clone show <handle>` prints from the handoff on, once that is written or has failed.
+fn handoff_of(node: &Node, handle: &str) -> Vec<(String, String)> {
+    let mut lines = Vec::new();
+    wait_until("the handoff", || {
+        lines = show(node, handle);
+        lines.retain(|(key, _)| {
+            ["handoff", "done", "progress", "next", "question"].contains(&key.as_str())
+        });
+        lines
+            .first()
+            .is_some_and(|(_, about)| about != "being written")
+    });
+    lines
+}
+
+#[test]
+fn clone_show_prints_what_a_stopped_clone_handed_off_once_it_is_written() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+
+    let due = field(&show(&node, "CT-0001"), "handoff");
+    fs::remove_file(hold).unwrap();
+    let written = handoff_of(&node, "CT-0001");
+
+    assert_eq!(due, "being written");
+    let today = Command::new("date").args(["-u", "+%F"]).output().unwrap();
+    let about = field(&written, "handoff");
+    assert!(
+        about.starts_with(String::from_utf8(today.stdout).unwrap().trim_end())
+            && about.ends_with(" UTC, its session ended"),
+        "{about}"
+    );
+    assert_eq!(
+        written[1..],
+        [("done", "Said pong."), ("next", "Say ping.")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+}
+
+#[test]
+fn a_clone_whose_checkout_is_gone_is_still_handed_off() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0001"), "state") == "idle"
+    });
+    fs::remove_dir_all(field(&show(&node, "CT-0001"), "checkout")).unwrap();
+
+    stop_when_idle(&node, "CT-0001");
+
+    let left = handoff_of(&node, "CT-0001");
+    assert_eq!(
+        left[1..],
+        [("done", "Said pong."), ("next", "Say ping.")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+}
+
+#[test]
+fn clone_show_prints_why_a_handoff_failed_without_control_characters() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    refuse_to_hand_off(&node, "Not logged in\u{7} · \u{1b}Please run /login");
+    stdout_of_success(&run(&node, "Say pong"));
+
+    stop_when_idle(&node, "CT-0001");
+
+    assert_eq!(
+        field(&handoff_of(&node, "CT-0001"), "handoff"),
+        "failed: api_error: Not logged in · Please run /login"
+    );
+}
+
+#[test]
+fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its_directory_and_sandbox()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    stdout_of_success(&run(&node, "Say pong"));
+
+    stop_when_idle(&node, "CT-0001");
+
+    let checkout = PathBuf::from(field(&show(&node, "CT-0001"), "checkout"));
+    let clone_dir = checkout.parent().unwrap().to_str().unwrap();
+    let turn = |name| recorded(&node, "handoff", name);
+    assert_eq!(
+        turn("input"),
+        "<session>\nUser: Say pong\nAssistant: pong\n</session>\n\nWrite the handoff of this session."
+    );
+    assert!(turn("args").starts_with("-p\n--model\nhaiku\n"));
+    assert_eq!(turn("cwd").trim_end(), clone_dir);
+    let denied = turn("read-error");
+    assert!(denied.contains("Permission denied"), "{denied}");
+    let env = turn("env");
+    let account = format!(
+        "CLAUDE_CONFIG_DIR={}",
+        claude_dir(&node, "personal").display()
+    );
+    assert!(env.lines().any(|line| line == account), "{env}");
+    for foreign in ["CLONEYARD_", "OTEL_", "CLAUDE_CODE_"] {
+        assert!(!env.lines().any(|line| line.starts_with(foreign)), "{env}");
+    }
+}
+
+#[test]
+fn a_clone_whose_turn_finds_nothing_to_hand_off_has_no_handoff() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    answer_with(
+        &node,
+        &serde_json::json!({
+            "type": "result",
+            "is_error": false,
+            "structured_output": {
+                "done": [], "in_progress": [], "next_steps": [], "open_questions": [],
+            },
+            "total_cost_usd": 0.0004,
+        }),
+    );
+    stdout_of_success(&run(&node, "Say pong"));
+
+    stop_when_idle(&node, "CT-0001");
+
+    recorded(&node, "handoff", "pid");
+    wait_until("the end of the turn", || {
+        show(&node, "CT-0001")
+            .iter()
+            .all(|(key, _)| key != "handoff")
+    });
+}
+
+#[test]
+fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    fs::write(node.home.path().join("hold"), "").unwrap();
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    let cut = recorded(&node, "handoff", "pid");
+
+    daemon.terminate();
+
+    wait_for_gone(&cut);
+    fs::remove_file(record(&node, "handoff", "pid")).unwrap();
+    let _daemon = start_daemon(&node);
+    assert_ne!(recorded(&node, "handoff", "pid"), cut);
+    fs::remove_file(node.home.path().join("hold")).unwrap();
+    assert_eq!(field(&handoff_of(&node, "CT-0001"), "next"), "Say ping.");
+}
+
+#[test]
+fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after_the_rules() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    set_rules(&node, &[], "Answer in Polish.");
+    let first = run(&node, "Say pong");
+    stop_when_idle(&node, "CT-0001");
+
+    let mut second = node
+        .cy("clone")
+        .args(["run", "--project", "app", "--account", "personal", "Go on"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    recorded(&node, "handoff", "pid");
+    // Long enough for a run that doesn't wait.
+    thread::sleep(Duration::from_millis(300));
+    let ended = second.try_wait().unwrap();
+    let waiting = clones(&node);
+    fs::remove_file(hold).unwrap();
+    let second = second.wait_with_output().unwrap();
+
+    assert_eq!((ended, waiting.lines().count()), (None, 1), "{waiting}");
+    assert_eq!(String::from_utf8(first.stderr).unwrap(), "");
+    assert_eq!(stdout_of_success(&second), "CT-0002\n");
+    assert_eq!(
+        String::from_utf8(second.stderr).unwrap(),
+        "starts from the handoff of CT-0001\n"
+    );
+    let briefing = fs::read_to_string(briefing_of(&node, "CT-0002")).unwrap();
+    let (rules, handoff) = briefing.split_once("\n# Handoff\n\n").unwrap();
+    assert!(rules.ends_with("\nAnswer in Polish.\n"), "{briefing}");
+    assert!(
+        handoff.starts_with("This is what clone CT-0001 left in this repo when its session ended")
+            && handoff.contains("name its branch, `cloneyard/ct-0001`")
+            && handoff.ends_with("\n## Done\n\n- Said pong.\n\n## Next steps\n\n- Say ping.\n"),
+        "{briefing}"
+    );
+    assert_eq!(field(&show(&node, "CT-0002"), "from"), "CT-0001");
+    let shown = node
+        .cy("rules")
+        .args(["show", "--project", "app", "--repo", "app"])
+        .output()
+        .unwrap();
+    let shown = stdout_of_success(&shown);
+    let tokens = (briefing.len() - rules.len() - 1).div_ceil(4);
+    assert!(
+        shown.starts_with(&briefing) && shown.ends_with(&format!("\nhandoff   {tokens} tokens\n")),
+        "{shown}"
+    );
+}
+
+/// `cy clone run` in `repo` of `project`, from the handoff of clone `from` when there is one.
+fn run_in(node: &Node, project: &str, repo: &str, from: Option<&str>) -> std::process::Output {
+    let mut cy = node.cy("clone");
+    cy.args(["run", "--project", project, "--repo", repo]);
+    if let Some(from) = from {
+        cy.args(["--from", from]);
+    }
+    cy.args(["--account", "personal", "Go on"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn clone_run_from_a_clone_starts_from_its_handoff_in_another_repo_of_the_project() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    let web = repo_with_commit(&node.home.path().join("web"));
+    let add = node.cy("repo").args(["add", "app"]).arg(web).output();
+    stdout_of_success(&add.unwrap());
+
+    let [without, from] = [None, Some("ct-1")].map(|from| run_in(&node, "app", "web", from));
+
+    assert_eq!(
+        [&without, &from].map(stdout_of_success),
+        ["CT-0002\n", "CT-0003\n"]
+    );
+    assert_eq!(
+        [without, from].map(|output| String::from_utf8(output.stderr).unwrap()),
+        ["", "starts from the handoff of CT-0001\n"]
+    );
+    let briefing = fs::read_to_string(briefing_of(&node, "CT-0003")).unwrap();
+    assert!(
+        briefing.contains("This is what clone CT-0001 left in repo app when its session ended"),
+        "{briefing}"
+    );
+}
+
+#[test]
+fn clone_run_from_an_unknown_clone_one_of_another_project_or_one_without_a_handoff_starts_none() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    let crm = repo_with_commit(&node.home.path().join("crm"));
+    stdout_of_success(&project_add(&node, &crm));
+    stdout_of_success(&run(&node, "Say pong"));
+
+    let refused = [("app", "CT-0007"), ("crm", "CT-0001"), ("app", "CT-0001")]
+        .map(|(project, from)| stderr_of_failure(&run_in(&node, project, project, Some(from))));
+
+    assert_eq!(
+        refused,
+        [
+            "error: no clone CT-0007\n",
+            "error: clone CT-0001 is in project app, not crm\n",
+            "error: clone CT-0001 has no handoff; it gets one when its session ends or compacts\n",
+        ]
+    );
+    assert_eq!(clones(&node).lines().count(), 1);
+}
+
+#[test]
+fn clone_run_from_a_clone_whose_handoff_failed_writes_it_again() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    refuse_to_hand_off(&node, "Not logged in · Please run /login");
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let failed = run_in(&node, "app", "app", Some("CT-0001"));
+    hand_off(&node, "Said pong.", "Say ping.");
+    let started = run_in(&node, "app", "app", Some("CT-0001"));
+
+    assert_eq!(
+        stderr_of_failure(&failed),
+        "error: the handoff of clone CT-0001 failed: api_error: Not logged in · Please run /login\n"
+    );
+    assert_eq!(stdout_of_success(&started), "CT-0002\n");
+    assert_eq!(
+        handoff_of(&node, "CT-0001")[1..],
+        [("done", "Said pong."), ("next", "Say ping.")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+}
+
+#[test]
+fn a_resumed_clone_keeps_the_handoff_it_started_from_while_the_next_one_gets_the_newer_one() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!("{HAND_OFF}\n{HOOK}\n{END_SESSION}\n{ANSWER_EACH}"),
+    );
+    hand_off(&node, "Said pong.", "Say ping.");
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    stdout_of_success(&run(&node, "Say bye"));
+    let briefing = briefing_of(&node, "CT-0002");
+    let started_with = fs::read_to_string(&briefing).unwrap();
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0002"), "state") == "idle"
+    });
+    hand_off(&node, "Said bye.", "Say hello.");
+
+    daemon.terminate();
+    let _daemon = start_daemon(&node);
+    let left = handoff_of(&node, "CT-0002");
+    fs::remove_file(&briefing).unwrap();
+    stdout_of_success(&send(&node, "CT-0002", "And again"));
+    let third = run(&node, "Go on");
+
+    assert!(
+        started_with.contains("This is what clone CT-0001 left"),
+        "{started_with}"
+    );
+    assert_eq!(fs::read_to_string(&briefing).unwrap(), started_with);
+    assert_eq!(
+        left[1..],
+        [
+            ("done", "Said bye."),
+            ("next", "Say ping. (CT-0001)"),
+            ("next", "Say hello."),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    assert_eq!(
+        String::from_utf8(third.stderr).unwrap(),
+        "starts from the handoff of CT-0002\n"
+    );
 }
 
 #[test]

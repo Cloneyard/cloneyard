@@ -9,7 +9,7 @@ Each hook of a clone runs `cy hook`, which writes the hook's JSON as a file into
 
 `SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `SubagentStart`, `SubagentStop`, `PreCompact`, `Stop` and `SessionEnd`.
 
-Each event keeps its hook, tool, session and time, and the JSON without `tool_response`, which can hold a whole file. `cy clone show <handle>` lists a clone's last 10 events.
+Each event keeps its hook, tool, session and time, and the JSON without `tool_response`, which can hold a whole file. Only a `Bash` call keeps what its command printed, up to 1,000 characters each of stdout and stderr. The clone's [handoff](/cloneyard/clones#handoffs) is written from these events after a `SessionEnd` or `PreCompact`. `cy clone show <handle>` lists a clone's last 10 events.
 
 ## States from hooks
 

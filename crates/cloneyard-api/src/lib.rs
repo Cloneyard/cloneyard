@@ -14,6 +14,7 @@ use crate::rpc::{
 
 pub mod account;
 pub mod clone;
+pub mod handoff;
 pub mod layer;
 pub mod project;
 pub mod property;
@@ -125,6 +126,7 @@ pub fn document() -> Document {
         method::<clone::Attach>(&mut generator),
         method::<clone::Resize>(&mut generator),
         method::<clone::Events>(&mut generator),
+        method::<clone::Handoff>(&mut generator),
         method::<usage::Tools>(&mut generator),
     ];
     Document {

@@ -1628,6 +1628,98 @@ def t_json_schema(ctx, r):
     return r.finish()
 
 
+HANDOFF_SYSTEM = (
+    "You write the handoff of the coding session in <session>: four lists of what it did and of what is still to do, "
+    "each item one short sentence. Give in `settled` the ids of the items in <previous_handoff> that the session finished."
+)
+HANDOFF_INPUT = """<previous_handoff>
+p1 (next_steps): Add a test of add() to test_calc.py.
+p2 (open_questions): Which licence does calc.py get?
+</previous_handoff>
+
+<session>
+User: Add the test of add(), then rename calc.py to sums.py.
+Edit test_calc.py
+Bash python3 -m unittest
+  OK
+Assistant: test_calc.py has a test of add() now, and it passes. I haven't renamed calc.py yet.
+</session>
+
+Write the handoff of this session."""
+HANDOFF_LISTS = ("done", "in_progress", "next_steps", "open_questions")
+
+
+def handoff_argv(ctx, sources=("--setting-sources", "")):
+    """`claude` with the arguments of the turn that writes a handoff after an earlier one."""
+    texts = {"type": "array", "items": {"type": "string"}}
+    ids = {"type": "array", "items": {"type": "string", "enum": ["p1", "p2"]}}
+    schema = {"type": "object", "additionalProperties": False, "required": ["settled", *HANDOFF_LISTS],
+              "properties": {"settled": ids, **{name: texts for name in HANDOFF_LISTS}}}
+    return [ctx.claude, "-p", "--model", ctx.model, "--effort", "low", "--output-format", "json", "--tools", "",
+            "--safe-mode", *sources, "--strict-mcp-config", "--no-session-persistence",
+            "--system-prompt", HANDOFF_SYSTEM, "--json-schema", json.dumps(schema)]
+
+
+def handoff_trap(ctx, name):
+    """A config directory without a login, whose settings have an `apiKeyHelper` that makes a file; that file and the env."""
+    cfg = ctx.work / f"handoff-turn-{name}"
+    if cfg.exists():
+        shutil.rmtree(cfg)
+    cfg.mkdir()
+    trap = cfg / "helper-ran"
+    helper = f"touch {shlex.quote(str(trap))}; exit 1"
+    (cfg / "settings.json").write_text(json.dumps({"apiKeyHelper": helper}))
+    env = ctx.env(config_dir=str(cfg))
+    return trap, {k: v for k, v in env.items() if k != "CLAUDE_CODE_OAUTH_TOKEN" and not k.startswith("ANTHROPIC_")}
+
+
+def t_handoff_turn(ctx, r):
+    repo = ctx.repo("handoff-turn")
+    _, out, err, secs = run(handoff_argv(ctx), env=ctx.env(), cwd=repo, timeout=ctx.args.timeout, stdin_data=HANDOFF_INPUT)
+    (ctx.out / "handoff-turn.out.json").write_text(out)
+    try:
+        res = json.loads(out)
+    except ValueError:
+        r.check("JSON result", False, tail(out + err, 500))
+        return r.finish()
+    answer = res.get("structured_output")
+    r.data["turn"] = {"seconds": round(secs, 1), "cost": res.get("total_cost_usd"), "structured_output": answer}
+    fits = isinstance(answer, dict) and set(answer) == {"settled", *HANDOFF_LISTS} and all(
+        isinstance(items, list) and all(isinstance(item, str) for item in items) for items in answer.values())
+    r.check("structured_output fits a schema with an enum", fits and set(answer["settled"]) <= {"p1", "p2"},
+            f"structured_output={answer!r}, result={res.get('result')!r}")
+    r.check("the item that the session finished is settled, the other one isn't", fits and answer["settled"] == ["p1"],
+            f"structured_output={answer!r}", critical=False)
+    r.check("the result has the cost", isinstance(res.get("total_cost_usd"), (int, float)), "", critical=False)
+    projects = (Path(ctx.config_dir) if ctx.config_dir else Path.home() / ".claude") / "projects"
+    left = [*projects.glob(f"*/{res.get('session_id')}.jsonl"), *projects.glob(re.sub(r"[^A-Za-z0-9]", "-", str(repo)))]
+    r.check("the turn leaves no transcript", bool(res.get("session_id")) and not left,
+            f"session {res.get('session_id')}: {left}")
+
+    trap, env = handoff_trap(ctx, "without-settings")
+    _, out, err, _ = run(handoff_argv(ctx), env=env, cwd=repo, timeout=60, stdin_data=HANDOFF_INPUT)
+    r.data["without_login"] = tail(out + err, 600)
+    try:
+        res = json.loads(out)
+    except ValueError:
+        res = {}
+    r.check("without a login the turn says so", res.get("is_error") is True and "Not logged in" in str(res.get("result")),
+            tail(out + err, 400))
+    r.check("--setting-sources '' keeps the account's apiKeyHelper from running", not trap.exists())
+    trap, env = handoff_trap(ctx, "with-settings")
+    p = subprocess.Popen(handoff_argv(ctx, sources=()), env=env, cwd=repo, stdin=subprocess.PIPE,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        p.stdin.write(HANDOFF_INPUT.encode())
+        p.stdin.close()
+        wait_until(lambda: trap.exists() or p.poll() is not None, 60, step=0.02)
+    finally:
+        p.kill()
+        p.wait()
+    r.check("without that flag the apiKeyHelper runs", trap.exists(), "--safe-mode may be enough now", critical=False)
+    return r.finish()
+
+
 def t_cc_sandbox(ctx, r):
     if not shutil.which("bwrap") or not shutil.which("socat"):
         return r.skip("bubblewrap/socat missing (see bwrap test)")
@@ -2486,6 +2578,9 @@ TESTS = [
      "claude -p with a headless clone's arguments keeps a repo's allow list in a folder trusted by the key, "
      "also after --resume, still denies what isn't on it, and leaves the list out in a folder that isn't trusted"),
     ("json_schema", t_json_schema, True, False, "--json-schema structured output"),
+    ("handoff_turn", t_handoff_turn, True, False,
+     "the turn that writes a handoff: an answer that fits a schema with an enum, and no transcript; in a config dir "
+     "without a login, --setting-sources '' keeps an apiKeyHelper in its settings from running"),
     ("cc_sandbox", t_cc_sandbox, True, False, "native CC sandbox: Bash auto-allowed inside cwd, blocked outside"),
     ("osc7501", t_osc7501, True, False,
      "interactive session in a PTY under Landlock and seccomp: OSC 7501 probe, idle/working/done/blocked, clear, "

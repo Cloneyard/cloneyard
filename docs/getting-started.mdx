@@ -184,7 +184,7 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
     working CT-0001
     ```
 
-    The clone answers in the same session and is `idle` again. It [takes messages](/cloneyard/clones#messages), also after a restart of the daemon, until `cy clone stop CT-0001` ends it for good and prints `stopped CT-0001`.
+    The clone answers in the same session and is `idle` again. It [takes messages](/cloneyard/clones#messages), also after a restart of the daemon, until `cy clone stop CT-0001` ends it for good and prints `stopped CT-0001`. The repo's next clone then starts from its [handoff](/cloneyard/clones#handoffs), which says what it did and left open.
 
     <Aside type="caution">
     Don't run git or an IDE in a clone's checkout: its `.git`, with its config and hooks, belongs to the clone.
