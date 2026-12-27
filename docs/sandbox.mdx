@@ -15,6 +15,8 @@ Everything except:
 
 Reading your repo's `.env` fails with `Permission denied`. A clone can still list the names of files in a hidden directory, but not open them.
 
+A clone can't sign without your keys, so Cloneyard sets `commit.gpgsign` and `tag.gpgsign` to `false` in its environment: its commits and tags are unsigned, also when your git config signs them.
+
 ## What a clone writes
 
 - its own directory, `clones/<id>` in the data directory, its checkout and its [spool](/cloneyard/hook-events) included
