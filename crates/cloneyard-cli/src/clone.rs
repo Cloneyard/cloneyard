@@ -28,6 +28,7 @@ pub(crate) fn run(
     project: String,
     repo: Option<String>,
     account: Option<String>,
+    from: Option<Handle>,
     interactive: bool,
     prompt: Option<String>,
 ) -> anyhow::Result<()> {
@@ -41,7 +42,7 @@ pub(crate) fn run(
             Mode::Headless
         },
         prompt,
-        from: None,
+        from,
     };
     let clone = connection::with_client_within(RUN_TIMEOUT, async |client| {
         Ok(client.request::<Run>(params).await?)

@@ -1618,6 +1618,19 @@ fn hand_off(node: &Node, done: &str, next: &str) {
     );
 }
 
+/// Has the turns that write handoffs from now on fail with an `api_error` for the reason `why`.
+fn refuse_to_hand_off(node: &Node, why: &str) {
+    answer_with(
+        node,
+        &serde_json::json!({
+            "type": "result",
+            "is_error": true,
+            "terminal_reason": "api_error",
+            "result": why,
+        }),
+    );
+}
+
 /// The keys and values that `cy clone show <handle>` prints from the handoff on, once that is written or has failed.
 fn handoff_of(node: &Node, handle: &str) -> Vec<(String, String)> {
     let mut lines = Vec::new();
@@ -1687,15 +1700,7 @@ fn a_clone_whose_checkout_is_gone_is_still_handed_off() {
 fn clone_show_prints_why_a_handoff_failed_without_control_characters() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
-    answer_with(
-        &node,
-        &serde_json::json!({
-            "type": "result",
-            "is_error": true,
-            "terminal_reason": "api_error",
-            "result": "Not logged in\u{7} · \u{1b}Please run /login",
-        }),
-    );
+    refuse_to_hand_off(&node, "Not logged in\u{7} · \u{1b}Please run /login");
     stdout_of_success(&run(&node, "Say pong"));
 
     stop_when_idle(&node, "CT-0001");
@@ -1837,6 +1842,93 @@ fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after
     assert!(
         shown.starts_with(&briefing) && shown.ends_with(&format!("\nhandoff   {tokens} tokens\n")),
         "{shown}"
+    );
+}
+
+/// `cy clone run` in `repo` of `project`, from the handoff of clone `from` when there is one.
+fn run_in(node: &Node, project: &str, repo: &str, from: Option<&str>) -> std::process::Output {
+    let mut cy = node.cy("clone");
+    cy.args(["run", "--project", project, "--repo", repo]);
+    if let Some(from) = from {
+        cy.args(["--from", from]);
+    }
+    cy.args(["--account", "personal", "Go on"])
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn clone_run_from_a_clone_starts_from_its_handoff_in_another_repo_of_the_project() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    let web = repo_with_commit(&node.home.path().join("web"));
+    let add = node.cy("repo").args(["add", "app"]).arg(web).output();
+    stdout_of_success(&add.unwrap());
+
+    let [without, from] = [None, Some("ct-1")].map(|from| run_in(&node, "app", "web", from));
+
+    assert_eq!(
+        [&without, &from].map(stdout_of_success),
+        ["CT-0002\n", "CT-0003\n"]
+    );
+    assert_eq!(
+        [without, from].map(|output| String::from_utf8(output.stderr).unwrap()),
+        ["", "starts from the handoff of CT-0001\n"]
+    );
+    let briefing = fs::read_to_string(briefing_of(&node, "CT-0003")).unwrap();
+    assert!(
+        briefing.contains("This is what clone CT-0001 left in repo app when its session ended"),
+        "{briefing}"
+    );
+}
+
+#[test]
+fn clone_run_from_an_unknown_clone_one_of_another_project_or_one_without_a_handoff_starts_none() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    let crm = repo_with_commit(&node.home.path().join("crm"));
+    stdout_of_success(&project_add(&node, &crm));
+    stdout_of_success(&run(&node, "Say pong"));
+
+    let refused = [("app", "CT-0007"), ("crm", "CT-0001"), ("app", "CT-0001")]
+        .map(|(project, from)| stderr_of_failure(&run_in(&node, project, project, Some(from))));
+
+    assert_eq!(
+        refused,
+        [
+            "error: no clone CT-0007\n",
+            "error: clone CT-0001 is in project app, not crm\n",
+            "error: clone CT-0001 has no handoff; it gets one when its session ends or compacts\n",
+        ]
+    );
+    assert_eq!(clones(&node).lines().count(), 1);
+}
+
+#[test]
+fn clone_run_from_a_clone_whose_handoff_failed_writes_it_again() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    refuse_to_hand_off(&node, "Not logged in · Please run /login");
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let failed = run_in(&node, "app", "app", Some("CT-0001"));
+    hand_off(&node, "Said pong.", "Say ping.");
+    let started = run_in(&node, "app", "app", Some("CT-0001"));
+
+    assert_eq!(
+        stderr_of_failure(&failed),
+        "error: the handoff of clone CT-0001 failed: api_error: Not logged in · Please run /login\n"
+    );
+    assert_eq!(stdout_of_success(&started), "CT-0002\n");
+    assert_eq!(
+        handoff_of(&node, "CT-0001")[1..],
+        [("done", "Said pong."), ("next", "Say ping.")]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
     );
 }
 
