@@ -353,9 +353,11 @@ async fn prepare<'a>(
     if clone.unsandboxed {
         return Ok((claude, clone_dir, token));
     }
-    let mut read = sandbox::borrowed_objects(checkout)
+    let objects = sandbox::borrowed_objects(node, clone)
+        .await
         .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
-    read.extend(written.files());
+    let mut read = written.files();
+    read.push(objects);
     let command = sandbox::enter(node, clone_dir, account_dir, &read, claude).await?;
     Ok((command, clone_dir, token))
 }
@@ -827,7 +829,7 @@ mod tests {
     use crate::node::Node;
     use crate::paths;
     use crate::router::tests::{connect, new_repo, open_node};
-    use crate::sandbox::Sandboxing;
+    use crate::sandbox::{Sandboxing, objects_of};
     use crate::spool::tests::add_clone_in;
 
     fn git(dir: &Path, args: &[&str]) -> String {
@@ -1491,8 +1493,8 @@ mod tests {
         assert_eq!(node.store.clones(node.id).await.unwrap(), [clone]);
     }
 
-    /// An idle clone in `mode` whose checkout borrows its objects from a path that is relative and holds an escape sequence and a bell.
-    async fn with_escapes_in_its_alternates(dir: &TempDir, mode: Mode) -> (Arc<Node>, Clone) {
+    /// An idle clone in `mode` of a repo that is gone from a path with escape sequences and a bell.
+    async fn with_escapes_in_its_repos_path(dir: &TempDir, mode: Mode) -> (Arc<Node>, Clone) {
         let node = open_node(dir).await;
         let account = dir.path().join("personal");
         fs::create_dir(&account).unwrap();
@@ -1506,14 +1508,14 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        let repo = new_repo("app", "/code/\u{1b}]0;planted\u{7}\u{1b}[31mred");
+        node.store
+            .add_project(node.id, "app", Some(repo))
+            .await
+            .unwrap()
+            .unwrap();
         let (clone, _) = add_clone_in(&node, dir.path(), "s1", mode).await;
-        let info = Path::new(&clone.checkout).join(".git/objects/info");
-        fs::create_dir_all(&info).unwrap();
-        fs::write(
-            info.join("alternates"),
-            "\u{1b}]0;planted\u{7}\u{1b}[31mred\n",
-        )
-        .unwrap();
+        fs::create_dir_all(&clone.checkout).unwrap();
         node.store
             .set_clone_state(clone.id, State::Idle, None)
             .await
@@ -1521,13 +1523,19 @@ mod tests {
         (node, clone)
     }
 
-    const PLAIN_REASON: &str =
-        "cannot sandbox the clone: ]0;planted [31mred is not an absolute path in UTF-8";
+    /// Whether `reason` names the path of that repo, before what git says in the user's language, and holds no control character.
+    fn names_the_repo_plain(reason: Option<&str>) -> bool {
+        reason.is_some_and(|reason| {
+            reason.starts_with(
+                "cannot sandbox the clone: cannot find the objects of /code/ ]0;planted [31mred: ",
+            ) && !reason.contains(char::is_control)
+        })
+    }
 
     #[tokio::test]
     async fn send_gives_and_keeps_the_reason_without_control_characters() {
         let dir = TempDir::new().unwrap();
-        let (node, clone) = with_escapes_in_its_alternates(&dir, Mode::Headless).await;
+        let (node, clone) = with_escapes_in_its_repos_path(&dir, Mode::Headless).await;
         let mut client = connect(Arc::clone(&node));
 
         let sent = client
@@ -1538,14 +1546,14 @@ mod tests {
             .await
             .unwrap();
 
-        assert_eq!(sent.reason.as_deref(), Some(PLAIN_REASON));
+        assert!(names_the_repo_plain(sent.reason.as_deref()), "{sent:?}");
         assert_eq!(node.store.clones(node.id).await.unwrap(), [sent]);
     }
 
     #[tokio::test]
     async fn attach_gives_and_keeps_the_reason_without_control_characters() {
         let dir = TempDir::new().unwrap();
-        let (node, clone) = with_escapes_in_its_alternates(&dir, Mode::Interactive).await;
+        let (node, clone) = with_escapes_in_its_repos_path(&dir, Mode::Interactive).await;
         let mut client = connect(Arc::clone(&node));
 
         let attached = client.request::<Attach>(terminal(clone.handle)).await;
@@ -1555,11 +1563,11 @@ mod tests {
             matches!(
                 &attached,
                 Err(ClientError::Method(AttachError::NotStarted { reason, .. }))
-                    if reason == PLAIN_REASON
+                    if kept.reason.as_ref() == Some(reason)
             ),
             "{attached:?}"
         );
-        assert_eq!(kept.reason.as_deref(), Some(PLAIN_REASON));
+        assert!(names_the_repo_plain(kept.reason.as_deref()), "{kept:?}");
     }
 
     #[tokio::test]
@@ -1751,6 +1759,48 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o700, "{mode:o}");
+    }
+
+    #[tokio::test]
+    async fn the_checkout_borrows_the_objects_the_sandbox_shows_also_from_a_worktree_or_a_repo_that_borrows()
+     {
+        let dir = TempDir::new().unwrap();
+        let app = repo(&dir.path().join("app"));
+        let dir = app.parent().unwrap();
+        git(dir, &["clone", "--quiet", "--shared", "app", "borrowing"]);
+        git(dir, &["clone", "--quiet", "--bare", "app", "bare.git"]);
+        git(&app, &["worktree", "add", "--quiet", "../linked"]);
+        let of_bare = ["worktree", "add", "--quiet", "../of-bare", "main"];
+        git(&dir.join("bare.git"), &of_bare);
+        let mut borrowed = Vec::new();
+        let mut shown = Vec::new();
+
+        for name in ["app", "borrowing", "linked", "of-bare"] {
+            let checkout = dir.join("clones").join(name).join("checkout");
+            make_checkout(&dir.join(name), &checkout, "cloneyard/ct-0001", None)
+                .await
+                .unwrap();
+            borrowed.push(
+                fs::read_to_string(checkout.join(".git/objects/info/alternates"))
+                    .unwrap()
+                    .trim()
+                    .to_owned(),
+            );
+            let objects = objects_of(&dir.join(name)).await.unwrap();
+            shown.push(objects.to_str().unwrap().to_owned());
+        }
+
+        assert_eq!(shown, borrowed);
+        assert_eq!(
+            shown,
+            [
+                "app/.git/objects",
+                "borrowing/.git/objects",
+                "app/.git/objects",
+                "bare.git/objects"
+            ]
+            .map(|objects| dir.join(objects).to_str().unwrap().to_owned())
+        );
     }
 
     /// Repo `app` in `dir`, cloned from `upstream`, whose `origin/main` is a commit ahead of its `main` and which sits on `feature`, a commit ahead of `main` too; and the commits of `main`, `origin/main` and `feature`.

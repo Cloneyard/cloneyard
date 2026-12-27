@@ -2,7 +2,7 @@ use std::env;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
-use std::os::unix::fs::{PermissionsExt as _, symlink};
+use std::os::unix::fs::{FileTypeExt as _, PermissionsExt as _, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -1406,6 +1406,51 @@ git log -1 --format=%s > "$out/commit"
 }
 
 #[test]
+fn a_resumed_clone_cannot_read_a_key_whose_directory_it_added_to_its_alternates_but_reads_its_history()
+ {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    let ssh = node.home.path().join(".ssh");
+    fs::create_dir(&ssh).unwrap();
+    fs::write(ssh.join("id_ed25519"), "key\n").unwrap();
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+echo "$HOME/.ssh" >> .git/objects/info/alternates && echo planted > "$out/planted"
+{ANSWER}"#
+        ),
+    );
+    stdout_of_success(&run(&node, "Add the directory"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    recorded(&node, &session, "planted");
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    daemon.terminate();
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+cat "$HOME/.ssh/id_ed25519" > "$out/key" 2> "$out/key-error"
+git log -1 --format=%s > "$out/commit"
+{ANSWER}"#
+        ),
+    );
+    let _daemon = start_daemon(&node);
+
+    stdout_of_success(&send(&node, "CT-0001", "Print the key"));
+
+    assert_eq!(recorded(&node, &session, "commit"), "first\n");
+    assert_eq!(
+        fs::read_to_string(record(&node, &session, "key")).unwrap(),
+        ""
+    );
+    let error = recorded(&node, &session, "key-error");
+    assert!(error.contains("Permission denied"), "{error}");
+}
+
+#[test]
 fn a_clone_cannot_write_outside_its_directory_reach_the_daemon_socket_or_push_to_the_repo() {
     let node = Node::new();
     fake_claude(&node, LOG_IN);
@@ -2217,6 +2262,41 @@ rm "$CLAUDE_CONFIG_DIR/.claude.json" &&
         )
     );
     assert_eq!(stdout_of_success(&started), "CT-0003\n");
+    assert!(daemon.terminate().success());
+}
+
+#[test]
+fn a_fifo_that_a_clone_plants_as_its_alternates_stops_neither_its_next_start_nor_the_daemon() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            r"{HOOK}
+rm .git/objects/info/alternates && mkfifo .git/objects/info/alternates
+{ANSWER_EACH}"
+        ),
+    );
+    stdout_of_success(&run(&node, "Plant a FIFO"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let clone = show(&node, "CT-0001");
+    let alternates = Path::new(&field(&clone, "checkout")).join(".git/objects/info/alternates");
+    let planted = fs::metadata(&alternates).unwrap().file_type().is_fifo();
+    daemon.terminate();
+    let daemon = start_daemon(&node);
+
+    let sent = stdout_of_success(&send(&node, "CT-0001", "And again"));
+
+    assert!(planted);
+    assert_eq!(sent, "working CT-0001\n");
+    wait_until("the second answer", || {
+        recorded(&node, &field(&clone, "session"), "messages")
+            .lines()
+            .count()
+            == 2
+    });
     assert!(daemon.terminate().success());
 }
 

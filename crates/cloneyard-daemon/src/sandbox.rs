@@ -1,17 +1,21 @@
 //! What the daemon puts in a clone's sandbox, and whether it sandboxes clones at all.
 
 use std::env;
-use std::fs::{self, DirBuilder};
+use std::ffi::OsStr;
+use std::fs::DirBuilder;
+use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
+use cloneyard_api::clone::Clone;
 use cloneyard_provider_claude as provider;
 use cloneyard_sandbox::Policy;
 use tokio::process::Command;
 
 use crate::node::Node;
-use crate::paths;
+use crate::{paths, rules};
 
 /// The program that enters the sandbox: the daemon's own binary, through `cy sandbox`.
 const ENTER: &str = "/proc/self/exe";
@@ -159,16 +163,34 @@ async fn paths(
     })
 }
 
-/// The object directories the checkout reads through `objects/info/alternates`.
-pub(crate) fn borrowed_objects(checkout: &Path) -> anyhow::Result<Vec<PathBuf>> {
-    let path = checkout.join(".git/objects/info/alternates");
-    let alternates =
-        fs::read_to_string(&path).with_context(|| format!("cannot read {}", path.display()))?;
-    Ok(alternates
-        .lines()
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .map(PathBuf::from)
-        .collect())
+/// The objects of the clone's repo, which its checkout borrows; not as `objects/info/alternates` in the checkout names them, since the clone can write that file.
+pub(crate) async fn borrowed_objects(node: &Node, clone: &Clone) -> anyhow::Result<PathBuf> {
+    let repo = rules::repo_of(node, &clone.project, &clone.repo)
+        .await?
+        .with_context(|| format!("repo {} has no path on this node", clone.repo))?;
+    objects_of(Path::new(&repo.path)).await
+}
+
+/// The directory that `git clone --shared` of `repo` borrows objects from, which for a linked worktree is in the repo it belongs to.
+pub(crate) async fn objects_of(repo: &Path) -> anyhow::Result<PathBuf> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        // Without it git would take a repo around one that lost its `.git`.
+        .args(["--git-dir", ".git", "rev-parse", "--git-common-dir"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .context("cannot run git")?;
+    if !output.status.success() {
+        bail!(
+            "cannot find the objects of {}: {}",
+            repo.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    let printed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
+    Ok(repo.join(OsStr::from_bytes(printed)).join("objects"))
 }
 
 /// `caches` in the data dir, which the clones share, so none writes a cache that runs outside the sandbox.
@@ -211,11 +233,14 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use cloneyard_api::account::Provider;
+    use cloneyard_api::clone::Clone;
     use tempfile::TempDir;
     use tokio::process::Command;
 
-    use super::{borrowed_objects, paths, sign_nothing};
+    use super::{borrowed_objects, objects_of, paths, sign_nothing};
+    use crate::repo::tests::repo;
     use crate::router::tests::{new_repo, open_node};
+    use crate::spool::tests::add_clone;
 
     #[tokio::test]
     async fn a_clone_reads_neither_the_secrets_nor_the_data_dir_accounts_or_repos_but_its_own_its_briefing_and_its_scan()
@@ -325,23 +350,49 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_checkout_borrows_the_objects_its_alternates_name_and_one_without_names_the_file() {
+    #[tokio::test]
+    async fn a_clone_borrows_the_objects_of_its_repo_whatever_the_alternates_of_its_checkout_name()
+    {
         let dir = TempDir::new().unwrap();
-        let info = dir.path().join(".git/objects/info");
-        let error = borrowed_objects(dir.path()).unwrap_err();
+        let node = open_node(&dir).await;
+        let app = repo(&dir.path().join("app"), None);
+        node.store
+            .add_project(node.id, "app", Some(new_repo("app", app.to_str().unwrap())))
+            .await
+            .unwrap()
+            .unwrap();
+        let (clone, _) = add_clone(&node, dir.path(), "s1").await;
+        let info = Path::new(&clone.checkout).join(".git/objects/info");
         fs::create_dir_all(&info).unwrap();
-        fs::write(info.join("alternates"), "/code/app/.git/objects\n").unwrap();
+        fs::write(info.join("alternates"), "/home/me/.ssh\n").unwrap();
 
-        let borrowed = borrowed_objects(dir.path()).unwrap();
+        let borrowed = borrowed_objects(&node, &clone).await.unwrap();
 
-        assert_eq!(
-            format!("{error:#}"),
-            format!(
-                "cannot read {}: No such file or directory (os error 2)",
-                info.join("alternates").display()
-            )
+        assert_eq!(borrowed, app.join(".git/objects"));
+    }
+
+    #[tokio::test]
+    async fn a_repo_that_is_not_on_the_node_or_lost_its_git_directory_is_named() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, _) = add_clone(&node, dir.path(), "s1").await;
+        let unknown = Clone {
+            repo: "web".to_owned(),
+            ..clone
+        };
+        let around = repo(&dir.path().join("around"), None);
+        let lost = around.join("app");
+        fs::create_dir(&lost).unwrap();
+
+        let unknown = borrowed_objects(&node, &unknown).await.unwrap_err();
+        let lost_its = objects_of(&lost).await.unwrap_err();
+
+        assert_eq!(unknown.to_string(), "repo web has no path on this node");
+        assert!(
+            lost_its
+                .to_string()
+                .starts_with(&format!("cannot find the objects of {}: ", lost.display())),
+            "{lost_its}"
         );
-        assert_eq!(borrowed, [PathBuf::from("/code/app/.git/objects")]);
     }
 }
