@@ -108,21 +108,20 @@ fn exits_zero_and_says_why_on_stderr_without_a_spool_or_with_one_it_cannot_write
     let invalid = quiet_success(&hook(&node, "../Stop", Some(&read_only), "{}"));
 
     assert_eq!(unset, "cy hook Stop: CLONEYARD_SPOOL is not set\n");
-    for (dir, error, reason) in [
-        (
-            &missing,
-            &errors[0],
-            "No such file or directory (os error 2)",
-        ),
-        (&read_only, &errors[1], "Permission denied (os error 13)"),
-    ] {
-        let prefix = format!("cy hook Stop: cannot create {}/.", dir.display());
-        assert!(error.starts_with(&prefix), "{error}");
-        assert!(
-            error.ends_with(&format!("-Stop.tmp: {reason}\n")),
-            "{error}"
-        );
-    }
+    assert_eq!(
+        errors[0],
+        format!(
+            "cy hook Stop: cannot open {}: No such file or directory (os error 2)\n",
+            missing.display()
+        )
+    );
+    let prefix = format!("cy hook Stop: cannot create {}/.", read_only.display());
+    let error = &errors[1];
+    assert!(error.starts_with(&prefix), "{error}");
+    assert!(
+        error.ends_with("-Stop.tmp: Permission denied (os error 13)\n"),
+        "{error}"
+    );
     assert_eq!(invalid, "cy hook ../Stop: invalid hook name \"../Stop\"\n");
     assert_eq!(files(&read_only), Vec::<PathBuf>::new());
 }

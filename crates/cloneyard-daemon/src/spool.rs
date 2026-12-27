@@ -2,12 +2,12 @@
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::fs::{self, DirBuilder, File, OpenOptions};
+use std::fs::{self, DirBuilder, File};
 use std::future::Future;
 use std::io::{self, Read as _, Write as _};
 use std::mem::MaybeUninit;
 use std::os::fd::OwnedFd;
-use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process;
@@ -20,7 +20,7 @@ use cloneyard_holder::Report;
 use cloneyard_provider_claude::hook::{self, Hook, Target};
 use cloneyard_store::{NewHookEvent, Store};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, unlinkat};
+use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, renameat, unlinkat};
 use rustix::io::Errno;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::Notify;
@@ -36,7 +36,7 @@ pub const TERMINAL_STATE: &str = "TerminalState";
 ///
 /// # Errors
 ///
-/// When `event` isn't a word of letters and digits, or the file can't be written.
+/// When `event` isn't a word of letters and digits, `dir` is a link, or the file can't be written.
 pub fn write(dir: &Path, event: &str, payload: &[u8]) -> anyhow::Result<PathBuf> {
     if event.is_empty() || !event.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
         bail!("invalid hook name {event:?}");
@@ -46,32 +46,41 @@ pub fn write(dir: &Path, event: &str, payload: &[u8]) -> anyhow::Result<PathBuf>
         .map_or(0, |since| since.as_nanos());
     let name = format!("{nanos:020}-{}-{event}", process::id());
     // The daemon takes only `*.json`, so it never reads a file that is still being written.
-    let temporary = dir.join(format!(".{name}.tmp"));
-    let path = dir.join(format!("{name}.json"));
-    let written = write_new(&temporary, payload).and_then(|()| {
-        fs::rename(&temporary, &path).with_context(|| {
-            format!(
-                "cannot rename {} to {}",
-                temporary.display(),
-                path.display()
-            )
-        })
-    });
+    let temporary = format!(".{name}.tmp");
+    let name = format!("{name}.json");
+    let path = dir.join(&name);
+    let shown = dir.join(&temporary);
+    let shown = shown.display();
+    let spool = open_dir(dir).with_context(|| format!("cannot open {}", dir.display()))?;
+    let written = write_new(&spool, &temporary, payload)
+        .with_context(|| format!("cannot create {shown}"))
+        .and_then(|()| {
+            renameat(&spool, &temporary, &spool, &name)
+                .with_context(|| format!("cannot rename {shown} to {}", path.display()))
+        });
     if written.is_err() {
-        let _ = fs::remove_file(&temporary);
+        let _ = unlinkat(&spool, &temporary, AtFlags::empty());
     }
     written.map(|()| path)
 }
 
-fn write_new(path: &Path, payload: &[u8]) -> anyhow::Result<()> {
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-        .with_context(|| format!("cannot create {}", path.display()))?;
-    file.write_all(payload)
-        .with_context(|| format!("cannot write {}", path.display()))
+fn write_new(dir: &OwnedFd, name: &str, payload: &[u8]) -> io::Result<()> {
+    let file = openat(
+        dir,
+        name,
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC,
+        Mode::RUSR | Mode::WUSR,
+    )?;
+    File::from(file).write_all(payload)
+}
+
+/// The spool `dir` itself, as the clone can put a link in its place at any time.
+fn open_dir(dir: &Path) -> rustix::io::Result<OwnedFd> {
+    rustix::fs::open(
+        dir,
+        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
+    )
 }
 
 /// The largest file a pass reads, so a clone can't make the daemon read a huge one.
@@ -274,13 +283,9 @@ async fn pass(store: &Store, clone: Ulid, spool: &Path) {
     }
 }
 
-/// The names of the `*.json` files in `spool`, in order, and the directory itself, opened once for the whole pass, as the clone can put a link in its place at any time.
+/// The names of the `*.json` files in `spool`, in order, and the directory itself, opened once for the whole pass.
 fn pending(spool: &Path) -> rustix::io::Result<(OwnedFd, Vec<String>)> {
-    let dir = rustix::fs::open(
-        spool,
-        OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?;
+    let dir = open_dir(spool)?;
     let mut names = Vec::new();
     for entry in Dir::read_from(&dir)? {
         let entry = entry?;
@@ -421,7 +426,7 @@ pub(crate) mod tests {
     use tokio::sync::oneshot;
     use ulid::Ulid;
 
-    use super::{LIMIT, dir, pass, pending, read, write};
+    use super::{LIMIT, TERMINAL_STATE, dir, pass, pending, read, write};
     use crate::node::Node;
     use crate::router::tests::{new_repo, open_node};
 
@@ -661,6 +666,25 @@ pub(crate) mod tests {
 
         assert_eq!(hooks(&node, &clone).await, Vec::<String>::new());
         assert_eq!(names(elsewhere.path()), files);
+    }
+
+    #[test]
+    fn write_puts_nothing_behind_a_link_in_place_of_the_spool() {
+        let dir = TempDir::new().unwrap();
+        let elsewhere = TempDir::new().unwrap();
+        let spool = super::dir(dir.path());
+        symlink(elsewhere.path(), &spool).unwrap();
+
+        let error = write(&spool, TERMINAL_STATE, b"{}").unwrap_err();
+
+        assert_eq!(
+            format!("{error:#}"),
+            format!(
+                "cannot open {}: Not a directory (os error 20)",
+                spool.display()
+            )
+        );
+        assert_eq!(names(elsewhere.path()), Vec::<String>::new());
     }
 
     #[tokio::test]
