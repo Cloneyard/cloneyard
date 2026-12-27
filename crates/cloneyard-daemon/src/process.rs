@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use cloneyard_api::clone::{Handle, State};
 use cloneyard_provider_claude::headless::{self, Event, Outcome};
+use cloneyard_scan::text::plain;
 use rustix::fd::OwnedFd;
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, Signal, kill_process_group, pidfd_open};
@@ -492,6 +493,7 @@ pub(crate) fn cut_short(status: io::Result<ExitStatus>, stderr: Option<&str>) ->
 
 /// Records `reason` as the end of the turn of clone `id`, when it is in one.
 async fn cut(node: &Node, id: Ulid, handle: Handle, reason: String) {
+    let reason = plain(&reason);
     match node.store.cut_turn(id, reason.clone()).await {
         Ok(true) => tracing::info!(%handle, state = %State::Error, reason, "clone state"),
         Ok(false) => tracing::info!(%handle, "the process of a clone ended between its turns"),
@@ -502,6 +504,7 @@ async fn cut(node: &Node, id: Ulid, handle: Handle, reason: String) {
 }
 
 async fn record(node: &Node, id: Ulid, handle: Handle, state: State, reason: Option<String>) {
+    let reason = reason.as_deref().map(plain);
     tracing::info!(%handle, %state, reason, "clone state");
     if let Err(error) = node.store.set_clone_state(id, state, reason).await {
         tracing::error!(%handle, error = format!("{error:#}"), "cannot record the state of a clone");
@@ -735,6 +738,26 @@ mod tests {
                 State::Error,
                 Some("claude ended without a result (exit status: 3): Not logged in")
             )
+        );
+    }
+
+    #[tokio::test]
+    async fn the_reason_from_a_result_or_from_stderr_has_no_control_characters() {
+        let mut reasons = Vec::new();
+        for end in [
+            r#"printf '%s\n' '{"type":"result","is_error":true,"result":"Not \u001b[31mlogged\u0007 in"}'"#,
+            r"printf 'boom \033]0;planted\007\033[31mred\n' >&2; exit 3",
+        ] {
+            let dir = TempDir::new().unwrap();
+            reasons.push(run(&dir, &format!("{INIT}\n{end}")).await.reason.unwrap());
+        }
+
+        assert_eq!(
+            reasons,
+            [
+                "Not [31mlogged in",
+                "claude ended without a result (exit status: 3): boom ]0;planted [31mred"
+            ]
         );
     }
 
