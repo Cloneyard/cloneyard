@@ -9,7 +9,7 @@ use cloneyard_api::rules::{Briefing, Layer, Set, SetParams, Show, ShowParams};
 use crate::connection;
 use crate::output::{grouped, table};
 
-/// Prints the briefing of the layers asked for, then the size of the repo's commands, of the section on its scan, of each layer with rules and of the whole, with a warning on stderr when it is over its budget.
+/// Prints the briefing of the layers asked for, then the size of the repo's commands, of the section on its scan, of each layer with rules, of the whole and of the handoff on top of it, with a warning on stderr when the briefing is over its budget.
 pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
     let params = ShowParams { project, repo };
     let briefing =
@@ -94,36 +94,36 @@ fn editor() -> String {
         .unwrap_or_else(|| "vi".to_owned())
 }
 
-/// A line for the repo's commands and one for the section on its scan when there are any, one for each layer with rules and one for the whole briefing against its budget.
+/// A line for the repo's commands and one for the section on its scan when there are any, one for each layer with rules, one for the briefing against its budget and one for the handoff, which doesn't count against it, when there is one.
 fn sizes(briefing: &Briefing) -> Vec<String> {
-    let sections = [("commands", briefing.commands), ("scan", briefing.scan)];
-    let mut rows: Vec<Vec<String>> = sections
+    let row = |label: &str, tokens: u64| vec![label.to_owned(), grouped(tokens)];
+    let section = |label: &str, tokens: u64| (tokens > 0).then(|| row(label, tokens));
+    let layers = briefing
+        .layers
+        .iter()
+        .filter(|layer| !layer.text.trim().is_empty())
+        .map(|layer| {
+            let name = layer.name.as_deref().unwrap_or_default();
+            let label = match layer.kind {
+                LayerKind::Profile => "profile".to_owned(),
+                LayerKind::Project => format!("project {name}"),
+                LayerKind::Repo => format!("repo {name}"),
+            };
+            row(&label, layer.tokens)
+        });
+    let mut rows: Vec<Vec<String>> = section("commands", briefing.commands)
         .into_iter()
-        .filter(|(_, tokens)| *tokens > 0)
-        .map(|(label, tokens)| vec![label.to_owned(), grouped(tokens)])
-        .chain(
-            briefing
-                .layers
-                .iter()
-                .filter(|layer| !layer.text.trim().is_empty())
-                .map(|layer| {
-                    let name = layer.name.as_deref().unwrap_or_default();
-                    let label = match layer.kind {
-                        LayerKind::Profile => "profile".to_owned(),
-                        LayerKind::Project => format!("project {name}"),
-                        LayerKind::Repo => format!("repo {name}"),
-                    };
-                    vec![label, grouped(layer.tokens)]
-                }),
-        )
+        .chain(section("scan", briefing.scan))
+        .chain(layers)
         .collect();
-    rows.push(vec!["briefing".to_owned(), grouped(briefing.tokens)]);
-    let last = rows.len() - 1;
+    let whole = rows.len();
+    rows.push(row("briefing", briefing.tokens));
+    rows.extend(section("handoff", briefing.handoff));
     table(&rows, 1..2)
         .into_iter()
         .enumerate()
         .map(|(row, line)| {
-            if row == last {
+            if row == whole {
                 format!("{line} of {} tokens", grouped(briefing.budget))
             } else {
                 format!("{line} tokens")
@@ -160,11 +160,13 @@ mod tests {
     }
 
     #[test]
-    fn sizes_name_the_commands_the_scan_each_layer_with_rules_and_the_whole_against_its_budget() {
+    fn sizes_name_the_commands_the_scan_each_layer_with_rules_the_whole_against_its_budget_and_the_handoff()
+     {
         let briefing = Briefing {
             text: "# Commands\n".to_owned(),
             commands: 24,
             scan: 47,
+            handoff: 312,
             layers: vec![
                 layer(LayerKind::Profile, None, "Answer in Polish.\n", 5),
                 layer(LayerKind::Project, Some("app"), "", 0),
@@ -173,8 +175,10 @@ mod tests {
             tokens: 1_310,
             budget: 2_000,
         };
-        let without_commands = Briefing {
+        let of_a_scan = Briefing {
             commands: 0,
+            handoff: 0,
+            layers: Vec::new(),
             ..briefing.clone()
         };
 
@@ -186,8 +190,12 @@ mod tests {
                 "profile       5 tokens",
                 "repo web  1,234 tokens",
                 "briefing  1,310 of 2,000 tokens",
+                "handoff     312 tokens",
             ]
         );
-        assert_eq!(sizes(&without_commands)[0], "scan         47 tokens");
+        assert_eq!(
+            sizes(&of_a_scan),
+            ["scan         47 tokens", "briefing  1,310 of 2,000 tokens"]
+        );
     }
 }

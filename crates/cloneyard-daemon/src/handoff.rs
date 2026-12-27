@@ -7,20 +7,28 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use cloneyard_api::clone::{Clone, HandleParams, HandoffError, HandoffResult};
+use cloneyard_api::clone::{Clone, Handle, HandleParams, HandoffError, HandoffResult, RunError};
+use cloneyard_api::handoff::State;
+use cloneyard_api::project::{Project, Repo};
 use cloneyard_provider_claude::answer::{self, Answer};
 use cloneyard_provider_claude::digest::{digest, relative};
-use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists};
+use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
+use tokio::sync::{Notify, watch};
+use tokio::time::Instant;
+use ulid::Ulid;
 
 use crate::node::Node;
 use crate::{clone, process, sandbox};
 
 /// How long the turn may take.
 const TURN: Duration = Duration::from_secs(60);
+
+/// How long a new clone waits for a handoff that is due.
+pub(crate) const WAIT: Duration = Duration::from_secs(60);
 
 /// How long the task rests after an error of the database, as a handoff whose end can't be recorded pays for a turn at each try.
 const REST: Duration = Duration::from_secs(600);
@@ -40,6 +48,15 @@ Leave a list empty when there is nothing for it, without an item that says so. A
 /// What it is told besides when an earlier handoff left something open.
 const PREVIOUS: &str = "The session started from the handoff in <previous_handoff>, whose open items have ids. Give in `settled` the ids of those that the session finished, dropped or answered, and of those that an item of your lists says again or better. The others stay in the handoff word for word, without you.";
 
+/// Wakes the task that writes handoffs, and the new clones that wait for it.
+#[derive(Debug, Default)]
+pub(crate) struct Handoffs {
+    /// A failed handoff is due again.
+    asked: Notify,
+    /// A due handoff has ended, whatever became of it.
+    ended: watch::Sender<()>,
+}
+
 /// The last handoff of a clone, written or not.
 pub(crate) async fn last(
     node: &Node,
@@ -49,17 +66,88 @@ pub(crate) async fn last(
     let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
         return Ok(Err(HandoffError::UnknownClone { handle }));
     };
+    let states = [State::Due, State::Written, State::Failed];
+    let last = node
+        .store
+        .last_handoff(HandoffsOf::Clone(clone.id), &states)
+        .await?;
     Ok(Ok(HandoffResult {
-        handoff: node.store.last_handoff(clone.id).await?,
+        handoff: last.map(|last| last.handoff),
     }))
 }
 
-/// Writes the handoffs that are due, one at a time and the newest first, and again after each pass over a spool, which may have made one due.
+/// The handoff that a new clone in `repo` of `project` starts from: the last one of clone `from`, written again when it failed, or else the last written one in the repo, if any. One that is due is waited for up to `limit`, after which an earlier one will do.
+pub(crate) async fn choose(
+    node: &Node,
+    project: &Project,
+    repo: &Repo,
+    from: Option<Handle>,
+    limit: Duration,
+) -> anyhow::Result<Result<Option<Ulid>, RunError>> {
+    let of = match from {
+        None => HandoffsOf::Repo(repo.id),
+        Some(handle) => match node.store.clone_by_handle(node.id, handle).await? {
+            None => return Ok(Err(RunError::UnknownClone { handle })),
+            Some(clone) if clone.project != project.name => {
+                return Ok(Err(RunError::OtherProject {
+                    handle,
+                    clone_project: clone.project,
+                    project: project.name.clone(),
+                }));
+            }
+            Some(clone) => HandoffsOf::Clone(clone.id),
+        },
+    };
+    let states: &[State] = if from.is_some() {
+        &[State::Due, State::Written, State::Failed]
+    } else {
+        &[State::Due, State::Written]
+    };
+    let deadline = Instant::now() + limit;
+    // From before the first look, as a handoff can end right after it.
+    let mut ended = node.handoffs.ended.subscribe();
+    let mut waited = false;
+    let failure = loop {
+        let Some(last) = node.store.last_handoff(of, states).await? else {
+            break None;
+        };
+        let last = last.handoff;
+        match last.state {
+            State::Written => return Ok(Ok(Some(last.id))),
+            State::Failed if waited => break Some(last.reason.unwrap_or_default()),
+            State::Failed => {
+                node.store.retry_handoff(last.id).await?;
+                node.handoffs.asked.notify_one();
+            }
+            State::Due => {}
+        }
+        waited = true;
+        if tokio::time::timeout_at(deadline, ended.changed())
+            .await
+            .is_err()
+        {
+            if let Some(last) = node.store.last_handoff(of, &[State::Written]).await? {
+                return Ok(Ok(Some(last.handoff.id)));
+            }
+            break Some(format!("it is not written after {} s", limit.as_secs()));
+        }
+    };
+    Ok(match (from, failure) {
+        (None, _) => Ok(None),
+        (Some(handle), None) => Err(RunError::NoHandoff { handle }),
+        (Some(handle), Some(reason)) => Err(RunError::HandoffFailed { handle, reason }),
+    })
+}
+
+/// Writes the handoffs that are due, one at a time and the newest first, and again after each pass over a spool, which may have made one due, and when a failed one is asked for again.
 pub(crate) async fn write_due(node: Arc<Node>) {
     loop {
         match write_newest(&node).await {
             Ok(true) => {}
-            Ok(false) => node.spools.passed().await,
+            Ok(false) => tokio::select! {
+                () = node.spools.passed() => {}
+                () = node.handoffs.asked.notified() => {}
+            },
             Err(error) => {
                 tracing::error!(
                     error = format!("{error:#}"),
@@ -98,6 +186,7 @@ async fn write_newest(node: &Node) -> anyhow::Result<bool> {
         HandoffEnd::Skipped => tracing::debug!(%handle, "a clone has nothing to hand off"),
     }
     node.store.end_handoff(due.id, end).await?;
+    node.handoffs.ended.send_replace(());
     Ok(true)
 }
 
@@ -303,24 +392,26 @@ fn plain(text: &str) -> String {
 mod tests {
     use std::fs;
     use std::path::PathBuf;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use cloneyard_api::clone::{Handle, HandleParams, Handoff, HandoffError};
+    use cloneyard_api::clone::{Handle, HandleParams, Handoff, HandoffError, RunError};
     use cloneyard_api::handoff::State;
+    use cloneyard_api::project::Project;
     use cloneyard_provider_claude::answer::Answer;
     use cloneyard_rpc::ClientError;
-    use cloneyard_store::{DueHandoff, HandoffItem, HandoffLists};
+    use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists};
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::process::Command;
     use ulid::Ulid;
 
     use super::{
-        Lists, PREVIOUS, SYSTEM, ask, input, open_items, plain, put_together, schema, system,
-        write_newest,
+        Lists, PREVIOUS, SYSTEM, ask, choose, input, open_items, plain, put_together, schema,
+        system, write_due, write_newest,
     };
     use crate::node::Node;
-    use crate::router::tests::{connect, open_node};
+    use crate::router::tests::{connect, new_repo, open_node};
     use crate::spool::tests::add_clone;
     use crate::{paths, spool};
 
@@ -634,6 +725,129 @@ mod tests {
                     ))
                 ),
             ]
+        );
+    }
+
+    /// Writes the newest due handoff and gives its id.
+    async fn write_one(node: &Node) -> Ulid {
+        let due = node.store.due_handoff(node.id).await.unwrap().unwrap();
+        let written = HandoffEnd::Written {
+            lists: left_by(due.clone_id),
+            cost_usd_micros: 1_400,
+        };
+        node.store.end_handoff(due.id, written).await.unwrap();
+        due.id
+    }
+
+    async fn project(node: &Node, name: &str) -> Project {
+        let projects = node.store.projects(node.id).await.unwrap();
+        projects.into_iter().find(|app| app.name == name).unwrap()
+    }
+
+    const MOMENT: Duration = Duration::from_secs(1);
+
+    #[tokio::test]
+    async fn a_new_clone_starts_from_the_last_handoff_in_its_repo_or_from_the_one_of_a_clone_named()
+    {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        end_session(&node, &dir, "s1", Some("Add the export.")).await;
+        let first = write_one(&node).await;
+        end_session(&node, &dir, "s2", Some("Fix the tests.")).await;
+        let second = write_one(&node).await;
+        node.store
+            .add_repo(node.id, "app", new_repo("web", "/code/web"))
+            .await
+            .unwrap()
+            .unwrap();
+        let app = project(&node, "app").await;
+        let [repo, web] = app.repos.as_slice() else {
+            panic!("{app:?}");
+        };
+
+        let mut chosen = Vec::new();
+        for (repo, from) in [(repo, None), (web, None), (web, Some(Handle::new(1)))] {
+            chosen.push(choose(&node, &app, repo, from, MOMENT).await.unwrap());
+        }
+
+        assert_eq!(chosen, [Ok(Some(second)), Ok(None), Ok(Some(first))]);
+    }
+
+    #[tokio::test]
+    async fn a_new_clone_cannot_start_from_an_unknown_clone_one_of_another_project_or_one_without_a_handoff()
+     {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        add_clone(&node, dir.path(), "s1").await;
+        node.store
+            .add_project(node.id, "crm", Some(new_repo("crm", "/code/crm")))
+            .await
+            .unwrap()
+            .unwrap();
+        let (app, crm) = (project(&node, "app").await, project(&node, "crm").await);
+
+        let mut refused = Vec::new();
+        for (project, from) in [(&app, 7), (&crm, 1), (&app, 1)] {
+            let from = Some(Handle::new(from));
+            let chosen = choose(&node, project, &project.repos[0], from, MOMENT).await;
+            refused.push(chosen.unwrap().unwrap_err().to_string());
+        }
+
+        assert_eq!(
+            refused,
+            [
+                "no clone CT-0007",
+                "clone CT-0001 is in project app, not crm",
+                "clone CT-0001 has no handoff; it gets one when its session ends or compacts",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_handoff_that_is_not_written_in_time_gives_way_to_an_earlier_one() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        end_session(&node, &dir, "s1", Some("Add the export.")).await;
+        let first = write_one(&node).await;
+        end_session(&node, &dir, "s2", Some("Fix the tests.")).await;
+        let app = project(&node, "app").await;
+        let choose = |from| choose(&node, &app, &app.repos[0], from, MOMENT);
+
+        let (in_repo, of_second) = tokio::join!(choose(None), choose(Some(Handle::new(2))));
+
+        assert_eq!(in_repo.unwrap(), Ok(Some(first)));
+        assert_eq!(
+            of_second.unwrap(),
+            Err(RunError::HandoffFailed {
+                handle: Handle::new(2),
+                reason: "it is not written after 1 s".to_owned(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_handoff_is_written_again_for_the_clone_that_asks_for_it() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let clone_dir = end_session(&node, &dir, "s1", Some("Add the export.")).await;
+        fs::remove_dir_all(clone_dir).unwrap();
+        write_newest(&node).await.unwrap();
+        let (state, first_reason) = states(&dir).remove(0);
+        let app = project(&node, "app").await;
+        let choose = |from| choose(&node, &app, &app.repos[0], from, Duration::from_secs(30));
+
+        let in_repo = choose(None).await.unwrap();
+        let writing = tokio::spawn(write_due(Arc::clone(&node)));
+        let of_first = choose(Some(Handle::new(1))).await.unwrap();
+        writing.abort();
+
+        assert_eq!((state.as_str(), in_repo), ("failed", Ok(None)));
+        assert_eq!(
+            of_first,
+            Err(RunError::HandoffFailed {
+                handle: Handle::new(1),
+                reason: first_reason.unwrap(),
+            })
         );
     }
 }

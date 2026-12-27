@@ -39,6 +39,26 @@ pub struct DueHandoff {
     pub events: Vec<(String, String)>,
 }
 
+/// A handoff with the clone that left it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftHandoff {
+    pub handoff: Handoff,
+    /// The clone's handle.
+    pub handle: Handle,
+    /// The name of the clone's repo.
+    pub repo: String,
+    /// The clone's branch.
+    pub branch: String,
+}
+
+/// Whose handoffs to look through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HandoffsOf {
+    Clone(Ulid),
+    /// Those of every clone with a checkout of the repo.
+    Repo(Ulid),
+}
+
 /// What became of a due handoff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandoffEnd {
@@ -117,18 +137,71 @@ impl Store {
         .with_context(|| format!("cannot record the end of handoff {id}"))
     }
 
-    /// The last handoff of clone `clone_id` that isn't skipped, by the time of its event, or `None` when it has none.
+    /// The last handoff of `of`, by the time of its event, among those in one of `states`, or `None` when it has none.
     ///
     /// # Errors
     ///
     /// When the database can't be read or holds an invalid value.
-    pub async fn last_handoff(&self, clone_id: Ulid) -> anyhow::Result<Option<Handoff>> {
+    pub async fn last_handoff(
+        &self,
+        of: HandoffsOf,
+        states: &[State],
+    ) -> anyhow::Result<Option<LeftHandoff>> {
+        let (whose, id) = match of {
+            HandoffsOf::Clone(id) => ("clone.id", id),
+            HandoffsOf::Repo(id) => ("clone.repo_id", id),
+        };
+        let states = json!(states).to_string();
         self.call(move |connection| {
-            let condition = "handoff.clone_id = ?1 AND handoff.state <> 'skipped'";
+            let condition =
+                format!("{whose} = ?1 AND handoff.state IN (SELECT value FROM json_each(?2))");
+            last(connection, &condition, (id.to_string(), states))
+        })
+        .await
+        .context("cannot read the last handoff")
+    }
+
+    /// The handoff that clone `clone_id` started with, or `None` when it started without one.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or holds an invalid value.
+    pub async fn starting_handoff(&self, clone_id: Ulid) -> anyhow::Result<Option<LeftHandoff>> {
+        self.call(move |connection| {
+            let condition =
+                "handoff.id = (SELECT started.handoff_id FROM clone AS started WHERE started.id = ?1)";
             last(connection, condition, [clone_id.to_string()])
         })
         .await
-        .with_context(|| format!("cannot read the last handoff of clone {clone_id}"))
+        .with_context(|| format!("cannot read the handoff that clone {clone_id} started with"))
+    }
+
+    /// Makes failed handoff `id` due again, without its reason; one in any other state stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written.
+    pub async fn retry_handoff(&self, id: Ulid) -> anyhow::Result<()> {
+        self.write(move |changes| {
+            let failed: bool = changes.query_row(
+                "SELECT EXISTS (SELECT 1 FROM handoff WHERE id = ?1 AND state = 'failed')",
+                [id.to_string()],
+                |row| row.get(0),
+            )?;
+            if !failed {
+                return Ok(());
+            }
+            changes.update(
+                Entity::Handoff,
+                &[
+                    ("id", json!(id)),
+                    ("state", json!(State::Due)),
+                    ("reason", Value::Null),
+                ],
+            )
+        })
+        .await
+        .with_context(|| format!("cannot make handoff {id} due again"))
     }
 }
 
@@ -194,14 +267,16 @@ fn last(
     connection: &Connection,
     condition: &str,
     params: impl Params,
-) -> anyhow::Result<Option<Handoff>> {
+) -> anyhow::Result<Option<LeftHandoff>> {
     let found = connection
         .query_row(
             &format!(
                 "SELECT handoff.id, handoff.clone_id, session.provider_id, hook_event.at, \
                  hook_event.hook = 'PreCompact', handoff.state, handoff.reason, \
                  handoff.cost_usd_micros, handoff.done, handoff.in_progress, handoff.next_steps, \
-                 handoff.open_questions FROM handoff \
+                 handoff.open_questions, clone.handle, repo.name, clone.branch FROM handoff \
+                 JOIN clone ON clone.id = handoff.clone_id \
+                 JOIN repo ON repo.id = clone.repo_id \
                  JOIN hook_event ON hook_event.id = handoff.event_id \
                  JOIN session ON session.id = hook_event.session_id \
                  WHERE {condition} ORDER BY hook_event.at DESC, hook_event.seq DESC LIMIT 1"
@@ -218,13 +293,16 @@ fn last(
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<i64>>(7)?,
                     [row.get(8)?, row.get(9)?, row.get(10)?, row.get(11)?],
+                    (row.get(12)?, row.get(13)?, row.get(14)?),
                 ))
             },
         )
         .optional()?;
-    let Some((id, owner, session, at, compacted, state, reason, cost, lists)) = found else {
+    let Some((id, owner, session, at, compacted, state, reason, cost, lists, left_by)) = found
+    else {
         return Ok(None);
     };
+    let (owner_handle, repo, branch) = left_by;
     let owner = ulid(&owner)?;
     let HandoffLists {
         done,
@@ -244,7 +322,7 @@ fn last(
             })
             .collect()
     };
-    Ok(Some(Handoff {
+    let handoff = Handoff {
         id: ulid(&id)?,
         session,
         at,
@@ -258,6 +336,12 @@ fn last(
         in_progress: items(in_progress)?,
         next_steps: items(next_steps)?,
         open_questions: items(open_questions)?,
+    };
+    Ok(Some(LeftHandoff {
+        handoff,
+        handle: Handle::new(owner_handle),
+        repo,
+        branch,
     }))
 }
 
@@ -299,10 +383,10 @@ mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::{HandoffEnd, HandoffItem, HandoffLists};
-    use crate::clone::tests::{add, add_new, fixture, new_clone};
+    use super::{HandoffEnd, HandoffItem, HandoffLists, HandoffsOf, LeftHandoff};
+    use crate::clone::tests::{Fixture, add, add_new, fixture, new_clone};
     use crate::hook::tests::event;
-    use crate::store::tests::{change_log, open, sql};
+    use crate::store::tests::{change_log, new_repo, open, sql};
     use crate::{NewClone, Store};
 
     /// Adds an event of `clone` at `at`, which is its payload too, and hands off when the session ends or is compacted.
@@ -489,10 +573,7 @@ mod tests {
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
         let clone = add(&store, &fixture, "first").await;
-        let failed = HandoffEnd::Failed {
-            reason: "Not logged in".to_owned(),
-        };
-        for (at, end) in [(1, failed), (2, HandoffEnd::Skipped)] {
+        for (at, end) in [(1, failed("Not logged in")), (2, HandoffEnd::Skipped)] {
             record(&store, &clone, "PreCompact", at).await;
             let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
             store.end_handoff(due.id, end).await.unwrap();
@@ -550,6 +631,22 @@ mod tests {
         );
     }
 
+    const ANY: [State; 3] = [State::Due, State::Written, State::Failed];
+
+    /// Ends the due handoffs of the node with `ends`, the one of the newest event first.
+    async fn end_all(store: &Store, fixture: &Fixture, ends: impl IntoIterator<Item = HandoffEnd>) {
+        for end in ends {
+            let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
+            store.end_handoff(due.id, end).await.unwrap();
+        }
+    }
+
+    fn failed(reason: &str) -> HandoffEnd {
+        HandoffEnd::Failed {
+            reason: reason.to_owned(),
+        }
+    }
+
     #[tokio::test]
     async fn the_last_handoff_of_a_clone_is_the_one_of_its_newest_event_also_when_an_older_one_is_written_later()
      {
@@ -558,40 +655,142 @@ mod tests {
         let fixture = fixture(&store).await;
         let clone = add(&store, &fixture, "first").await;
         let other = add(&store, &fixture, "other").await;
-        let none = store.last_handoff(clone.id).await.unwrap();
+        let of = HandoffsOf::Clone(clone.id);
+        let none = store.last_handoff(of, &ANY).await.unwrap();
         record(&store, &clone, "PreCompact", 1).await;
         record(&store, &clone, "SessionEnd", 2).await;
         record(&store, &other, "SessionEnd", 3).await;
-        for end in [
+        let ends = [
             HandoffEnd::Skipped,
-            HandoffEnd::Failed {
-                reason: "Not logged in".to_owned(),
-            },
+            failed("Not logged in"),
             written(&lists(&clone, "Add the tests.")),
-        ] {
-            let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
-            store.end_handoff(due.id, end).await.unwrap();
-        }
+        ];
+        end_all(&store, &fixture, ends).await;
 
-        let last = store.last_handoff(clone.id).await.unwrap().unwrap();
-        let skipped = store.last_handoff(other.id).await.unwrap();
+        let last = store.last_handoff(of, &ANY).await.unwrap().unwrap();
+        let last_written = store.last_handoff(of, &[State::Written]).await.unwrap();
+        let of_other = HandoffsOf::Clone(other.id);
+        let skipped = store.last_handoff(of_other, &ANY).await.unwrap();
 
         assert_eq!((none, skipped), (None, None));
         assert_eq!(
             last,
-            Handoff {
-                id: last.id,
-                session: "first".to_owned(),
-                at: 2,
-                compacted: false,
-                state: State::Failed,
-                reason: Some("Not logged in".to_owned()),
-                cost_usd_micros: None,
-                done: Vec::new(),
-                in_progress: Vec::new(),
-                next_steps: Vec::new(),
-                open_questions: Vec::new(),
+            LeftHandoff {
+                handoff: Handoff {
+                    id: last.handoff.id,
+                    session: "first".to_owned(),
+                    at: 2,
+                    compacted: false,
+                    state: State::Failed,
+                    reason: Some("Not logged in".to_owned()),
+                    cost_usd_micros: None,
+                    done: Vec::new(),
+                    in_progress: Vec::new(),
+                    next_steps: Vec::new(),
+                    open_questions: Vec::new(),
+                },
+                handle: clone.handle,
+                repo: "app".to_owned(),
+                branch: clone.branch,
             }
+        );
+        assert_eq!(last_written.unwrap().handoff.at, 1);
+    }
+
+    #[tokio::test]
+    async fn the_last_handoff_of_a_repo_is_the_one_of_the_newest_event_of_any_clone_in_it() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let web = store
+            .add_repo(fixture.node, "app", new_repo("/code/web"))
+            .await
+            .unwrap()
+            .unwrap();
+        let first = add(&store, &fixture, "first").await;
+        let second = add(&store, &fixture, "second").await;
+        let in_web = NewClone {
+            repo_id: web.id,
+            ..new_clone(&fixture, "in web")
+        };
+        let in_web = add_new(&store, &fixture, in_web).await;
+        record(&store, &second, "SessionEnd", 1).await;
+        record(&store, &first, "SessionEnd", 2).await;
+        record(&store, &second, "SessionStart", 3).await;
+        record(&store, &second, "SessionEnd", 4).await;
+        record(&store, &in_web, "SessionEnd", 5).await;
+        let ends = [&in_web, &second, &first].map(|clone| written(&lists(clone, "Go on.")));
+        end_all(&store, &fixture, ends).await;
+
+        let mut last = Vec::new();
+        for repo in [fixture.repo, web.id, Ulid::generate()] {
+            let left = store
+                .last_handoff(HandoffsOf::Repo(repo), &[State::Written])
+                .await
+                .unwrap();
+            last.push(left.map(|left| (left.handle, left.repo, left.handoff.at)));
+        }
+
+        assert_eq!(
+            last,
+            [
+                Some((second.handle, "app".to_owned(), 4)),
+                Some((in_web.handle, "web".to_owned(), 5)),
+                None,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_clone_keeps_the_handoff_it_started_with_and_names_the_clone_that_left_it() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let first = add(&store, &fixture, "first").await;
+        record(&store, &first, "PreCompact", 1).await;
+        let ends = [written(&lists(&first, "Add the tests."))];
+        end_all(&store, &fixture, ends).await;
+        let of = HandoffsOf::Clone(first.id);
+        let left = store.last_handoff(of, &[State::Written]).await.unwrap();
+        let second = NewClone {
+            handoff: left.as_ref().map(|left| left.handoff.id),
+            ..new_clone(&fixture, "second")
+        };
+        let second = add_new(&store, &fixture, second).await;
+        record(&store, &first, "SessionEnd", 2).await;
+        let ends = [written(&lists(&first, "Describe the export."))];
+        end_all(&store, &fixture, ends).await;
+
+        assert_eq!((first.from, second.from), (None, Some(first.handle)));
+        assert_eq!(store.starting_handoff(first.id).await.unwrap(), None);
+        assert!(left.is_some());
+        assert_eq!(store.starting_handoff(second.id).await.unwrap(), left);
+    }
+
+    #[tokio::test]
+    async fn a_failed_handoff_can_be_due_again_and_a_written_one_cannot() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let clone = add(&store, &fixture, "first").await;
+        let other = add(&store, &fixture, "other").await;
+        record(&store, &clone, "SessionEnd", 1).await;
+        record(&store, &other, "SessionEnd", 2).await;
+        let ends = [
+            written(&lists(&other, "Add the tests.")),
+            failed("Not logged in"),
+        ];
+        end_all(&store, &fixture, ends).await;
+
+        for clone in [&clone, &other] {
+            let of = HandoffsOf::Clone(clone.id);
+            let last = store.last_handoff(of, &ANY).await.unwrap().unwrap();
+            store.retry_handoff(last.handoff.id).await.unwrap();
+        }
+
+        assert_eq!(
+            states(&dir),
+            [state("SessionEnd", "due"), state("SessionEnd", "written")]
         );
     }
 
@@ -612,7 +811,8 @@ mod tests {
 
         store.end_handoff(due.id, written(&lists)).await.unwrap();
 
-        let last = store.last_handoff(second.id).await.unwrap().unwrap();
+        let of = HandoffsOf::Clone(second.id);
+        let last = store.last_handoff(of, &ANY).await.unwrap().unwrap().handoff;
         assert_eq!(
             (last.compacted, last.state, last.cost_usd_micros, last.done),
             (true, State::Written, Some(1_412), lists.done)

@@ -14,7 +14,7 @@ mod usage;
 mod write;
 
 pub use clone::NewClone;
-pub use handoff::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists};
+pub use handoff::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf, LeftHandoff};
 pub use hook::{NewHookEvent, Refused};
 pub use layer::UnknownLayer;
 pub use property::StoredProperty;

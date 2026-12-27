@@ -31,6 +31,8 @@ pub struct RunParams {
     pub mode: Mode,
     /// The first message to the clone, which a headless one needs.
     pub prompt: Option<String>,
+    /// The clone of the project whose last handoff to start from, whatever its repo, or null for the last one left in the repo.
+    pub from: Option<Handle>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
@@ -76,6 +78,22 @@ pub enum RunError {
     /// The repo has neither a local nor a remote-tracking branch of the name its `branch` property gives, so the clone's branch has nothing to start from.
     #[error("repo {repo} has no branch {branch}, which its branch property names")]
     NoBranch { repo: String, branch: String },
+    #[error("no clone {handle}")]
+    UnknownClone { handle: Handle },
+    /// No session of the clone to start from ended or was compacted yet, or nothing happened in them.
+    #[error("clone {handle} has no handoff; it gets one when its session ends or compacts")]
+    NoHandoff { handle: Handle },
+    /// The handoff to start from could not be written, or wasn't in time.
+    #[error("the handoff of clone {handle} failed: {reason}")]
+    HandoffFailed { handle: Handle, reason: String },
+    /// The clone to start from belongs to another project.
+    #[error("clone {handle} is in project {clone_project}, not {project}")]
+    OtherProject {
+        handle: Handle,
+        /// The project that clone is in.
+        clone_project: String,
+        project: String,
+    },
 }
 
 impl MethodError for RunError {
@@ -91,6 +109,10 @@ impl MethodError for RunError {
         NO_ACCOUNT,
         ACCOUNT_NOT_ALLOWED,
         NO_BRANCH,
+        UNKNOWN_CLONE,
+        NO_HANDOFF,
+        HANDOFF_FAILED,
+        OTHER_PROJECT,
     ];
 }
 
@@ -188,6 +210,24 @@ const NO_BRANCH: ErrorCode = ErrorCode {
     variant: "NoBranch",
     code: 1215,
     message: "Repo has no such branch",
+};
+
+const NO_HANDOFF: ErrorCode = ErrorCode {
+    variant: "NoHandoff",
+    code: 1216,
+    message: "Clone has no handoff",
+};
+
+const HANDOFF_FAILED: ErrorCode = ErrorCode {
+    variant: "HandoffFailed",
+    code: 1217,
+    message: "Handoff of the clone failed",
+};
+
+const OTHER_PROJECT: ErrorCode = ErrorCode {
+    variant: "OtherProject",
+    code: 1218,
+    message: "Clone is in another project",
 };
 
 pub struct List;
@@ -466,6 +506,8 @@ pub struct Clone {
     pub checkout: String,
     /// Whether the clone runs without the sandbox: when the node's settings say `unsandboxed = true`, and for every clone started before the sandbox existed.
     pub unsandboxed: bool,
+    /// The clone whose handoff it started from, or null when it started without one.
+    pub from: Option<Handle>,
     /// In the order they started.
     pub sessions: Vec<Session>,
     /// What its sessions took together.

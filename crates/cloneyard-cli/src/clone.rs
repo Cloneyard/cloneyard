@@ -11,8 +11,8 @@ use cloneyard_scan::text;
 use crate::connection;
 use crate::output::{table, tokens};
 
-// The checkout of a large repo takes a while.
-const RUN_TIMEOUT: Duration = Duration::from_secs(120);
+// The daemon waits up to 60 s for the handoff the clone starts from, and the checkout of a large repo takes a while.
+const RUN_TIMEOUT: Duration = Duration::from_secs(180);
 
 // Longer than the daemon gives a clone between SIGTERM and SIGKILL.
 const STOP_TIMEOUT: Duration = Duration::from_secs(30);
@@ -23,7 +23,7 @@ const SEND_TIMEOUT: Duration = STOP_TIMEOUT;
 /// How many of a clone's last events `cy clone show` prints.
 const LAST_EVENTS: u32 = 10;
 
-/// Starts a clone and prints its handle; a clone that could not start fails with its reason.
+/// Starts a clone and prints its handle, and on stderr whose handoff it starts from; a clone that could not start fails with its reason.
 pub(crate) fn run(
     project: String,
     repo: Option<String>,
@@ -41,6 +41,7 @@ pub(crate) fn run(
             Mode::Headless
         },
         prompt,
+        from: None,
     };
     let clone = connection::with_client_within(RUN_TIMEOUT, async |client| {
         Ok(client.request::<Run>(params).await?)
@@ -52,6 +53,9 @@ pub(crate) fn run(
             clone.handle,
             clone.reason.as_deref().unwrap_or("no reason given")
         );
+    }
+    if let Some(from) = clone.from {
+        eprintln!("starts from the handoff of {from}");
     }
     Ok(())
 }
@@ -155,6 +159,7 @@ pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
         lines.push(("session", session.provider_id));
         lines.push(("usage", usage_cells(&session.usage).join("  ")));
     }
+    lines.extend(clone.from.map(|from| ("from", from.to_string())));
     lines.extend(handoff.map_or_default(handoff_lines));
     lines.extend(event_lines(&events, now()));
     for (key, value) in lines {

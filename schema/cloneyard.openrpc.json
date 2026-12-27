@@ -400,7 +400,7 @@
     {
       "name": "rules.show",
       "summary": "Shows the briefing of a project's or a repo's clones",
-      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties.",
+      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties and before one with the last handoff left in the repo.",
       "params": [
         {
           "name": "project",
@@ -1101,6 +1101,20 @@
           }
         },
         {
+          "name": "from",
+          "schema": {
+            "description": "The clone of the project whose last handoff to start from, whatever its repo, or null for the last one left in the repo.",
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Handle"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        {
           "name": "mode",
           "schema": {
             "$ref": "#/components/schemas/Mode",
@@ -1318,6 +1332,79 @@
             "required": [
               "repo",
               "branch"
+            ]
+          }
+        },
+        {
+          "code": 1202,
+          "message": "No such clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1216,
+          "message": "Clone has no handoff",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1217,
+          "message": "Handoff of the clone failed",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "handle",
+              "reason"
+            ]
+          }
+        },
+        {
+          "code": 1218,
+          "message": "Clone is in another project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "clone_project": {
+                "description": "The project that clone is in.",
+                "type": "string"
+              },
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "handle",
+              "clone_project",
+              "project"
             ]
           }
         }
@@ -1930,6 +2017,12 @@
             "minimum": 0,
             "type": "integer"
           },
+          "handoff": {
+            "description": "The size of the section with the handoff in tokens, or 0 without one; it has a limit of its own, so it counts neither in `tokens` nor against the budget.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "layers": {
             "description": "Every layer asked for, also one without rules, from the profile's to the repo's.",
             "items": {
@@ -1944,11 +2037,11 @@
             "type": "integer"
           },
           "text": {
-            "description": "The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it; empty when there is none of them.",
+            "description": "The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it, then the last handoff left in the repo; empty when there is none of them.",
             "type": "string"
           },
           "tokens": {
-            "description": "The size of the text in tokens, its bytes divided by 4 and rounded up.",
+            "description": "The size of the text without the handoff in tokens, its bytes divided by 4 and rounded up.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -1958,6 +2051,7 @@
           "text",
           "commands",
           "scan",
+          "handoff",
           "layers",
           "tokens",
           "budget"
@@ -2144,6 +2238,17 @@
           "checkout": {
             "description": "The path of the checkout on this node.",
             "type": "string"
+          },
+          "from": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Handle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The clone whose handoff it started from, or null when it started without one."
           },
           "handle": {
             "$ref": "#/components/schemas/Handle"

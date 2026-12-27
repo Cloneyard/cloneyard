@@ -512,6 +512,7 @@ fn describes_the_params_of_clone_run_by_name() {
         params,
         [
             (&json!("account"), &Value::Null),
+            (&json!("from"), &Value::Null),
             (&json!("mode"), &Value::Null),
             (&json!("project"), &json!(true)),
             (&json!("prompt"), &Value::Null),
@@ -521,12 +522,9 @@ fn describes_the_params_of_clone_run_by_name() {
 }
 
 #[test]
-fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
-    let document = document();
-    let errors = |name: &str| errors(&document, name);
-
+fn lists_the_errors_of_clone_run_with_their_codes_and_fields() {
     assert_eq!(
-        errors("clone.run"),
+        errors(&document(), "clone.run"),
         [
             (json!(1200), json!("No such project"), json!(["name"])),
             (json!(1201), json!("No such account"), json!(["name"])),
@@ -570,8 +568,31 @@ fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
                 json!("Repo has no such branch"),
                 json!(["repo", "branch"])
             ),
+            (json!(1202), json!("No such clone"), json!(["handle"])),
+            (
+                json!(1216),
+                json!("Clone has no handoff"),
+                json!(["handle"])
+            ),
+            (
+                json!(1217),
+                json!("Handoff of the clone failed"),
+                json!(["handle", "reason"])
+            ),
+            (
+                json!(1218),
+                json!("Clone is in another project"),
+                json!(["handle", "clone_project", "project"])
+            ),
         ]
     );
+}
+
+#[test]
+fn lists_the_errors_of_the_clone_methods_with_their_codes_and_fields() {
+    let document = document();
+    let errors = |name: &str| errors(&document, name);
+
     assert_eq!(
         errors("clone.show"),
         [(json!(1202), json!("No such clone"), json!(["handle"]))]

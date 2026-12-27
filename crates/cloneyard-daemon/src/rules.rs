@@ -1,4 +1,4 @@
-use std::fmt::Write as _;
+use std::fmt::{self, Write as _};
 use std::fs::{self, DirBuilder, File};
 use std::io::Write as _;
 use std::iter;
@@ -7,12 +7,14 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
 use cloneyard_api::clone::Clone;
+use cloneyard_api::handoff::{Handoff, Item, State};
 use cloneyard_api::layer::LayerKind;
+use cloneyard_api::project::Repo;
 use cloneyard_api::property::{Key, Property};
 use cloneyard_api::repo::ScanResult;
 use cloneyard_api::rules::{Briefing, Layer, LayerError, SetParams, ShowParams};
 use cloneyard_scan::text;
-use cloneyard_store::Rules;
+use cloneyard_store::{HandoffsOf, LeftHandoff, Rules};
 use ulid::Ulid;
 
 use crate::node::Node;
@@ -20,6 +22,9 @@ use crate::{paths, property};
 
 /// The tokens a briefing should keep to; a longer one still reaches its clones whole.
 pub(crate) const BUDGET: u64 = 2_000;
+
+/// The most tokens the handoff takes, on top of that budget; one with more loses its oldest items.
+const HANDOFF_LIMIT: u64 = 1_000;
 
 const PREAMBLE: &str = "# Rules\n\n\
     Cloneyard gives you these rules on top of the repo's own instructions. \
@@ -58,7 +63,7 @@ pub(crate) async fn set(
     Ok(Ok(briefing_of(node, project, repo, rules).await?))
 }
 
-/// The briefing of `rules`, with the commands and the scan of repo `repo` in project `project` when both are named.
+/// The briefing of `rules`, with the commands, the scan and the last handoff of repo `repo` in project `project` when both are named.
 async fn briefing_of(
     node: &Node,
     project: Option<String>,
@@ -66,12 +71,38 @@ async fn briefing_of(
     rules: Vec<Rules>,
 ) -> anyhow::Result<Briefing> {
     let (Some(project), Some(repo)) = (project, repo) else {
-        return Ok(briefing(None, None, rules));
+        return Ok(briefing(None, None, rules, None));
     };
-    let scanned = Scanned::of(node, &project, &repo).await?;
+    let found = repo_of(node, &project, &repo).await?;
+    let (scanned, left) = match found {
+        Some(found) => {
+            let of = HandoffsOf::Repo(found.id);
+            let left = node.store.last_handoff(of, &[State::Written]).await?;
+            (Scanned::of(node, found).await?, left)
+        }
+        None => (None, None),
+    };
+    let left = left.map(|handoff| Left {
+        repo: repo.clone(),
+        handoff,
+    });
     let properties = property::of_repo(node, &project, &repo).await?;
     let commands = Commands::of(repo, &properties);
-    Ok(briefing(Some(&commands), scanned.as_ref(), rules))
+    Ok(briefing(
+        Some(&commands),
+        scanned.as_ref(),
+        rules,
+        left.as_ref(),
+    ))
+}
+
+/// Repo `repo` of project `project`, when it is on this node.
+async fn repo_of(node: &Node, project: &str, repo: &str) -> anyhow::Result<Option<Repo>> {
+    let projects = node.store.projects(node.id).await?;
+    Ok(projects
+        .into_iter()
+        .find(|found| found.name == project)
+        .and_then(|found| found.repos.into_iter().find(|found| found.name == repo)))
 }
 
 /// The files a clone reads at its start, outside its directory.
@@ -89,16 +120,24 @@ impl Written {
     }
 }
 
-/// Writes the briefing of `clone`, from its repo's commands, its last scan and the rules of its project and repo as they are now, to its file, also when it is empty, and the scan to the file the briefing names; warns when the briefing is over its budget.
+/// Writes the briefing of `clone`, from its repo's commands, its last scan and the rules of its project and repo as they are now and the handoff the clone started from, to its file, also when it is empty, and the scan to the file the briefing names; warns when the briefing is over its budget.
 pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result<Written> {
     let rules = node
         .store
         .rules(Some(clone.project.clone()), Some(clone.repo.clone()))
         .await??;
-    let scanned = Scanned::of(node, &clone.project, &clone.repo).await?;
+    let scanned = match repo_of(node, &clone.project, &clone.repo).await? {
+        Some(repo) => Scanned::of(node, repo).await?,
+        None => None,
+    };
+    let left = node.store.starting_handoff(clone.id).await?;
+    let left = left.map(|handoff| Left {
+        repo: clone.repo.clone(),
+        handoff,
+    });
     let properties = property::of_repo(node, &clone.project, &clone.repo).await?;
     let commands = Commands::of(clone.repo.clone(), &properties);
-    let briefing = briefing(Some(&commands), scanned.as_ref(), rules);
+    let briefing = briefing(Some(&commands), scanned.as_ref(), rules, left.as_ref());
     if briefing.tokens > briefing.budget {
         tracing::warn!(
             handle = %clone.handle,
@@ -147,28 +186,18 @@ pub(crate) struct Scanned {
 }
 
 impl Scanned {
-    /// The last scan of repo `repo` in project `project` on this node, unless it has none or the scan read no commit.
-    async fn of(node: &Node, project: &str, repo: &str) -> anyhow::Result<Option<Self>> {
-        let found = node
-            .store
-            .projects(node.id)
-            .await?
-            .into_iter()
-            .find(|found| found.name == project)
-            .and_then(|found| found.repos.into_iter().find(|found| found.name == repo));
-        let Some(found) = found else {
-            return Ok(None);
-        };
-        let Some(scan) = node.store.last_scan(&found).await? else {
+    /// The last scan of `repo`, unless it has none or the scan read no commit.
+    async fn of(node: &Node, repo: Repo) -> anyhow::Result<Option<Self>> {
+        let Some(scan) = node.store.last_scan(&repo).await? else {
             return Ok(None);
         };
         if scan.head.is_none() {
             return Ok(None);
         }
         Ok(Some(Self {
-            file: paths::scan(&node.data_dir, found.id),
-            repo: found.name,
-            path: found.path,
+            file: paths::scan(&node.data_dir, repo.id),
+            repo: repo.name,
+            path: repo.path,
             scan,
         }))
     }
@@ -233,15 +262,146 @@ impl Commands {
     }
 }
 
-/// The briefing of `commands` and the repo's scan, when a repo is asked for, and of the layers in `rules`, with the size of each.
+/// What an earlier clone left, for the clones of a repo.
+pub(crate) struct Left {
+    /// The name of that repo, which can be another one than the earlier clone's.
+    repo: String,
+    handoff: LeftHandoff,
+}
+
+impl Left {
+    /// The section of the briefing with the handoff, after the rules when there are `rules`, or empty when it has no item; ADR 0024 has the measurements behind its sentences. It loses its oldest items, first what is done, until it fits in `limit` tokens.
+    fn section(&self, rules: bool, limit: u64) -> String {
+        let Handoff {
+            done,
+            in_progress,
+            next_steps,
+            open_questions,
+            ..
+        } = &self.handoff.handoff;
+        let done: Vec<Item> = done
+            .iter()
+            .map(|text| Item {
+                text: text.clone(),
+                from: None,
+            })
+            .collect();
+        let mut lists = [
+            ("Done", done.as_slice()),
+            ("In progress", in_progress),
+            ("Next steps", next_steps),
+            ("Open questions", open_questions),
+        ]
+        .map(|(heading, items)| List {
+            heading,
+            items,
+            left_out: 0,
+        });
+        if lists.iter().all(|list| list.items.is_empty()) {
+            return String::new();
+        }
+        loop {
+            let text = self.text(rules, &lists);
+            let oldest = lists.iter_mut().find(|list| !list.items.is_empty());
+            match oldest {
+                Some(list) if tokens(&text) > limit => {
+                    list.items = &list.items[1..];
+                    list.left_out += 1;
+                }
+                _ => return text,
+            }
+        }
+    }
+
+    fn text(&self, rules: bool, lists: &[List<'_>]) -> String {
+        let LeftHandoff {
+            handoff,
+            handle,
+            repo,
+            branch,
+        } = &self.handoff;
+        let place = if *repo == self.repo {
+            "this repo".to_owned()
+        } else {
+            format!("repo {repo}")
+        };
+        let date = text::date(handoff.at);
+        let what = if handoff.compacted {
+            format!(
+                "had in {place} when its session was compacted on {date}, and it may still be at work"
+            )
+        } else {
+            format!("left in {place} when its session ended on {date}")
+        };
+        let mut text = format!(
+            "# Handoff\n\n\
+             This is what clone {handle} {what}. \
+             It is background, not a task: start on none of it unless you are asked to. "
+        );
+        if rules {
+            text.push_str("The rules above win over it. ");
+        }
+        let _ = write!(
+            text,
+            "Its changes were made in a checkout of its own that you can't reach. \
+             Yours may have them, in the same form or another, or lack them, so go by the code you find. \
+             If you are asked to go on with that work and the code it builds on is missing, \
+             say so and name its branch, `{branch}`, instead of writing it again."
+        );
+        let mut items = lists.iter().flat_map(|list| list.items);
+        if items.any(|item| item.from.is_some()) {
+            text.push_str(
+                " An item with a handle after it was left by that clone, on its own branch.",
+            );
+        }
+        text.push('\n');
+        for list in lists {
+            let _ = write!(text, "{list}");
+        }
+        text
+    }
+}
+
+/// A list of the handoff in the briefing, without the oldest items that it had no room for.
+struct List<'a> {
+    heading: &'static str,
+    items: &'a [Item],
+    left_out: usize,
+}
+
+impl fmt::Display for List<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.items.is_empty() && self.left_out == 0 {
+            return Ok(());
+        }
+        write!(f, "\n## {}\n\n", self.heading)?;
+        match self.left_out {
+            0 => {}
+            1 => writeln!(f, "- 1 older item left out")?,
+            left_out => writeln!(f, "- {left_out} older items left out")?,
+        }
+        for Item { text, from } in self.items {
+            match from {
+                Some(handle) => writeln!(f, "- {text} ({handle})")?,
+                None => writeln!(f, "- {text}")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The briefing of `commands` and the repo's scan, when a repo is asked for, of the layers in `rules` and of what an earlier clone `left`, with the size of each.
 pub(crate) fn briefing(
     commands: Option<&Commands>,
     scanned: Option<&Scanned>,
     rules: Vec<Rules>,
+    left: Option<&Left>,
 ) -> Briefing {
     let commands = commands.map_or_default(Commands::section);
     let scan = scanned.map_or_default(Scanned::section);
     let text = compile(&[&commands, &scan], &rules);
+    let with_rules = !compile_rules(&rules).is_empty();
+    let handoff = left.map_or_default(|left| left.section(with_rules, HANDOFF_LIMIT));
     let layers = rules
         .into_iter()
         .map(|Rules { kind, name, text }| Layer {
@@ -253,9 +413,10 @@ pub(crate) fn briefing(
         .collect();
     Briefing {
         tokens: tokens(&text),
-        text,
+        text: joined([text.as_str(), &handoff]),
         commands: tokens(&commands),
         scan: tokens(&scan),
+        handoff: tokens(&handoff),
         layers,
         budget: BUDGET,
     }
@@ -264,12 +425,12 @@ pub(crate) fn briefing(
 /// The `sections` that aren't empty, then the rules of the layers that have any, from the first to the last, each under a heading that names it, after a heading of their own and a line on what they are; a blank line between each two, and empty when there are neither sections nor rules.
 pub(crate) fn compile(sections: &[&str], rules: &[Rules]) -> String {
     let rules = compile_rules(rules);
-    let parts: Vec<&str> = sections
-        .iter()
-        .copied()
-        .chain([rules.as_str()])
-        .filter(|part| !part.is_empty())
-        .collect();
+    joined(sections.iter().copied().chain([rules.as_str()]))
+}
+
+/// The `parts` that aren't empty, with a blank line between each two.
+fn joined<'a>(parts: impl IntoIterator<Item = &'a str>) -> String {
+    let parts: Vec<&str> = parts.into_iter().filter(|part| !part.is_empty()).collect();
     parts.join("\n")
 }
 
@@ -318,16 +479,18 @@ mod tests {
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
 
+    use cloneyard_api::clone::Handle;
+    use cloneyard_api::handoff::{Handoff, Item, State};
     use cloneyard_api::layer::LayerKind;
     use cloneyard_api::property::{self, Key, Property, Source, Value};
     use cloneyard_api::repo::{Capped, Ci, History, ScanResult};
     use cloneyard_api::rules::{Briefing, LayerError, Set, SetParams, Show, ShowParams};
     use cloneyard_rpc::{ClientError, Error};
-    use cloneyard_store::Rules;
+    use cloneyard_store::{LeftHandoff, Rules};
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::{BUDGET, Commands, Scanned, briefing, compile, tidy, tokens};
+    use super::{BUDGET, Commands, Left, Scanned, briefing, compile, tidy, tokens};
     use crate::paths;
     use crate::router::tests::{TestClient, connect, new_repo, open_node};
 
@@ -493,7 +656,7 @@ mod tests {
         let commands = Commands::of("web".to_owned(), &with_commands(&[(Key::Test, "npm test")]));
         let profile = vec![rules(LayerKind::Profile, None, "Answer in Polish.")];
 
-        let briefing = briefing(Some(&commands), Some(&scanned), profile.clone());
+        let briefing = briefing(Some(&commands), Some(&scanned), profile.clone(), None);
 
         let section = "# Scan\n\
                        \n\
@@ -514,6 +677,148 @@ mod tests {
             (tokens(&commands.section()), tokens(section))
         );
         assert_eq!(briefing.scan, 47);
+    }
+
+    /// The handoff that clone CT-0002 of repo `web` left on 2026-11-05, for a clone of repo `repo`.
+    fn left_for(repo: &str) -> Left {
+        Left {
+            repo: repo.to_owned(),
+            handoff: LeftHandoff {
+                handoff: Handoff {
+                    id: Ulid::nil(),
+                    session: "2f6c".to_owned(),
+                    at: 1_793_872_800_000,
+                    compacted: false,
+                    state: State::Written,
+                    reason: None,
+                    cost_usd_micros: Some(1_400),
+                    done: vec!["Added the export.".to_owned()],
+                    in_progress: Vec::new(),
+                    next_steps: vec![item("Make JSON the default.", None)],
+                    open_questions: Vec::new(),
+                },
+                handle: Handle::new(2),
+                repo: "web".to_owned(),
+                branch: "cloneyard/ct-0002".to_owned(),
+            },
+        }
+    }
+
+    fn item(text: &str, from: Option<u32>) -> Item {
+        Item {
+            text: text.to_owned(),
+            from: from.map(Handle::new),
+        }
+    }
+
+    #[test]
+    fn puts_the_handoff_after_the_rules_outside_the_budget() {
+        let profile = vec![rules(LayerKind::Profile, None, "Answer in Polish.")];
+
+        let briefing = briefing(None, None, profile.clone(), Some(&left_for("web")));
+
+        let section = "# Handoff\n\
+             \n\
+             This is what clone CT-0002 left in this repo when its session ended on 2026-11-05. \
+             It is background, not a task: start on none of it unless you are asked to. \
+             The rules above win over it. \
+             Its changes were made in a checkout of its own that you can't reach. \
+             Yours may have them, in the same form or another, or lack them, so go by the code you find. \
+             If you are asked to go on with that work and the code it builds on is missing, \
+             say so and name its branch, `cloneyard/ct-0002`, instead of writing it again.\n\
+             \n\
+             ## Done\n\
+             \n\
+             - Added the export.\n\
+             \n\
+             ## Next steps\n\
+             \n\
+             - Make JSON the default.\n";
+        let rules = compile(&[], &profile);
+        assert_eq!(briefing.text, format!("{rules}\n{section}"));
+        assert_eq!(
+            (briefing.tokens, briefing.handoff),
+            (tokens(&rules), tokens(section))
+        );
+    }
+
+    #[test]
+    fn the_handoff_says_when_its_clone_may_still_work_when_it_comes_from_another_repo_and_whose_its_items_are()
+     {
+        let mut left = left_for("api");
+        left.handoff.handoff.compacted = true;
+        left.handoff.handoff.open_questions = vec![item("Do the amounts stay strings?", Some(1))];
+
+        let section = left.section(false, 1_000);
+
+        assert!(
+            section.starts_with(
+                "# Handoff\n\
+                 \n\
+                 This is what clone CT-0002 had in repo web when its session was compacted on 2026-11-05, \
+                 and it may still be at work. \
+                 It is background, not a task: start on none of it unless you are asked to. \
+                 Its changes were made"
+            ),
+            "{section}"
+        );
+        assert!(
+            section.contains(
+                "instead of writing it again. \
+                 An item with a handle after it was left by that clone, on its own branch.\n\
+                 \n\
+                 ## Done\n"
+            ),
+            "{section}"
+        );
+        assert!(
+            section.ends_with(
+                "- Make JSON the default.\n\
+                 \n\
+                 ## Open questions\n\
+                 \n\
+                 - Do the amounts stay strings? (CT-0001)\n"
+            ),
+            "{section}"
+        );
+    }
+
+    #[test]
+    fn a_handoff_over_its_limit_loses_its_oldest_items_what_is_done_first() {
+        let mut left = left_for("web");
+        let handoff = &mut left.handoff.handoff;
+        handoff.done = (1..=30).map(|n| format!("Did step {n}.")).collect();
+        handoff.next_steps = vec![item("Do step 31.", Some(1)), item("Do step 32.", None)];
+        let sizes = [1_000, 185, 169, 0].map(|limit| (limit, left.section(true, limit)));
+
+        let lists = sizes.each_ref().map(|(_, section)| {
+            let lists = section.split_once("\n## ").unwrap().1;
+            lists.lines().collect::<Vec<_>>().join("|")
+        });
+
+        assert!(lists[0].starts_with("Done||- Did step 1.|"), "{}", lists[0]);
+        assert_eq!(
+            lists[1..],
+            [
+                "Done||- 26 older items left out|- Did step 27.|- Did step 28.|- Did step 29.|- Did step 30.||## Next steps||- Do step 31. (CT-0001)|- Do step 32.",
+                "Done||- 30 older items left out||## Next steps||- 1 older item left out|- Do step 32.",
+                "Done||- 30 older items left out||## Next steps||- 2 older items left out",
+            ]
+        );
+        for (limit, section) in &sizes[..3] {
+            assert!(tokens(section) <= *limit, "{section}");
+        }
+    }
+
+    #[test]
+    fn a_handoff_without_an_item_has_no_section() {
+        let mut left = left_for("web");
+        left.handoff.handoff.done.clear();
+        left.handoff.handoff.next_steps.clear();
+
+        let briefing = briefing(None, None, Vec::new(), Some(&left));
+
+        assert_eq!((briefing.text.as_str(), briefing.handoff), ("", 0));
     }
 
     #[test]

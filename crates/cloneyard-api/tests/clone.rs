@@ -338,6 +338,52 @@ fn the_errors_of_clone_run_from_a_projects_properties_name_the_property() {
 }
 
 #[test]
+fn each_error_of_clone_run_from_a_handoff_has_its_own_code_and_says_why_the_clone_has_none() {
+    let handle = Handle::new(1);
+    let errors = [
+        RunError::UnknownClone { handle },
+        RunError::NoHandoff { handle },
+        RunError::HandoffFailed {
+            handle,
+            reason: "Not logged in".to_owned(),
+        },
+        RunError::OtherProject {
+            handle,
+            clone_project: "crm".to_owned(),
+            project: "app".to_owned(),
+        },
+    ];
+
+    let encoded = errors.map(|error| {
+        let (code, data) = error.encode().unwrap();
+        (code.code, error.to_string(), data)
+    });
+
+    assert_eq!(
+        encoded,
+        [
+            (1202, "no clone CT-0001", json!({"handle": "CT-0001"})),
+            (
+                1216,
+                "clone CT-0001 has no handoff; it gets one when its session ends or compacts",
+                json!({"handle": "CT-0001"})
+            ),
+            (
+                1217,
+                "the handoff of clone CT-0001 failed: Not logged in",
+                json!({"handle": "CT-0001", "reason": "Not logged in"})
+            ),
+            (
+                1218,
+                "clone CT-0001 is in project crm, not app",
+                json!({"handle": "CT-0001", "clone_project": "crm", "project": "app"})
+            ),
+        ]
+        .map(|(code, message, data)| (code, message.to_owned(), data))
+    );
+}
+
+#[test]
 fn a_clone_is_in_a_turn_while_working_or_blocked_and_has_ended_once_stopped_or_done() {
     let states = [
         State::Working,
@@ -381,6 +427,7 @@ fn a_clone_goes_on_the_wire_with_its_handle_mode_and_state_as_text() {
         branch: "cloneyard/ct-0001".to_owned(),
         checkout: "/data/clones/x/checkout".to_owned(),
         unsandboxed: false,
+        from: Some(Handle::new(7)),
         sessions: vec![Session {
             id: session,
             provider_id: "2f6c".to_owned(),
@@ -412,6 +459,7 @@ fn a_clone_goes_on_the_wire_with_its_handle_mode_and_state_as_text() {
             "branch": "cloneyard/ct-0001",
             "checkout": "/data/clones/x/checkout",
             "unsandboxed": false,
+            "from": "CT-0007",
             "sessions": [{"id": session.to_string(), "provider_id": "2f6c", "usage": usage_json}],
             "usage": usage_json,
         })
@@ -457,11 +505,14 @@ fn run_params_take_a_headless_clone_without_a_mode_and_an_interactive_one_withou
 }
 
 #[test]
-fn run_params_take_no_account_for_the_default_one() {
+fn run_params_take_no_account_for_the_default_one_and_no_clone_for_the_repos_last_handoff() {
     let params: RunParams =
         serde_json::from_value(json!({"project": "app", "prompt": "Hi"})).unwrap();
+    let from: RunParams =
+        serde_json::from_value(json!({"project": "app", "from": "CT-0001"})).unwrap();
 
-    assert_eq!(params.account, None);
+    assert_eq!((params.account, params.from), (None, None));
+    assert_eq!(from.from, Some(Handle::new(1)));
 }
 
 #[test]

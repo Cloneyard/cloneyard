@@ -33,7 +33,7 @@ use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::rules::Written;
 use crate::sandbox::{self, Sandboxing};
-use crate::{adoption, paths, property, rules, scope, spool};
+use crate::{adoption, handoff, paths, property, rules, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -47,7 +47,7 @@ const HOLDER_START: Duration = Duration::from_secs(10);
 /// How often the daemon looks whether a holder greets.
 const HOLDER_POLL: Duration = Duration::from_millis(10);
 
-/// Records a `working` clone on the account named or the project's default one, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
+/// Records a `working` clone on the account named or the project's default one, with the handoff it starts from, makes its checkout and starts it; a clone whose checkout or start fails ends `error`, with the reason.
 pub(crate) async fn run(
     node: &Arc<Node>,
     params: RunParams,
@@ -58,6 +58,7 @@ pub(crate) async fn run(
         account,
         mode,
         prompt,
+        from,
     } = params;
     if mode == Mode::Headless && prompt.is_none() {
         return Ok(Err(RunError::NoPrompt { mode }));
@@ -80,6 +81,10 @@ pub(crate) async fn run(
         .dir
         .as_deref()
         .with_context(|| format!("account {} has no directory on this node", account.name))?;
+    let handoff = match handoff::choose(node, &project, &repo, from, handoff::WAIT).await? {
+        Ok(handoff) => handoff,
+        Err(error) => return Ok(Err(error)),
+    };
     let id = Ulid::generate();
     let _exclusive = node.processes.exclusive(id).await;
     let checkout = node
@@ -105,7 +110,7 @@ pub(crate) async fn run(
                 checkout,
                 session: session_id.to_string(),
                 unsandboxed: node.sandboxing == Sandboxing::Off,
-                handoff: None,
+                handoff,
             },
             |handle| format!("cloneyard/{}", handle.to_string().to_lowercase()),
         )
@@ -892,6 +897,7 @@ mod tests {
             account: Some(account.to_owned()),
             mode: Mode::Headless,
             prompt: Some("Say pong".to_owned()),
+            from: None,
         }
     }
 

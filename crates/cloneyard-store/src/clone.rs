@@ -353,7 +353,9 @@ fn read(
 ) -> anyhow::Result<Vec<Clone>> {
     let mut statement = connection.prepare(&format!(
         "SELECT clone.id, clone.handle, project.name, account.name, clone.mode, clone.state, \
-         clone.reason, clone.branch, clone.checkout, clone.unsandboxed, repo.name FROM clone \
+         clone.reason, clone.branch, clone.checkout, clone.unsandboxed, repo.name, \
+         (SELECT left_by.handle FROM handoff JOIN clone AS left_by ON left_by.id = handoff.clone_id \
+         WHERE handoff.id = clone.handoff_id) FROM clone \
          JOIN project ON project.id = clone.project_id \
          JOIN repo ON repo.id = clone.repo_id \
          JOIN account ON account.id = clone.account_id \
@@ -372,6 +374,7 @@ fn read(
             row.get::<_, String>(8)?,
             row.get::<_, bool>(9)?,
             row.get::<_, String>(10)?,
+            row.get::<_, Option<u32>>(11)?,
         ))
     })?;
     let mut sessions = connection.prepare(
@@ -396,6 +399,7 @@ fn read(
             checkout,
             unsandboxed,
             repo,
+            from,
         ) = row?;
         let sessions: Vec<Session> = sessions
             .query_map([&id], |row| {
@@ -433,6 +437,7 @@ fn read(
             branch,
             checkout,
             unsandboxed,
+            from: from.map(Handle::new),
             sessions,
             usage,
         })

@@ -1785,6 +1785,107 @@ fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
 }
 
 #[test]
+fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after_the_rules() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    set_rules(&node, &[], "Answer in Polish.");
+    let first = run(&node, "Say pong");
+    stop_when_idle(&node, "CT-0001");
+
+    let mut second = node
+        .cy("clone")
+        .args(["run", "--project", "app", "--account", "personal", "Go on"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    recorded(&node, "handoff", "pid");
+    // Long enough for a run that doesn't wait.
+    thread::sleep(Duration::from_millis(300));
+    let ended = second.try_wait().unwrap();
+    let waiting = clones(&node);
+    fs::remove_file(hold).unwrap();
+    let second = second.wait_with_output().unwrap();
+
+    assert_eq!((ended, waiting.lines().count()), (None, 1), "{waiting}");
+    assert_eq!(String::from_utf8(first.stderr).unwrap(), "");
+    assert_eq!(stdout_of_success(&second), "CT-0002\n");
+    assert_eq!(
+        String::from_utf8(second.stderr).unwrap(),
+        "starts from the handoff of CT-0001\n"
+    );
+    let briefing = fs::read_to_string(briefing_of(&node, "CT-0002")).unwrap();
+    let (rules, handoff) = briefing.split_once("\n# Handoff\n\n").unwrap();
+    assert!(rules.ends_with("\nAnswer in Polish.\n"), "{briefing}");
+    assert!(
+        handoff.starts_with("This is what clone CT-0001 left in this repo when its session ended")
+            && handoff.contains("name its branch, `cloneyard/ct-0001`")
+            && handoff.ends_with("\n## Done\n\n- Said pong.\n\n## Next steps\n\n- Say ping.\n"),
+        "{briefing}"
+    );
+    assert_eq!(field(&show(&node, "CT-0002"), "from"), "CT-0001");
+    let shown = node
+        .cy("rules")
+        .args(["show", "--project", "app", "--repo", "app"])
+        .output()
+        .unwrap();
+    let shown = stdout_of_success(&shown);
+    let tokens = (briefing.len() - rules.len() - 1).div_ceil(4);
+    assert!(
+        shown.starts_with(&briefing) && shown.ends_with(&format!("\nhandoff   {tokens} tokens\n")),
+        "{shown}"
+    );
+}
+
+#[test]
+fn a_resumed_clone_keeps_the_handoff_it_started_from_while_the_next_one_gets_the_newer_one() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!("{HAND_OFF}\n{HOOK}\n{END_SESSION}\n{ANSWER_EACH}"),
+    );
+    hand_off(&node, "Said pong.", "Say ping.");
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    stdout_of_success(&run(&node, "Say bye"));
+    let briefing = briefing_of(&node, "CT-0002");
+    let started_with = fs::read_to_string(&briefing).unwrap();
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0002"), "state") == "idle"
+    });
+    hand_off(&node, "Said bye.", "Say hello.");
+
+    daemon.terminate();
+    let _daemon = start_daemon(&node);
+    let left = handoff_of(&node, "CT-0002");
+    fs::remove_file(&briefing).unwrap();
+    stdout_of_success(&send(&node, "CT-0002", "And again"));
+    let third = run(&node, "Go on");
+
+    assert!(
+        started_with.contains("This is what clone CT-0001 left"),
+        "{started_with}"
+    );
+    assert_eq!(fs::read_to_string(&briefing).unwrap(), started_with);
+    assert_eq!(
+        left[1..],
+        [
+            ("done", "Said bye."),
+            ("next", "Say ping. (CT-0001)"),
+            ("next", "Say hello."),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    );
+    assert_eq!(
+        String::from_utf8(third.stderr).unwrap(),
+        "starts from the handoff of CT-0002\n"
+    );
+}
+
+#[test]
 fn a_fifo_that_a_clone_plants_in_its_spool_stops_neither_the_events_of_another_one_nor_the_daemon()
 {
     let (node, _repo, daemon) = node_with_project_and_account();
