@@ -61,5 +61,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The terminal states of an interactive clone no longer land in another directory when a link takes the place of its spool.
 - A FIFO or a link in place of an account's `.claude.json` no longer hangs the daemon or has it copy another file there: the clone doesn't start and the error names the file.
 - A temporary file left next to an account's `.claude.json` no longer keeps the account's clones from starting.
+- What a clone writes to `objects/info/alternates` in its checkout no longer changes what it can read, and a FIFO there no longer hangs the daemon.
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
