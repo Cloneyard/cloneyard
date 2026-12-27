@@ -7,7 +7,7 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use rustix::termios::LocalModes;
@@ -2862,10 +2862,12 @@ fn exit_in_an_interactive_clone_leaves_it_done() {
 /// `cy attach` on a PTY of its own, with all it printed so far.
 struct Terminal {
     pty: Arc<pty_process::blocking::Pty>,
-    /// Kept open, so the settings of the terminal outlive `cy attach`.
-    pts: pty_process::blocking::Pts,
+    /// Kept open until `ended`, so the settings of the terminal outlive `cy attach`.
+    pts: Option<pty_process::blocking::Pts>,
     child: Child,
     printed: Arc<Mutex<Vec<u8>>>,
+    /// Reads until `cy attach` and `pts` have closed the terminal.
+    reader: JoinHandle<()>,
 }
 
 impl Terminal {
@@ -2879,7 +2881,7 @@ impl Terminal {
             .unwrap();
         let pty = Arc::new(pty);
         let printed = Arc::new(Mutex::new(Vec::new()));
-        thread::spawn({
+        let reader = thread::spawn({
             let pty = Arc::clone(&pty);
             let printed = Arc::clone(&printed);
             move || {
@@ -2891,9 +2893,10 @@ impl Terminal {
         });
         Self {
             pty,
-            pts,
+            pts: Some(pts),
             child,
             printed,
+            reader,
         }
     }
 
@@ -2922,10 +2925,12 @@ impl Terminal {
             status = self.child.try_wait().unwrap();
             status.is_some()
         });
-        wait_until("the last line of cy attach", || {
-            self.printed().ends_with('\n')
+        let pts = self.pts.take().unwrap();
+        let modes = rustix::termios::tcgetattr(&pts).unwrap().local_modes;
+        drop(pts);
+        wait_until("the end of what cy attach printed", || {
+            self.reader.is_finished()
         });
-        let modes = rustix::termios::tcgetattr(&self.pts).unwrap().local_modes;
         let cooked = modes.contains(LocalModes::ICANON | LocalModes::ECHO | LocalModes::ISIG);
         (status.unwrap(), self.printed(), cooked)
     }

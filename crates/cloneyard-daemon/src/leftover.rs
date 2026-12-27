@@ -203,7 +203,10 @@ mod tests {
     {
         let dir = TempDir::new().unwrap();
         let records = dir.path().join("processes");
-        let mut child = sh(&dir, "sleep 1000 & echo $! > \"$DIR/child\"; wait");
+        let mut child = sh(
+            &dir,
+            "sleep 1000 & echo $! > \"$DIR/pid\"; mv \"$DIR/pid\" \"$DIR/child\"; wait",
+        );
         wait_for(&dir.path().join("child")).await;
         let grandchild = fs::read_to_string(dir.path().join("child")).unwrap();
         let clone = Ulid::generate();

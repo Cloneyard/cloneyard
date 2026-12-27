@@ -278,3 +278,26 @@ fn repo_scan_of_a_url_removes_the_clone_when_ctrl_c_stops_it() {
     );
     assert_eq!(entries(&tmp), Vec::<String>::new());
 }
+
+#[test]
+fn repo_scan_of_a_url_says_that_it_was_interrupted_when_ctrl_c_has_ended_git_first() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let origin = node.home.path().join("origin");
+    committed_repo(&origin, &[]);
+    fake_ssh(&node, &origin, "kill -INT $PPID");
+    let tmp = temporary_dir(&node);
+
+    let output = node
+        .cy("repo")
+        .args(["scan", "ssh://git@example.com/acme/app.git"])
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+
+    assert_eq!(
+        stderr_of_failure(&output).lines().last().unwrap(),
+        "error: interrupted, so ssh://git@example.com/acme/app.git was not scanned"
+    );
+    assert_eq!(entries(&tmp), Vec::<String>::new());
+}
