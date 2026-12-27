@@ -1,8 +1,7 @@
 //! Claude Code's own settings of an account, in `.claude.json` in its config directory.
 
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{Read as _, Write as _};
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -11,7 +10,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use serde_json::{Map, Value};
 
-/// Held while this process changes a `.claude.json`, so two changes don't race for the same temporary file.
+/// Held while this process changes a `.claude.json`, so no change is lost to another one that read the file before it.
 static CHANGING: Mutex<()> = Mutex::new(());
 
 /// The most bytes a `.claude.json` may have.
@@ -72,16 +71,16 @@ fn change(
     };
     edit(&mut config, &path)?;
     let json = serde_json::to_vec_pretty(&config)?;
-    // A new file, as a clone can write the account's directory and put a link in its place.
-    let temporary = dir.join(".claude.json.cloneyard");
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&temporary)
-        .and_then(|mut file| file.write_all(&json))
-        .with_context(|| format!("cannot write {}", temporary.display()))?;
-    fs::rename(&temporary, &path).with_context(|| format!("cannot write {}", path.display()))
+    // Under a random name, as a clone can write the account's directory and leave anything at a name it knows.
+    tempfile::Builder::new()
+        .prefix(".claude.json.cloneyard-")
+        .tempfile_in(dir)
+        .and_then(|mut temporary| {
+            temporary.write_all(&json)?;
+            temporary.persist(&path)?;
+            Ok(())
+        })
+        .with_context(|| format!("cannot write {}", path.display()))
 }
 
 /// What the regular file at `path` holds, or `None` when it is missing; a clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
@@ -242,20 +241,46 @@ mod tests {
     }
 
     #[test]
-    fn a_change_refuses_to_write_through_a_file_in_place_of_its_temporary_one() {
+    fn a_change_passes_by_what_was_left_as_a_temporary_file() {
         let dir = TempDir::new().unwrap();
-        let temporary = dir.path().join(".claude.json.cloneyard");
-        fs::write(&temporary, "planted").unwrap();
+        let elsewhere = dir.path().join("elsewhere");
+        fs::write(&elsewhere, "mine").unwrap();
+        symlink(&elsewhere, dir.path().join(".claude.json.cloneyard")).unwrap();
+        fs::write(dir.path().join(".claude.json.cloneyard-a1b2c3"), "{").unwrap();
 
-        let error = trust(dir.path(), "/c").unwrap_err();
+        skip_onboarding(dir.path()).unwrap();
+        trust(dir.path(), "/c").unwrap();
 
         assert_eq!(
-            format!("{error:#}"),
-            format!(
-                "cannot write {}: File exists (os error 17)",
-                temporary.display()
-            )
+            config(&dir),
+            json!({
+                "hasCompletedOnboarding": true,
+                "projects": {"/c": {"hasTrustDialogAccepted": true}},
+            })
         );
-        assert_eq!(fs::read_to_string(&temporary).unwrap(), "planted");
+        assert_eq!(fs::read_to_string(&elsewhere).unwrap(), "mine");
+        assert_eq!(
+            names(dir.path()),
+            [
+                ".claude.json",
+                ".claude.json.cloneyard",
+                ".claude.json.cloneyard-a1b2c3",
+                "elsewhere",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_names_the_file_it_cannot_write() {
+        let dir = TempDir::new().unwrap();
+        let missing = dir.path().join("missing");
+
+        let error = format!("{:#}", trust(&missing, "/c").unwrap_err());
+
+        let expected = format!(
+            "cannot write {}: No such file or directory (os error 2)",
+            missing.join(".claude.json").display()
+        );
+        assert!(error.starts_with(&expected), "{error}");
     }
 }
