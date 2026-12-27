@@ -13,7 +13,7 @@ Everything except:
 - the data directory, apart from the clone's own directory, its account's and its [briefing](/cloneyard/rules#what-a-clone-gets)
 - every account's directory and every repo on the node, apart from the objects of its own repo, which its checkout reads, and the `cy` binary, which its hooks run
 
-Reading your repo's `.env` fails with `Permission denied`. A clone can still list the names of files in a hidden directory, but not open them.
+Reading your repo's `.env` fails with `Permission denied`. A clone can still list the names of files in a hidden directory, but not open them. Cloneyard finds the objects from the repo itself at every start of the clone, so nothing the clone writes in its checkout widens what it reads.
 
 A clone can't sign without your keys, so Cloneyard sets `commit.gpgsign` and `tag.gpgsign` to `false` in its environment: its commits and tags are unsigned, also when your git config signs them.
 
