@@ -85,6 +85,7 @@ pub(crate) async fn enter(
         .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
     provider::inside_sandbox(&mut claude);
     use_caches(&mut claude, &node.data_dir);
+    sign_nothing(&mut claude, env::var("GIT_CONFIG_COUNT").ok().as_deref());
     cloneyard_sandbox::command(Path::new(ENTER), &policy, claude.as_std())
         .map(Command::from)
         .map_err(|error| format!("cannot start claude: {error}"))
@@ -191,6 +192,19 @@ fn use_caches(command: &mut Command, data_dir: &Path) {
         .env("GOMODCACHE", caches.join("go-mod"));
 }
 
+/// Turns off the signing of commits and tags for git in `command`, as the sandbox hides the keys, after the `inherited` count of `GIT_CONFIG_*` entries.
+fn sign_nothing(command: &mut Command, inherited: Option<&str>) {
+    let inherited = inherited.map_or(0, |count| count.parse::<u16>().unwrap_or(0));
+    let mut count = usize::from(inherited);
+    for key in ["commit.gpgsign", "tag.gpgsign"] {
+        command
+            .env(format!("GIT_CONFIG_KEY_{count}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{count}"), "false");
+        count += 1;
+    }
+    command.env("GIT_CONFIG_COUNT", count.to_string());
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -198,8 +212,9 @@ mod tests {
 
     use cloneyard_api::account::Provider;
     use tempfile::TempDir;
+    use tokio::process::Command;
 
-    use super::{borrowed_objects, paths};
+    use super::{borrowed_objects, paths, sign_nothing};
     use crate::router::tests::{new_repo, open_node};
 
     #[tokio::test]
@@ -269,6 +284,43 @@ mod tests {
                 dir.path().join("caches"),
                 PathBuf::from("/tmp"),
                 PathBuf::from("/dev"),
+            ]
+        );
+    }
+
+    #[test]
+    fn signing_is_off_after_the_git_config_that_the_environment_already_has() {
+        let [alone, after_two] = [None, Some("2")].map(|inherited| {
+            let mut command = Command::new("claude");
+            sign_nothing(&mut command, inherited);
+            command
+                .as_std()
+                .get_envs()
+                .map(|(name, value)| {
+                    let [name, value] = [name, value.unwrap()].map(|part| part.to_str().unwrap());
+                    format!("{name}={value}")
+                })
+                .collect::<Vec<_>>()
+        });
+
+        assert_eq!(
+            alone,
+            [
+                "GIT_CONFIG_COUNT=2",
+                "GIT_CONFIG_KEY_0=commit.gpgsign",
+                "GIT_CONFIG_KEY_1=tag.gpgsign",
+                "GIT_CONFIG_VALUE_0=false",
+                "GIT_CONFIG_VALUE_1=false",
+            ]
+        );
+        assert_eq!(
+            after_two,
+            [
+                "GIT_CONFIG_COUNT=4",
+                "GIT_CONFIG_KEY_2=commit.gpgsign",
+                "GIT_CONFIG_KEY_3=tag.gpgsign",
+                "GIT_CONFIG_VALUE_2=false",
+                "GIT_CONFIG_VALUE_3=false",
             ]
         );
     }
