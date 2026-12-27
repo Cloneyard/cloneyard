@@ -186,6 +186,44 @@ fn git(dir: &Path, args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
+/// Commits and tags `v1`, and records as `commit` what git printed and its exit status.
+const COMMIT_AND_TAG: &str = r#"{
+    git commit --quiet --allow-empty -m 'by the clone' && git tag -a v1 -m v1
+    echo $?
+} > "$out/commit" 2>&1"#;
+
+/// Has the global git config of the node's home sign commits and tags with a fake `gpg` that reads its key in `~/.gnupg`.
+fn sign_with_a_key_in_home(node: &Node) {
+    let home = node.home.path();
+    fs::create_dir(home.join(".gnupg")).unwrap();
+    fs::write(home.join(".gnupg/key"), "key\n").unwrap();
+    let gpg = home.join("bin/gpg");
+    fs::write(
+        &gpg,
+        r#"#!/bin/sh
+cat "$HOME/.gnupg/key" > /dev/null || exit 2
+cat > /dev/null
+printf '\n[GNUPG:] SIG_CREATED \n' >&2
+printf -- '-----BEGIN PGP SIGNATURE-----\n\nfake\n-----END PGP SIGNATURE-----\n'
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(&gpg, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(
+        home.join(".gitconfig"),
+        "[user]\nname = Clone\nemail = clone@example.com\n\
+         [commit]\ngpgsign = true\n[tag]\ngpgsign = true\n",
+    )
+    .unwrap();
+}
+
+/// Whether the last commit and the tag `v1` in `checkout` carry a signature.
+fn signed(checkout: &Path) -> [bool; 2] {
+    [["commit", "HEAD"], ["tag", "v1"]].map(|[kind, name]| {
+        git(checkout, &["cat-file", kind, name]).contains("BEGIN PGP SIGNATURE")
+    })
+}
+
 /// Replaces the fake `claude` with one that runs `body` for `claude -p`, with `$session` set to its `--session-id` or the session it resumes.
 fn fake_headless(node: &Node, body: &str) {
     let claude = node.home.path().join("bin/claude");
@@ -1398,6 +1436,52 @@ fn with_unsandboxed_in_node_toml_a_clone_runs_in_its_trusted_checkout_without_th
     assert!(node.home.path().join("outside").exists());
     assert_eq!(field(&shown, "sandbox"), "off");
     assert!(trusts(&config, &field(&shown, "checkout")));
+}
+
+#[test]
+fn a_clone_commits_and_tags_unsigned_when_the_global_git_config_signs() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    sign_with_a_key_in_home(&node);
+    fake_headless(&node, &format!("{RECORD}\n{COMMIT_AND_TAG}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Commit something"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let shown = show(&node, "CT-0001");
+    let checkout = PathBuf::from(field(&shown, "checkout"));
+    assert_eq!(recorded(&node, &field(&shown, "session"), "commit"), "0\n");
+    assert_eq!(signed(&checkout), [false, false]);
+}
+
+#[test]
+fn an_unsandboxed_clone_signs_its_commits_and_tags_when_the_global_git_config_does() {
+    let node = Node::new();
+    fake_claude(&node, LOG_IN);
+    fs::write(
+        node.home.path().join("config/cloneyard/node.toml"),
+        format!("unsandboxed = true\n{NODE_TOML}"),
+    )
+    .unwrap();
+    let repo = repo_with_commit(&node.home.path().join("app"));
+    let _daemon = start_daemon(&node);
+    stdout_of_success(&project_add(&node, &repo));
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    sign_with_a_key_in_home(&node);
+    fake_headless(&node, &format!("{RECORD}\n{COMMIT_AND_TAG}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Commit something"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000  unsandboxed",
+    );
+
+    let shown = show(&node, "CT-0001");
+    let checkout = PathBuf::from(field(&shown, "checkout"));
+    assert_eq!(recorded(&node, &field(&shown, "session"), "commit"), "0\n");
+    assert_eq!(signed(&checkout), [true, true]);
 }
 
 #[test]
