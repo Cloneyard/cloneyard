@@ -591,6 +591,51 @@ fn a_clone_whose_result_is_an_error_or_that_ends_without_one_is_error_with_the_r
 }
 
 #[test]
+fn a_line_over_16_mib_is_logged_once_and_the_result_after_it_leaves_the_clone_idle() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    drop(daemon);
+    let log = node.home.path().join("log");
+    let mut daemon = node.cy("daemon");
+    daemon
+        .env("PATH", bin_path(&node))
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(&log).unwrap());
+    let _daemon = Daemon(daemon.spawn().unwrap());
+    wait_until("the daemon to listen", || {
+        UnixStream::connect(node.socket()).is_ok()
+    });
+    let zeros = "head -c 40000000 /dev/zero; echo";
+    fake_headless(
+        &node,
+        &format!("{RECORD}\n{{ {zeros}; }} >&2\n{zeros}\n{ANSWER}"),
+    );
+
+    stdout_of_success(&run(&node, "Say pong"));
+
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    let mut skipped = Vec::new();
+    wait_until("the daemon to log both lines", || {
+        skipped = fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .filter_map(|line| Some(line.split_once("skipped a line of ")?.1.to_owned()))
+            .collect();
+        skipped.len() >= 2
+    });
+    skipped.sort_unstable();
+    assert_eq!(
+        skipped,
+        [
+            "stderr: the line is longer than 16 MiB handle=CT-0001",
+            "stdout: the line is longer than 16 MiB handle=CT-0001",
+        ]
+    );
+}
+
+#[test]
 fn clone_stop_ends_a_working_clone_with_its_children_and_refuses_one_that_is_not_working() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_headless(

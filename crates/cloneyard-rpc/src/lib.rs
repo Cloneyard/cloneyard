@@ -2,7 +2,7 @@
 
 mod client;
 mod error;
-mod frame;
+pub mod frame;
 mod message;
 mod router;
 mod server;
