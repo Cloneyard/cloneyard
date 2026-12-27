@@ -59,5 +59,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy clone show`, `cy usage tools`, the errors of `cy clone run`, `cy clone send` and `cy attach`, and the daemon's log print the texts that a clone chose without control characters.
 - A line without an end from a headless clone no longer fills the daemon's memory: the daemon skips a line over 16 MiB and logs it.
 - The terminal states of an interactive clone no longer land in another directory when a link takes the place of its spool.
+- A FIFO or a link in place of an account's `.claude.json` no longer hangs the daemon or has it copy another file there: the clone doesn't start and the error names the file.
+- A temporary file left next to an account's `.claude.json` no longer keeps the account's clones from starting.
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
