@@ -261,15 +261,15 @@ async fn pass(store: &Store, clone: Ulid, spool: &Path) {
         match take(store, clone, &dir, &name).await {
             Ok(None) => {}
             Ok(Some(reason)) => {
-                tracing::warn!(%clone, file = %path.display(), reason, "dropped a file of the spool");
+                tracing::warn!(%clone, file = ?path, reason, "dropped a file of the spool");
             }
             Err(error) => {
-                tracing::error!(%clone, file = %path.display(), error = format!("{error:#}"), "cannot record a hook event");
+                tracing::error!(%clone, file = ?path, error = format!("{error:#}"), "cannot record a hook event");
                 return;
             }
         }
         if let Err(error) = unlinkat(&dir, &name, AtFlags::empty()) {
-            tracing::warn!(%clone, file = %path.display(), %error, "cannot delete a hook event");
+            tracing::warn!(%clone, file = ?path, %error, "cannot delete a hook event");
         }
     }
 }
