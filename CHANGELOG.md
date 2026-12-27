@@ -56,5 +56,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A FIFO in a clone's spool no longer hangs the daemon, and a link there no longer makes it read or delete files elsewhere ([#70](https://github.com/Cloneyard/cloneyard/issues/70)).
 - `git commit` and `git tag` in a sandboxed clone no longer fail when your git config signs them, and leave the commit or tag unsigned ([#74](https://github.com/Cloneyard/cloneyard/issues/74)).
 - `cy repo scan` of a URL no longer reports a failed `git clone` after Ctrl+C, and says that it was interrupted.
+- `cy clone show`, `cy usage tools`, the errors of `cy clone run`, `cy clone send` and `cy attach`, and the daemon's log print the texts that a clone chose without control characters.
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master

@@ -1,6 +1,6 @@
 use std::env;
 use std::ffi::OsStr;
-use std::fs;
+use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt as _;
@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use common::{
-    LOG_IN, Node, account_add, accounts_dir, add_crm, claude_dir, fake_claude,
+    Daemon, LOG_IN, Node, account_add, accounts_dir, add_crm, claude_dir, fake_claude,
     fake_claude_with_status, project_add, repo, set_origin, stderr_of_failure, stdout_of_success,
     wait_until,
 };
@@ -225,6 +225,37 @@ fn keeps_the_database_in_home_when_xdg_data_home_is_relative() {
 
     let database = node.home.path().join(".local/share/cloneyard/cloneyard.db");
     assert!(database.exists(), "{}", database.display());
+}
+
+#[test]
+fn the_log_names_a_file_dropped_from_a_spool_without_control_characters() {
+    let node = Node::new();
+    let clone = "data/cloneyard/clones/01KDFZ00000000000000000001";
+    let spool = node.home.path().join(clone).join("spool");
+    fs::create_dir_all(&spool).unwrap();
+    fs::write(spool.join("\u{1b}]0;planted\u{7}.json"), "{}").unwrap();
+    let log = node.home.path().join("log");
+    let mut daemon = node.cy("daemon");
+    daemon
+        .stdout(Stdio::null())
+        .stderr(File::create(&log).unwrap());
+
+    let _daemon = Daemon(daemon.spawn().unwrap());
+
+    let mut dropped = String::new();
+    wait_until("the daemon to drop the file", || {
+        let logged = fs::read_to_string(&log).unwrap();
+        let line = logged
+            .lines()
+            .find(|line| line.contains("dropped a file of the spool"));
+        dropped = line.unwrap_or_default().to_owned();
+        !dropped.is_empty()
+    });
+    assert!(!dropped.contains(char::is_control), "{dropped:?}");
+    assert!(
+        dropped.contains(r"spool/\u{1b}]0;planted\u{7}.json"),
+        "{dropped:?}"
+    );
 }
 
 #[test]

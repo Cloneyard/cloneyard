@@ -3,6 +3,7 @@ use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cloneyard_api::usage::{ToolUsage, Tools, ToolsParams};
+use cloneyard_scan::text::plain;
 
 use crate::connection;
 use crate::output::{table, tokens};
@@ -98,7 +99,7 @@ fn lines(tools: &[ToolUsage]) -> Vec<String> {
             |average| format!("{} tok", tokens(average)),
         );
         vec![
-            label,
+            plain(&label),
             tool.calls.to_string(),
             average,
             tool.errors.to_string(),
@@ -194,6 +195,30 @@ mod tests {
                 "Bash(gh api …)      41   11.2k tok       6        5        0",
                 "Read(README.md)     41     980 tok       6        5        0",
                 "TodoWrite           41           -       6        5        0",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_tool_its_command_and_its_path_show_on_one_line_without_control_characters() {
+        let tools = [
+            usage("Bash", Some("\u{1b}[31mgh\u{7}"), None, None),
+            usage(
+                "Read",
+                None,
+                Some("a\nb\u{1b}]0;planted\u{7}.md"),
+                Some(980),
+            ),
+            usage("\u{1b}[2J\u{7}Task", None, None, None),
+        ];
+
+        assert_eq!(
+            lines(&tools),
+            [
+                "tool                      calls  avg result  errors  retries  denials",
+                "Bash( [31mgh …)              41           -       6        5        0",
+                "Read(a b ]0;planted .md)     41     980 tok       6        5        0",
+                "[2J Task                     41           -       6        5        0",
             ]
         );
     }

@@ -1622,6 +1622,51 @@ hook Stop
 }
 
 #[test]
+fn clone_show_prints_the_reason_the_sessions_and_the_events_without_control_characters() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+{HOOK}
+hook PreToolUse ',"tool_name":"\u001b[31mBash\u0007"'
+session='2f6c\u001b[2J\u0007'
+hook SessionStart
+printf 'boom \033]0;planted\007\033[31mred\n' >&2
+exit 3"#
+        ),
+    );
+
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let output = node.cy("clone").args(["show", "CT-0001"]).output().unwrap();
+    let printed = stdout_of_success(&output);
+    let shown = show(&node, "CT-0001");
+    let sessions: Vec<&str> = shown
+        .iter()
+        .filter(|(key, _)| key == "session")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    assert!(
+        !printed.contains(|c: char| c.is_control() && c != '\n'),
+        "{printed:?}"
+    );
+    assert_eq!(
+        field(&shown, "reason"),
+        "claude ended without a result (exit status: 3): boom ]0;planted [31mred"
+    );
+    assert_eq!(sessions[1..], ["2f6c [2J"]);
+    assert_eq!(
+        events(&node, "CT-0001"),
+        ["PreToolUse [31mBash", "SessionStart"]
+    );
+}
+
+#[test]
 fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_the_spool_empty() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));

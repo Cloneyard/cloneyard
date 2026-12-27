@@ -9,6 +9,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use cloneyard_api::clone::{Handle, Mode, State};
 use cloneyard_holder::ConnectError;
+use cloneyard_scan::text::plain;
 use cloneyard_store::Store;
 use rustix::fd::OwnedFd;
 use tokio::io::unix::AsyncFd;
@@ -118,6 +119,7 @@ pub(crate) async fn settle(
                     store.set_clone_state(clone.id, State::Done, None).await?;
                 }
                 Left::Cut(reason) => {
+                    let reason = plain(&reason);
                     if store.cut_turn(clone.id, reason.clone()).await? {
                         tracing::warn!(%handle, reason, "the turn of a clone was cut while the daemon was down");
                     }
@@ -373,5 +375,30 @@ mod tests {
             ]
         );
         assert_eq!(names(&holders), ["CT-0005.sock", "CT-0005.token"]);
+    }
+
+    #[tokio::test]
+    async fn a_start_records_the_last_line_a_holder_logged_without_control_characters() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let holders = dir.path().join("run/holders");
+        fs::create_dir_all(&holders).unwrap();
+        interactive(&node, &dir, State::Working).await;
+        fs::write(holders.join("CT-0001.token"), "t1").unwrap();
+        fs::write(
+            holders.join("CT-0001.log"),
+            "boom \u{1b}]0;planted\u{7}\u{1b}[31mred\n",
+        )
+        .unwrap();
+
+        settle(&node.store, node.id, &dir.path().join("run"), &[], &[])
+            .await
+            .unwrap();
+
+        let reason = "the holder ended without the exit code of claude: boom ]0;planted [31mred";
+        assert_eq!(
+            shown(&node, 1).await,
+            (State::Error, Some(reason.to_owned()))
+        );
     }
 }

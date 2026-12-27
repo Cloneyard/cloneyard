@@ -21,6 +21,7 @@ use cloneyard_provider_claude::{
     self as provider, Session, config, headless, interactive, telemetry,
 };
 use cloneyard_rpc::{Connection, Upgrade};
+use cloneyard_scan::text::plain;
 use cloneyard_store::NewClone;
 use rustix::process::{Pid, Signal};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
@@ -128,6 +129,7 @@ pub(crate) async fn run(
     {
         Ok(()) => Ok(Ok(clone)),
         Err(reason) => {
+            let reason = plain(&reason);
             tracing::warn!(handle = %clone.handle, reason, "clone did not start");
             node.tokens.revoke(id);
             node.store
@@ -652,6 +654,7 @@ pub(crate) async fn send(
         return Ok(Ok(started));
     }
     if let Err(reason) = resume(node, &started, Some(message)).await {
+        let reason = plain(&reason);
         tracing::warn!(%handle, reason, "clone did not start again");
         node.tokens.revoke(started.id);
         node.store
@@ -692,6 +695,7 @@ pub(crate) async fn attach(
         socket
     } else {
         if let Err(reason) = resume(node, &clone, None).await {
+            let reason = plain(&reason);
             tracing::warn!(%handle, reason, "clone did not start again");
             node.tokens.revoke(clone.id);
             node.store
@@ -824,6 +828,7 @@ mod tests {
     use crate::paths;
     use crate::router::tests::{connect, new_repo, open_node};
     use crate::sandbox::Sandboxing;
+    use crate::spool::tests::add_clone_in;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
@@ -1451,6 +1456,110 @@ mod tests {
             (kept.state, kept.reason.as_deref()),
             (State::Error, Some(reason))
         );
+    }
+
+    #[tokio::test]
+    async fn run_gives_and_keeps_the_reason_without_control_characters() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let repo = new_repo("app", "/code/\u{1b}[31mapp\u{7}");
+        node.store
+            .add_project(node.id, "app", Some(repo))
+            .await
+            .unwrap()
+            .unwrap();
+        node.store
+            .add_account(node.id, "personal", Provider::ClaudeCode, "/data/personal")
+            .await
+            .unwrap()
+            .unwrap();
+        let mut client = connect(Arc::clone(&node));
+
+        let clone = client
+            .request::<Run>(params("app", "personal"))
+            .await
+            .unwrap();
+
+        let reason = clone.reason.clone().unwrap();
+        assert!(
+            reason.starts_with(
+                "cannot create the checkout: git clone --shared --quiet -- /code/ [31mapp /"
+            ),
+            "{reason:?}"
+        );
+        assert!(!reason.contains(char::is_control), "{reason:?}");
+        assert_eq!(node.store.clones(node.id).await.unwrap(), [clone]);
+    }
+
+    /// An idle clone in `mode` whose checkout borrows its objects from a path that is relative and holds an escape sequence and a bell.
+    async fn with_escapes_in_its_alternates(dir: &TempDir, mode: Mode) -> (Arc<Node>, Clone) {
+        let node = open_node(dir).await;
+        let account = dir.path().join("personal");
+        fs::create_dir(&account).unwrap();
+        node.store
+            .add_account(
+                node.id,
+                "personal",
+                Provider::ClaudeCode,
+                account.to_str().unwrap(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let (clone, _) = add_clone_in(&node, dir.path(), "s1", mode).await;
+        let info = Path::new(&clone.checkout).join(".git/objects/info");
+        fs::create_dir_all(&info).unwrap();
+        fs::write(
+            info.join("alternates"),
+            "\u{1b}]0;planted\u{7}\u{1b}[31mred\n",
+        )
+        .unwrap();
+        node.store
+            .set_clone_state(clone.id, State::Idle, None)
+            .await
+            .unwrap();
+        (node, clone)
+    }
+
+    const PLAIN_REASON: &str =
+        "cannot sandbox the clone: ]0;planted [31mred is not an absolute path in UTF-8";
+
+    #[tokio::test]
+    async fn send_gives_and_keeps_the_reason_without_control_characters() {
+        let dir = TempDir::new().unwrap();
+        let (node, clone) = with_escapes_in_its_alternates(&dir, Mode::Headless).await;
+        let mut client = connect(Arc::clone(&node));
+
+        let sent = client
+            .request::<clone::Send>(SendParams {
+                handle: clone.handle,
+                message: "And again".to_owned(),
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(sent.reason.as_deref(), Some(PLAIN_REASON));
+        assert_eq!(node.store.clones(node.id).await.unwrap(), [sent]);
+    }
+
+    #[tokio::test]
+    async fn attach_gives_and_keeps_the_reason_without_control_characters() {
+        let dir = TempDir::new().unwrap();
+        let (node, clone) = with_escapes_in_its_alternates(&dir, Mode::Interactive).await;
+        let mut client = connect(Arc::clone(&node));
+
+        let attached = client.request::<Attach>(terminal(clone.handle)).await;
+
+        let kept = node.store.clones(node.id).await.unwrap().remove(0);
+        assert!(
+            matches!(
+                &attached,
+                Err(ClientError::Method(AttachError::NotStarted { reason, .. }))
+                    if reason == PLAIN_REASON
+            ),
+            "{attached:?}"
+        );
+        assert_eq!(kept.reason.as_deref(), Some(PLAIN_REASON));
     }
 
     #[tokio::test]
