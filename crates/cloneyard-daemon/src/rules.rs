@@ -97,7 +97,11 @@ async fn briefing_of(
 }
 
 /// Repo `repo` of project `project`, when it is on this node.
-async fn repo_of(node: &Node, project: &str, repo: &str) -> anyhow::Result<Option<Repo>> {
+pub(crate) async fn repo_of(
+    node: &Node,
+    project: &str,
+    repo: &str,
+) -> anyhow::Result<Option<Repo>> {
     let projects = node.store.projects(node.id).await?;
     Ok(projects
         .into_iter()
