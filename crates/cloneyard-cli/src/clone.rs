@@ -6,7 +6,7 @@ use cloneyard_api::clone::{
     SendParams, Show, State, Stop, Usage,
 };
 use cloneyard_api::handoff::{self, Handoff, Item};
-use cloneyard_scan::text;
+use cloneyard_scan::text::{self, plain};
 
 use crate::connection;
 use crate::output::{table, tokens};
@@ -140,6 +140,17 @@ pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
         let events = client.request::<Events>(params).await?.events;
         Ok((clone, handoff, events))
     })?;
+    let mut lines = clone_lines(clone);
+    lines.extend(handoff.map_or_default(handoff_lines));
+    lines.extend(event_lines(&events, now()));
+    for (key, value) in lines {
+        println!("{key:8}  {value}");
+    }
+    Ok(())
+}
+
+/// A line for each thing the clone is or has, two for each of its sessions.
+fn clone_lines(clone: clone::Clone) -> Vec<(&'static str, String)> {
     let mut lines = vec![
         ("handle", clone.handle.to_string()),
         ("id", clone.id.to_string()),
@@ -149,7 +160,7 @@ pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
         ("mode", clone.mode.to_string()),
         ("state", clone.state.to_string()),
     ];
-    lines.extend(clone.reason.map(|reason| ("reason", reason)));
+    lines.extend(clone.reason.map(|reason| ("reason", plain(&reason))));
     lines.push((
         "sandbox",
         if clone.unsandboxed { "off" } else { "on" }.to_owned(),
@@ -157,16 +168,11 @@ pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
     lines.push(("branch", clone.branch));
     lines.push(("checkout", clone.checkout));
     for session in clone.sessions {
-        lines.push(("session", session.provider_id));
+        lines.push(("session", plain(&session.provider_id)));
         lines.push(("usage", usage_cells(&session.usage).join("  ")));
     }
     lines.extend(clone.from.map(|from| ("from", from.to_string())));
-    lines.extend(handoff.map_or_default(handoff_lines));
-    lines.extend(event_lines(&events, now()));
-    for (key, value) in lines {
-        println!("{key:8}  {value}");
-    }
-    Ok(())
+    lines
 }
 
 /// A line on when the clone handed off, or why it didn't, and one for each item, with the clone that left it when it was an earlier one.
@@ -221,7 +227,7 @@ fn event_lines(events: &[HookEvent], now: i64) -> Vec<(&'static str, String)> {
     let labels: Vec<String> = events
         .iter()
         .map(|event| match &event.tool {
-            Some(tool) => format!("{} {tool}", event.hook),
+            Some(tool) => plain(&format!("{} {tool}", event.hook)),
             None => event.hook.clone(),
         })
         .collect();
@@ -270,11 +276,11 @@ pub(crate) fn stop(handle: Handle) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::clone::{Handle, HookEvent, Usage};
+    use cloneyard_api::clone::{self, Handle, HookEvent, Mode, Session, Usage};
     use cloneyard_api::handoff::{Handoff, Item, State};
     use ulid::Ulid;
 
-    use super::{cost, event_lines, handoff_lines, usage_cells};
+    use super::{clone_lines, cost, event_lines, handoff_lines, usage_cells};
 
     fn event(hook: &str, tool: Option<&str>, at: i64) -> HookEvent {
         HookEvent {
@@ -284,6 +290,43 @@ mod tests {
             hook: hook.to_owned(),
             tool: tool.map(str::to_owned),
         }
+    }
+
+    #[test]
+    fn a_clone_shows_its_reason_and_the_ids_of_its_sessions_without_control_characters() {
+        let clone = clone::Clone {
+            id: Ulid::generate(),
+            handle: Handle::new(1),
+            project: "app".to_owned(),
+            repo: "app".to_owned(),
+            account: "personal".to_owned(),
+            mode: Mode::Headless,
+            state: clone::State::Error,
+            reason: Some("boom \u{1b}[31mred\u{7}".to_owned()),
+            branch: "cloneyard/ct-0001".to_owned(),
+            checkout: "/data/clones/x/checkout".to_owned(),
+            unsandboxed: false,
+            from: None,
+            sessions: vec![Session {
+                id: Ulid::generate(),
+                provider_id: "2f6c\u{1b}]0;planted\u{7}\nsandbox".to_owned(),
+                usage: Usage::default(),
+            }],
+            usage: Usage::default(),
+        };
+
+        let shown: Vec<(&str, String)> = clone_lines(clone)
+            .into_iter()
+            .filter(|(key, _)| ["reason", "session"].contains(key))
+            .collect();
+
+        assert_eq!(
+            shown,
+            [
+                ("reason", "boom [31mred".to_owned()),
+                ("session", "2f6c ]0;planted sandbox".to_owned()),
+            ]
+        );
     }
 
     #[test]
@@ -310,6 +353,22 @@ mod tests {
                 "event  PostToolUse Bash  2m ago",
                 "event  Stop              0s ago",
                 "event  SessionEnd        0s ago",
+            ]
+        );
+    }
+
+    #[test]
+    fn an_event_line_shows_its_tool_without_control_characters() {
+        let events = [
+            event("PreToolUse", Some("\u{1b}[31mBash\u{7}\nevent"), 0),
+            event("Stop", None, 0),
+        ];
+
+        assert_eq!(
+            event_lines(&events, 0),
+            [
+                ("event", "PreToolUse [31mBash event  0s ago".to_owned()),
+                ("event", "Stop                       0s ago".to_owned()),
             ]
         );
     }
