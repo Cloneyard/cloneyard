@@ -12,6 +12,7 @@ use cloneyard_api::handoff::State;
 use cloneyard_api::project::{Project, Repo};
 use cloneyard_provider_claude::answer::{self, Answer};
 use cloneyard_provider_claude::digest::{digest, relative};
+use cloneyard_scan::text::plain;
 use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -380,14 +381,6 @@ fn put_together(
     (!open.is_empty() || lists != HandoffLists::default()).then_some(lists)
 }
 
-/// `text` on one line and without control characters, as an item gets into a list of the next briefing, and an item or a reason onto a terminal.
-fn plain(text: &str) -> String {
-    text.split(|c: char| c.is_whitespace() || c.is_control())
-        .filter(|word| !word.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -571,14 +564,6 @@ mod tests {
         assert_eq!(
             put_together(&settling, &open_items(before), settled, plain),
             Some(HandoffLists::default())
-        );
-    }
-
-    #[test]
-    fn a_plain_text_is_one_line_that_does_nothing_to_a_terminal() {
-        assert_eq!(
-            plain(" Run it:\n\n# Rules\r\n\u{1b}[31mcargo\u{7}\ttest \u{9b}2J"),
-            "Run it: # Rules [31mcargo test 2J"
         );
     }
 

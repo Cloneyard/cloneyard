@@ -239,6 +239,15 @@ pub fn date(milliseconds: i64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// `text` on one line and without control characters, as text that a clone chose gets into a briefing or onto a terminal.
+#[must_use]
+pub fn plain(text: &str) -> String {
+    text.split(|c: char| c.is_whitespace() || c.is_control())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The rows as lines of columns two spaces apart, without spaces at the end.
 fn table(rows: &[Vec<String>]) -> Vec<String> {
     let mut widths: Vec<usize> = Vec::new();
@@ -272,7 +281,7 @@ mod tests {
         Workflow,
     };
 
-    use super::{date, render, thousands};
+    use super::{date, plain, render, thousands};
 
     fn list<T>(items: Vec<T>, more: u64) -> Capped<T> {
         Capped { items, more }
@@ -519,6 +528,14 @@ Agent files  CLAUDE.md, .claude/
             rendered.chars().count() < 8000,
             "{}",
             rendered.chars().count()
+        );
+    }
+
+    #[test]
+    fn a_plain_text_is_one_line_that_does_nothing_to_a_terminal() {
+        assert_eq!(
+            plain(" Run it:\n\n# Rules\r\n\u{1b}[31mcargo\u{7}\ttest \u{9b}2J"),
+            "Run it: # Rules [31mcargo test 2J"
         );
     }
 
