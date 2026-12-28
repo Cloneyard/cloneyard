@@ -1160,6 +1160,435 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "decision.accept",
+      "summary": "Accepts a proposed decision, which ends the one it replaces",
+      "params": [
+        {
+          "name": "number",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/DecisionNumber"
+          }
+        },
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the decision's project, which a node with one project can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "Decision",
+        "schema": {
+          "$ref": "#/components/schemas/Decision"
+        }
+      },
+      "errors": [
+        {
+          "code": 1700,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1702,
+          "message": "No project named and not exactly one on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "description": "The names of the node's projects, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "projects"
+            ]
+          }
+        },
+        {
+          "code": 1704,
+          "message": "No such decision in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "number"
+            ]
+          }
+        },
+        {
+          "code": 1705,
+          "message": "Status of the decision doesn't allow it",
+          "data": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "description": "The decision that holds in its place, or null when none does.",
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionNumber"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "status": {
+                "$ref": "#/components/schemas/DecisionStatus"
+              }
+            },
+            "required": [
+              "number",
+              "status"
+            ]
+          }
+        },
+        {
+          "code": 1706,
+          "message": "Decision it replaces has been replaced already",
+          "data": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "description": "The one that holds in its place.",
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "replaces": {
+                "description": "The decision that both of them replace.",
+                "$ref": "#/components/schemas/DecisionNumber"
+              }
+            },
+            "required": [
+              "number",
+              "replaces",
+              "by"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "decision.reject",
+      "summary": "Rejects a proposed decision, or ends one that holds",
+      "params": [
+        {
+          "name": "number",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/DecisionNumber"
+          }
+        },
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the decision's project, which a node with one project can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "Decision",
+        "schema": {
+          "$ref": "#/components/schemas/Decision"
+        }
+      },
+      "errors": [
+        {
+          "code": 1700,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1702,
+          "message": "No project named and not exactly one on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "description": "The names of the node's projects, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "projects"
+            ]
+          }
+        },
+        {
+          "code": 1704,
+          "message": "No such decision in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "number"
+            ]
+          }
+        },
+        {
+          "code": 1705,
+          "message": "Status of the decision doesn't allow it",
+          "data": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "description": "The decision that holds in its place, or null when none does.",
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionNumber"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "status": {
+                "$ref": "#/components/schemas/DecisionStatus"
+              }
+            },
+            "required": [
+              "number",
+              "status"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "decision.supersede",
+      "summary": "Adds an accepted decision in place of another, for the same repo, and returns it",
+      "params": [
+        {
+          "name": "number",
+          "required": true,
+          "schema": {
+            "description": "The decision to replace, which is accepted or proposed.",
+            "$ref": "#/components/schemas/DecisionNumber"
+          }
+        },
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the decision's project, which a node with one project can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "description": "What was decided instead, kept as one line without control characters, of 1 to 500 characters.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Decision",
+        "schema": {
+          "$ref": "#/components/schemas/Decision"
+        }
+      },
+      "errors": [
+        {
+          "code": 1700,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1702,
+          "message": "No project named and not exactly one on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "description": "The names of the node's projects, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "projects"
+            ]
+          }
+        },
+        {
+          "code": 1703,
+          "message": "Text of a decision is blank or too long",
+          "data": {
+            "type": "object",
+            "properties": {
+              "characters": {
+                "description": "How many characters the text has, 0 for a blank one.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "limit": {
+                "description": "The most it can have.",
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "characters",
+              "limit"
+            ]
+          }
+        },
+        {
+          "code": 1704,
+          "message": "No such decision in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "number"
+            ]
+          }
+        },
+        {
+          "code": 1705,
+          "message": "Status of the decision doesn't allow it",
+          "data": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "description": "The decision that holds in its place, or null when none does.",
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/DecisionNumber"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "status": {
+                "$ref": "#/components/schemas/DecisionStatus"
+              }
+            },
+            "required": [
+              "number",
+              "status"
+            ]
+          }
+        },
+        {
+          "code": 1706,
+          "message": "Decision it replaces has been replaced already",
+          "data": {
+            "type": "object",
+            "properties": {
+              "by": {
+                "description": "The one that holds in its place.",
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "number": {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              "replaces": {
+                "description": "The decision that both of them replace.",
+                "$ref": "#/components/schemas/DecisionNumber"
+              }
+            },
+            "required": [
+              "number",
+              "replaces",
+              "by"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [

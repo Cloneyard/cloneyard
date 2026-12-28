@@ -1,6 +1,9 @@
 use anyhow::Context as _;
 use cloneyard_api::clone::Handle;
-use cloneyard_api::decision::{AddError, Decision, ListError, ListResult, Number, Status};
+use cloneyard_api::decision::{
+    AcceptError, AddError, Decision, ListError, ListResult, Number, RejectError, Status,
+    SupersedeError,
+};
 use rusqlite::{Connection, OptionalExtension as _, Params};
 use serde_json::{Value, json};
 use ulid::Ulid;
@@ -100,6 +103,149 @@ impl Store {
         .context("cannot list the decisions")
     }
 
+    /// Accepts proposed decision `number` of project `project` on node `node_id`, or of the only project when none is named, in place of the one it replaces, which becomes superseded; or writes nothing when it isn't proposed or another one holds in that place already.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written, or holds an invalid value.
+    pub async fn accept_decision(
+        &self,
+        node_id: Ulid,
+        project: Option<String>,
+        number: Number,
+    ) -> anyhow::Result<Result<Decision, AcceptError>> {
+        let accepted = self
+            .write(move |changes| {
+                let row = match find(changes, node_id, project, number)? {
+                    Ok(row) => row,
+                    Err(missing) => return Ok(Err(missing.into())),
+                };
+                if row.status != Status::Proposed {
+                    let by = holder(changes, &row.id)?;
+                    return Ok(Err(AcceptError::Settled {
+                        number,
+                        status: row.status,
+                        by: by.filter(|by| *by != number),
+                    }));
+                }
+                let ended = match &row.supersedes {
+                    Some(replaced) => match ended_by_replacing(changes, replaced)? {
+                        Ok(ended) => ended,
+                        Err(Taken { replaces, by }) => {
+                            return Ok(Err(AcceptError::Replaced {
+                                number,
+                                replaces,
+                                by,
+                            }));
+                        }
+                    },
+                    None => Vec::new(),
+                };
+                for id in ended {
+                    set_status(changes, &id, Status::Superseded)?;
+                }
+                set_status(changes, &row.id, Status::Accepted)?;
+                Ok(Ok(ulid(&row.id)?))
+            })
+            .await
+            .with_context(|| format!("cannot accept decision {number}"))?;
+        match accepted {
+            Ok(id) => self.decision(id).await.map(Ok),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// Rejects decision `number` of project `project` on node `node_id`, or of the only project when none is named, whether it is proposed or holds; or writes nothing when it is neither.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written, or holds an invalid value.
+    pub async fn reject_decision(
+        &self,
+        node_id: Ulid,
+        project: Option<String>,
+        number: Number,
+    ) -> anyhow::Result<Result<Decision, RejectError>> {
+        let rejected = self
+            .write(move |changes| {
+                let row = match find(changes, node_id, project, number)? {
+                    Ok(row) => row,
+                    Err(missing) => return Ok(Err(missing.into())),
+                };
+                if !row.open() {
+                    return Ok(Err(RejectError::Settled {
+                        number,
+                        status: row.status,
+                        by: holder(changes, &row.id)?,
+                    }));
+                }
+                set_status(changes, &row.id, Status::Rejected)?;
+                Ok(Ok(ulid(&row.id)?))
+            })
+            .await
+            .with_context(|| format!("cannot reject decision {number}"))?;
+        match rejected {
+            Ok(id) => self.decision(id).await.map(Ok),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// Adds an accepted decision with `text` in place of decision `number` of project `project` on node `node_id`, or of the only project when none is named, for the same repo; the old one becomes superseded, and so does the one that it would have replaced itself when it is only proposed. Writes nothing when the old one is neither accepted nor proposed, or another one holds in its place already.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written, or holds an invalid value.
+    pub async fn supersede_decision(
+        &self,
+        node_id: Ulid,
+        project: Option<String>,
+        number: Number,
+        text: String,
+    ) -> anyhow::Result<Result<Decision, SupersedeError>> {
+        let added = self
+            .write(move |changes| {
+                let row = match find(changes, node_id, project, number)? {
+                    Ok(row) => row,
+                    Err(missing) => return Ok(Err(missing.into())),
+                };
+                if !row.open() {
+                    return Ok(Err(SupersedeError::Settled {
+                        number,
+                        status: row.status,
+                        by: holder(changes, &row.id)?,
+                    }));
+                }
+                let ended = match ended_by_replacing(changes, &row.id)? {
+                    Ok(ended) => ended,
+                    Err(Taken { replaces, by }) => {
+                        return Ok(Err(SupersedeError::Replaced {
+                            number,
+                            replaces,
+                            by,
+                        }));
+                    }
+                };
+                for id in ended {
+                    set_status(changes, &id, Status::Superseded)?;
+                }
+                let new = New {
+                    project_id: row.project_id,
+                    node_id: node_id.to_string(),
+                    repo_id: row.repo_id,
+                    text,
+                    status: Status::Accepted,
+                    supersedes: Some(row.id),
+                };
+                Ok(Ok(insert(changes, new)?))
+            })
+            .await
+            .with_context(|| format!("cannot supersede decision {number}"))?;
+        match added {
+            Ok(id) => self.decision(id).await.map(Ok),
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
     async fn decision(&self, id: Ulid) -> anyhow::Result<Decision> {
         self.call(move |connection| read(connection, "decision.id = ?1", [id.to_string()]))
             .await
@@ -178,7 +324,147 @@ macro_rules! from_unpicked {
     )+};
 }
 
-from_unpicked!(AddError, ListError);
+from_unpicked!(
+    AddError,
+    ListError,
+    AcceptError,
+    RejectError,
+    SupersedeError
+);
+
+/// Why no decision was found.
+enum Missing {
+    Unpicked(Unpicked),
+    Decision { project: String, number: Number },
+}
+
+macro_rules! from_missing {
+    ($($error:ident),+) => {$(
+        impl From<Missing> for $error {
+            fn from(missing: Missing) -> Self {
+                match missing {
+                    Missing::Unpicked(unpicked) => unpicked.into(),
+                    Missing::Decision { project, number } => {
+                        Self::UnknownDecision { project, number }
+                    }
+                }
+            }
+        }
+    )+};
+}
+
+from_missing!(AcceptError, RejectError, SupersedeError);
+
+/// A decision as its row has it.
+struct Row {
+    id: String,
+    project_id: String,
+    repo_id: Option<String>,
+    status: Status,
+    supersedes: Option<String>,
+}
+
+impl Row {
+    /// Whether it is proposed or holds, so it can still end.
+    fn open(&self) -> bool {
+        matches!(self.status, Status::Proposed | Status::Accepted)
+    }
+}
+
+/// Decision `number` of project `project` on node `node_id`, or of the only project when none is named.
+fn find(
+    changes: &Changes<'_>,
+    node_id: Ulid,
+    project: Option<String>,
+    number: Number,
+) -> anyhow::Result<Result<Row, Missing>> {
+    let project = match pick(projects_in_write(changes)?, project) {
+        Ok(project) => project,
+        Err(unpicked) => return Ok(Err(Missing::Unpicked(unpicked))),
+    };
+    let found: Option<(String, Option<String>, String, Option<String>)> = changes
+        .query_row(
+            "SELECT id, repo_id, status, supersedes FROM decision \
+             WHERE project_id = ?1 AND node_id = ?2 AND number = ?3",
+            (&project.id, node_id.to_string(), number.get()),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    let Some((id, repo_id, status, supersedes)) = found else {
+        return Ok(Err(Missing::Decision {
+            project: project.name,
+            number,
+        }));
+    };
+    Ok(Ok(Row {
+        id,
+        project_id: project.id,
+        repo_id,
+        status: status_of(&status)?,
+        supersedes,
+    }))
+}
+
+/// The decision that holds in place of a superseded one, through any that were superseded in between, or decision `id` itself when it holds.
+fn holder(changes: &Changes<'_>, id: &str) -> rusqlite::Result<Option<Number>> {
+    changes
+        .query_row(
+            "WITH RECURSIVE later (id) AS (SELECT ?1 UNION \
+             SELECT decision.id FROM decision JOIN later ON decision.supersedes = later.id \
+             WHERE decision.status IN ('accepted', 'superseded')) \
+             SELECT decision.number FROM decision JOIN later ON later.id = decision.id \
+             WHERE decision.status = 'accepted'",
+            [id],
+            |row| row.get(0).map(Number::new),
+        )
+        .optional()
+}
+
+/// Superseded decision `replaces`, in whose place `by` holds.
+struct Taken {
+    replaces: Number,
+    by: Number,
+}
+
+/// The ids of the decisions that end when a new one takes the place of decision `id`: that one, and, while it is only proposed, the one that it would have replaced itself, and so on.
+fn ended_by_replacing(
+    changes: &Changes<'_>,
+    id: &str,
+) -> anyhow::Result<Result<Vec<String>, Taken>> {
+    let mut ended = Vec::new();
+    let mut next = Some(id.to_owned());
+    while let Some(id) = next.take() {
+        let (number, status, supersedes): (u32, String, Option<String>) = changes.query_row(
+            "SELECT number, status, supersedes FROM decision WHERE id = ?1",
+            [&id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        match status_of(&status)? {
+            Status::Accepted => ended.push(id),
+            Status::Proposed => {
+                ended.push(id);
+                next = supersedes;
+            }
+            Status::Superseded => {
+                if let Some(by) = holder(changes, &id)? {
+                    return Ok(Err(Taken {
+                        replaces: Number::new(number),
+                        by,
+                    }));
+                }
+            }
+            Status::Rejected => {}
+        }
+    }
+    Ok(Ok(ended))
+}
+
+fn set_status(changes: &mut Changes<'_>, id: &str, status: Status) -> anyhow::Result<()> {
+    changes.update(
+        Entity::Decision,
+        &[("id", json!(id)), ("status", json!(status))],
+    )
+}
 
 fn repo_id(
     changes: &Changes<'_>,
@@ -296,7 +582,9 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::AtomicI64;
 
-    use cloneyard_api::decision::{AddError, Decision, ListError, Number, Status};
+    use cloneyard_api::decision::{
+        AcceptError, AddError, Decision, ListError, Number, RejectError, Status, SupersedeError,
+    };
     use serde_json::json;
     use tempfile::TempDir;
     use ulid::Ulid;
@@ -328,6 +616,66 @@ mod tests {
             .await
             .unwrap()
             .unwrap()
+    }
+
+    /// Proposes decision `number` of project `app`, in place of decision `replaces` when one is given.
+    async fn propose(dir: &TempDir, store: &Store, node: Ulid, number: u32, replaces: Option<u32>) {
+        let project = store.projects(node).await.unwrap()[0].id.to_string();
+        sql(dir)
+            .execute(
+                "INSERT INTO decision \
+                 (id, project_id, node_id, number, text, status, at, supersedes) \
+                 VALUES (?1, ?2, ?3, ?4, 'Proposed.', 'proposed', 1, \
+                 (SELECT id FROM decision WHERE number = ?5))",
+                (
+                    Ulid::generate().to_string(),
+                    project,
+                    node.to_string(),
+                    number,
+                    replaces,
+                ),
+            )
+            .unwrap();
+    }
+
+    async fn accept(store: &Store, node: Ulid, number: u32) -> Result<Decision, AcceptError> {
+        store
+            .accept_decision(node, None, Number::new(number))
+            .await
+            .unwrap()
+    }
+
+    async fn reject(store: &Store, node: Ulid, number: u32) -> Result<Decision, RejectError> {
+        store
+            .reject_decision(node, None, Number::new(number))
+            .await
+            .unwrap()
+    }
+
+    async fn supersede(store: &Store, node: Ulid, number: u32) -> Result<Decision, SupersedeError> {
+        store
+            .supersede_decision(node, None, Number::new(number), "Another.".to_owned())
+            .await
+            .unwrap()
+    }
+
+    /// The number and status of each decision, and the number of the one that replaced it.
+    async fn states(store: &Store, node: Ulid) -> Vec<(u32, Status, Option<u32>)> {
+        store
+            .decisions(node, None, true)
+            .await
+            .unwrap()
+            .unwrap()
+            .decisions
+            .iter()
+            .map(|decision| {
+                (
+                    decision.number.get(),
+                    decision.status,
+                    decision.superseded_by.map(Number::get),
+                )
+            })
+            .collect()
     }
 
     #[tokio::test]
@@ -510,5 +858,222 @@ mod tests {
             "cannot list the decisions: invalid status \"gone\" of a decision: unknown variant \
              `gone`, expected one of `proposed`, `accepted`, `superseded`, `rejected`"
         );
+    }
+
+    #[tokio::test]
+    async fn accepts_or_rejects_a_proposed_decision_and_lists_only_what_holds() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        propose(&dir, &store, node, 1, None).await;
+        propose(&dir, &store, node, 2, None).await;
+        propose(&dir, &store, node, 3, None).await;
+
+        let accepted = accept(&store, node, 1).await.unwrap();
+        let rejected = reject(&store, node, 2).await.unwrap();
+        let listed = store.decisions(node, None, false).await.unwrap().unwrap();
+
+        assert_eq!(accepted.status, Status::Accepted);
+        assert_eq!(rejected.status, Status::Rejected);
+        assert_eq!(listed.decisions, [accepted]);
+        assert_eq!(listed.proposed, 1);
+    }
+
+    #[tokio::test]
+    async fn rejects_a_decision_that_holds() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        add(&store, node, "app", "Dates in the API are UTC.").await;
+
+        let rejected = reject(&store, node, 1).await.unwrap();
+
+        assert_eq!(rejected.status, Status::Rejected);
+    }
+
+    #[tokio::test]
+    async fn supersedes_a_decision_that_holds_for_the_same_repo_and_logs_both_changes() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        let old = store
+            .add_decision(node, None, Some("web".to_owned()), "Tabs.".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let logged = change_log(&dir).len();
+
+        let new = supersede(&store, node, 1).await.unwrap();
+
+        assert_eq!(
+            (new.text.as_str(), new.repo.as_deref(), new.supersedes),
+            ("Another.", Some("web"), Some(Number::new(1)))
+        );
+        assert_eq!(
+            states(&store, node).await,
+            [
+                (1, Status::Superseded, Some(2)),
+                (2, Status::Accepted, None)
+            ]
+        );
+        let changes: Vec<_> = change_log(&dir)
+            .drain(logged..)
+            .map(|change| (change.entity_id, change.fields["status"].clone()))
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (old.id.to_string(), json!("superseded")),
+                (new.id.to_string(), json!("accepted")),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proposal_ends_the_decision_it_replaces_only_once_accepted() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        add(&store, node, "app", "Dates in the API are UTC.").await;
+        propose(&dir, &store, node, 2, Some(1)).await;
+
+        let before = states(&store, node).await;
+        accept(&store, node, 2).await.unwrap();
+
+        assert_eq!(
+            before,
+            [(1, Status::Accepted, None), (2, Status::Proposed, None)]
+        );
+        assert_eq!(
+            states(&store, node).await,
+            [
+                (1, Status::Superseded, Some(2)),
+                (2, Status::Accepted, None)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_rejected_proposal_leaves_the_decision_it_would_replace() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        add(&store, node, "app", "Dates in the API are UTC.").await;
+        propose(&dir, &store, node, 2, Some(1)).await;
+
+        reject(&store, node, 2).await.unwrap();
+
+        assert_eq!(
+            states(&store, node).await,
+            [(1, Status::Accepted, None), (2, Status::Rejected, None)]
+        );
+    }
+
+    #[tokio::test]
+    async fn superseding_a_proposal_also_ends_the_decision_it_would_replace() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        add(&store, node, "app", "Dates in the API are UTC.").await;
+        propose(&dir, &store, node, 2, Some(1)).await;
+
+        supersede(&store, node, 2).await.unwrap();
+
+        assert_eq!(
+            states(&store, node).await,
+            [
+                (1, Status::Superseded, Some(2)),
+                (2, Status::Superseded, Some(3)),
+                (3, Status::Accepted, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_to_change_a_rejected_or_superseded_decision_and_names_the_one_that_holds() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        add(&store, node, "app", "Dates in the API are UTC.").await;
+        supersede(&store, node, 1).await.unwrap();
+        supersede(&store, node, 2).await.unwrap();
+        propose(&dir, &store, node, 4, None).await;
+        reject(&store, node, 4).await.unwrap();
+        let before = (states(&store, node).await, change_log(&dir).len());
+
+        let mut errors = Vec::new();
+        for number in [1, 4] {
+            errors.extend([
+                accept(&store, node, number).await.unwrap_err().to_string(),
+                reject(&store, node, number).await.unwrap_err().to_string(),
+                supersede(&store, node, number)
+                    .await
+                    .unwrap_err()
+                    .to_string(),
+            ]);
+        }
+        errors.push(accept(&store, node, 3).await.unwrap_err().to_string());
+
+        let superseded = "decision D-1 is superseded already, by D-3";
+        let rejected = "decision D-4 is rejected already";
+        assert_eq!(
+            errors,
+            [
+                superseded,
+                superseded,
+                superseded,
+                rejected,
+                rejected,
+                rejected,
+                "decision D-3 is accepted already",
+            ]
+        );
+        assert_eq!((states(&store, node).await, change_log(&dir).len()), before);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_proposal_whose_old_decision_was_replaced_meanwhile() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        add(&store, node, "app", "Dates in the API are UTC.").await;
+        propose(&dir, &store, node, 2, Some(1)).await;
+        supersede(&store, node, 1).await.unwrap();
+        let before = states(&store, node).await;
+
+        let accepted = accept(&store, node, 2).await.unwrap_err();
+        let superseded = supersede(&store, node, 2).await.unwrap_err();
+
+        let text = "decision D-2 would replace D-1, which D-3 has replaced already; reject D-2, \
+                    or supersede D-3";
+        assert_eq!([accepted.to_string(), superseded.to_string()], [text, text]);
+        assert_eq!(states(&store, node).await, before);
+    }
+
+    #[tokio::test]
+    async fn accepts_a_proposal_once_the_decision_that_replaced_its_old_one_is_rejected() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+        add(&store, node, "app", "Dates in the API are UTC.").await;
+        propose(&dir, &store, node, 2, Some(1)).await;
+        supersede(&store, node, 1).await.unwrap();
+        reject(&store, node, 3).await.unwrap();
+
+        accept(&store, node, 2).await.unwrap();
+
+        assert_eq!(
+            states(&store, node).await,
+            [
+                (1, Status::Superseded, Some(2)),
+                (2, Status::Accepted, None),
+                (3, Status::Rejected, None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn refuses_a_number_that_the_project_does_not_have() {
+        let dir = TempDir::new().unwrap();
+        let (store, node) = with_app(&dir).await;
+
+        let errors = [
+            accept(&store, node, 7).await.unwrap_err().to_string(),
+            reject(&store, node, 7).await.unwrap_err().to_string(),
+            supersede(&store, node, 7).await.unwrap_err().to_string(),
+        ];
+
+        assert_eq!(errors, ["no decision D-7 in project app"; 3]);
     }
 }

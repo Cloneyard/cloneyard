@@ -1,5 +1,7 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::decision::{AddError, AddParams, ListParams, Number};
+use cloneyard_api::decision::{
+    AcceptError, AddError, AddParams, ListParams, Number, RejectError, Status, SupersedeError,
+};
 use regex::Regex;
 use serde_json::{Value, json};
 
@@ -103,6 +105,60 @@ fn each_error_of_decision_add_has_its_own_code_and_says_what_is_wrong() {
                 1703,
                 json!({"characters": 501, "limit": 500}),
                 "a decision has at most 500 characters, and this one has 501"
+            ),
+        ]
+        .map(|(code, data, text)| (code, data, text.to_owned()))
+    );
+}
+
+#[test]
+fn the_errors_of_the_methods_that_change_a_decision_say_what_holds_instead() {
+    let number = Number::new(4);
+    let settled = |status, by: Option<u32>| RejectError::Settled {
+        number,
+        status,
+        by: by.map(Number::new),
+    };
+    let unknown = AcceptError::UnknownDecision {
+        project: "app".to_owned(),
+        number,
+    };
+    let replaced = SupersedeError::Replaced {
+        number,
+        replaces: Number::new(1),
+        by: Number::new(3),
+    };
+
+    let errors = [
+        encoded(&unknown),
+        encoded(&settled(Status::Rejected, None)),
+        encoded(&settled(Status::Superseded, Some(5))),
+        encoded(&replaced),
+    ];
+
+    assert_eq!(
+        errors,
+        [
+            (
+                1704,
+                json!({"project": "app", "number": "D-4"}),
+                "no decision D-4 in project app"
+            ),
+            (
+                1705,
+                json!({"number": "D-4", "status": "rejected", "by": null}),
+                "decision D-4 is rejected already"
+            ),
+            (
+                1705,
+                json!({"number": "D-4", "status": "superseded", "by": "D-5"}),
+                "decision D-4 is superseded already, by D-5"
+            ),
+            (
+                1706,
+                json!({"number": "D-4", "replaces": "D-1", "by": "D-3"}),
+                "decision D-4 would replace D-1, which D-3 has replaced already; \
+                 reject D-4, or supersede D-3"
             ),
         ]
         .map(|(code, data, text)| (code, data, text.to_owned()))

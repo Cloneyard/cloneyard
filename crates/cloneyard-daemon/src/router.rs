@@ -127,6 +127,27 @@ fn decisions(router: Router, node: &Arc<Node>) -> Router {
                 async move { reply(crate::decision::list(&node, params).await) }
             }
         })
+        .handle::<decision::Accept>({
+            let node = Arc::clone(node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::decision::accept(&node, params).await) }
+            }
+        })
+        .handle::<decision::Reject>({
+            let node = Arc::clone(node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::decision::reject(&node, params).await) }
+            }
+        })
+        .handle::<decision::Supersede>({
+            let node = Arc::clone(node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::decision::supersede(&node, params).await) }
+            }
+        })
 }
 
 /// The `clone.*` methods.

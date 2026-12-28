@@ -1,7 +1,8 @@
 //! Decisions: what was settled in a project, for its later clones to keep to.
 
 use cloneyard_api::decision::{
-    AddError, AddParams, Decision, ListError, ListParams, ListResult, TEXT_LIMIT,
+    AcceptError, AddError, AddParams, Decision, ListError, ListParams, ListResult, NumberParams,
+    RejectError, SupersedeError, SupersedeParams, TEXT_LIMIT,
 };
 use cloneyard_scan::text::plain;
 
@@ -32,6 +33,41 @@ pub(crate) async fn list(
     node.store.decisions(node.id, project, all).await
 }
 
+pub(crate) async fn accept(
+    node: &Node,
+    params: NumberParams,
+) -> anyhow::Result<Result<Decision, AcceptError>> {
+    let NumberParams { project, number } = params;
+    node.store.accept_decision(node.id, project, number).await
+}
+
+pub(crate) async fn reject(
+    node: &Node,
+    params: NumberParams,
+) -> anyhow::Result<Result<Decision, RejectError>> {
+    let NumberParams { project, number } = params;
+    node.store.reject_decision(node.id, project, number).await
+}
+
+/// Adds an accepted decision, its text as one plain line, in place of another.
+pub(crate) async fn supersede(
+    node: &Node,
+    params: SupersedeParams,
+) -> anyhow::Result<Result<Decision, SupersedeError>> {
+    let SupersedeParams {
+        project,
+        number,
+        text,
+    } = params;
+    let text = match one_line(&text) {
+        Ok(text) => text,
+        Err(invalid) => return Ok(Err(invalid.into())),
+    };
+    node.store
+        .supersede_decision(node.id, project, number, text)
+        .await
+}
+
 /// How many characters a text has that is blank or too long for a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Invalid {
@@ -39,6 +75,15 @@ struct Invalid {
 }
 
 impl From<Invalid> for AddError {
+    fn from(Invalid { characters }: Invalid) -> Self {
+        Self::InvalidText {
+            characters,
+            limit: TEXT_LIMIT,
+        }
+    }
+}
+
+impl From<Invalid> for SupersedeError {
     fn from(Invalid { characters }: Invalid) -> Self {
         Self::InvalidText {
             characters,

@@ -153,6 +153,207 @@ impl MethodError for ListError {
     const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT, NO_PROJECT];
 }
 
+pub struct Accept;
+
+impl Method for Accept {
+    const NAME: &'static str = "decision.accept";
+    const SUMMARY: Option<&'static str> =
+        Some("Accepts a proposed decision, which ends the one it replaces");
+    type Params = NumberParams;
+    type Result = Decision;
+    type Error = AcceptError;
+}
+
+/// A decision by its number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NumberParams {
+    /// The name of the decision's project, which a node with one project can leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub number: Number,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum AcceptError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    /// No project was named, and the node doesn't have exactly one.
+    #[error("{}", unpicked(projects))]
+    NoProject {
+        /// The names of the node's projects, sorted.
+        projects: Vec<String>,
+    },
+    #[error("no decision {number} in project {project}")]
+    UnknownDecision { project: String, number: Number },
+    /// The decision is no longer proposed.
+    #[error("{}", settled(*number, *status, *by))]
+    Settled {
+        number: Number,
+        status: Status,
+        /// The decision that holds in its place, or null when none does.
+        by: Option<Number>,
+    },
+    /// Another decision holds already in place of the one that this one would replace.
+    #[error("{}", replaced(*number, *replaces, *by))]
+    Replaced {
+        number: Number,
+        /// The decision that both of them replace.
+        replaces: Number,
+        /// The one that holds in its place.
+        by: Number,
+    },
+}
+
+impl MethodError for AcceptError {
+    const ERRORS: &'static [ErrorCode] = &[
+        UNKNOWN_PROJECT,
+        NO_PROJECT,
+        UNKNOWN_DECISION,
+        SETTLED,
+        REPLACED,
+    ];
+}
+
+const UNKNOWN_DECISION: ErrorCode = ErrorCode {
+    variant: "UnknownDecision",
+    code: 1704,
+    message: "No such decision in the project",
+};
+
+const SETTLED: ErrorCode = ErrorCode {
+    variant: "Settled",
+    code: 1705,
+    message: "Status of the decision doesn't allow it",
+};
+
+const REPLACED: ErrorCode = ErrorCode {
+    variant: "Replaced",
+    code: 1706,
+    message: "Decision it replaces has been replaced already",
+};
+
+fn settled(number: Number, status: Status, by: Option<Number>) -> String {
+    match by {
+        Some(by) => format!("decision {number} is {status} already, by {by}"),
+        None => format!("decision {number} is {status} already"),
+    }
+}
+
+fn replaced(number: Number, replaces: Number, by: Number) -> String {
+    format!(
+        "decision {number} would replace {replaces}, which {by} has replaced already; \
+         reject {number}, or supersede {by}"
+    )
+}
+
+pub struct Reject;
+
+impl Method for Reject {
+    const NAME: &'static str = "decision.reject";
+    const SUMMARY: Option<&'static str> =
+        Some("Rejects a proposed decision, or ends one that holds");
+    type Params = NumberParams;
+    type Result = Decision;
+    type Error = RejectError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum RejectError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    /// No project was named, and the node doesn't have exactly one.
+    #[error("{}", unpicked(projects))]
+    NoProject {
+        /// The names of the node's projects, sorted.
+        projects: Vec<String>,
+    },
+    #[error("no decision {number} in project {project}")]
+    UnknownDecision { project: String, number: Number },
+    /// The decision is rejected or superseded.
+    #[error("{}", settled(*number, *status, *by))]
+    Settled {
+        number: Number,
+        status: Status,
+        /// The decision that holds in its place, or null when none does.
+        by: Option<Number>,
+    },
+}
+
+impl MethodError for RejectError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT, NO_PROJECT, UNKNOWN_DECISION, SETTLED];
+}
+
+pub struct Supersede;
+
+impl Method for Supersede {
+    const NAME: &'static str = "decision.supersede";
+    const SUMMARY: Option<&'static str> =
+        Some("Adds an accepted decision in place of another, for the same repo, and returns it");
+    type Params = SupersedeParams;
+    type Result = Decision;
+    type Error = SupersedeError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SupersedeParams {
+    /// The name of the decision's project, which a node with one project can leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    /// The decision to replace, which is accepted or proposed.
+    pub number: Number,
+    /// What was decided instead, kept as one line without control characters, of 1 to 500 characters.
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum SupersedeError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    /// No project was named, and the node doesn't have exactly one.
+    #[error("{}", unpicked(projects))]
+    NoProject {
+        /// The names of the node's projects, sorted.
+        projects: Vec<String>,
+    },
+    #[error("{}", invalid_text(*characters, *limit))]
+    InvalidText {
+        /// How many characters the text has, 0 for a blank one.
+        characters: u64,
+        /// The most it can have.
+        limit: u32,
+    },
+    #[error("no decision {number} in project {project}")]
+    UnknownDecision { project: String, number: Number },
+    /// The decision is rejected or superseded.
+    #[error("{}", settled(*number, *status, *by))]
+    Settled {
+        number: Number,
+        status: Status,
+        /// The decision that holds in its place, or null when none does.
+        by: Option<Number>,
+    },
+    /// The decision is a proposal, and another one holds already in place of the one it would replace.
+    #[error("{}", replaced(*number, *replaces, *by))]
+    Replaced {
+        number: Number,
+        /// The decision that both of them replace.
+        replaces: Number,
+        /// The one that holds in its place.
+        by: Number,
+    },
+}
+
+impl MethodError for SupersedeError {
+    const ERRORS: &'static [ErrorCode] = &[
+        UNKNOWN_PROJECT,
+        NO_PROJECT,
+        INVALID_TEXT,
+        UNKNOWN_DECISION,
+        SETTLED,
+        REPLACED,
+    ];
+}
+
 /// Something settled in a project, for its later clones to keep to instead of settling it again; its text never changes, only its status does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Decision {
