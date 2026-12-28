@@ -5,6 +5,7 @@ use std::process::ExitCode;
 use anyhow::Context as _;
 use clap::{Parser, Subcommand};
 use cloneyard_api::clone::Handle;
+use cloneyard_api::decision::Number;
 use cloneyard_holder::Size;
 
 use crate::usage::Period;
@@ -14,6 +15,7 @@ mod attach;
 mod claude;
 mod clone;
 mod connection;
+mod decision;
 mod holder;
 mod hook;
 mod onboarding;
@@ -58,6 +60,20 @@ enum Command {
     Clones,
     /// Run the daemon in the foreground
     Daemon,
+    /// Add a decision to a project, or accept, reject or replace one
+    Decision {
+        #[command(subcommand)]
+        command: DecisionCommand,
+    },
+    /// List the decisions of a project that hold, with who made them and when
+    Decisions {
+        /// The project, which a node with one project can leave out
+        #[arg(long)]
+        project: Option<String>,
+        /// Add the proposed, rejected and superseded ones, each with its status
+        #[arg(long)]
+        all: bool,
+    },
     /// Hold a program on a PTY of its own and serve it on a socket, as the daemon does for every interactive clone
     #[command(hide = true)]
     Holder {
@@ -178,6 +194,47 @@ enum CloneCommand {
     Stop {
         /// The clone's handle, such as CT-0042 or ct-42
         handle: Handle,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum DecisionCommand {
+    /// Add a decision that holds from now on, and print its number
+    Add {
+        /// The project it is about, which a node with one project can leave out
+        #[arg(long)]
+        project: Option<String>,
+        /// The only repo of the project it is about, instead of all of them
+        #[arg(long)]
+        repo: Option<String>,
+        /// What was decided, in a sentence that stands on its own
+        text: String,
+    },
+    /// Accept a decision that a clone proposed, which ends the one it replaces
+    Accept {
+        /// The decision's project, which a node with one project can leave out
+        #[arg(long)]
+        project: Option<String>,
+        /// The decision's number, such as D-3 or d-3
+        number: Number,
+    },
+    /// Reject a proposed decision, or end one that holds
+    Reject {
+        /// The decision's project, which a node with one project can leave out
+        #[arg(long)]
+        project: Option<String>,
+        /// The decision's number, such as D-3 or d-3
+        number: Number,
+    },
+    /// Add a decision in place of another, for the same repo, and print its number
+    Supersede {
+        /// The decision's project, which a node with one project can leave out
+        #[arg(long)]
+        project: Option<String>,
+        /// The number of the decision it replaces, such as D-3 or d-3
+        number: Number,
+        /// What was decided instead, in a sentence that stands on its own
+        text: String,
     },
 }
 
@@ -330,6 +387,8 @@ pub fn run() -> ExitCode {
         } => clone::stop(handle),
         Command::Clones => clone::list(),
         Command::Daemon => cloneyard_daemon::run(),
+        Command::Decision { command } => run_decision(command),
+        Command::Decisions { project, all } => decision::list(project, all),
         Command::Holder {
             socket,
             spool,
@@ -386,6 +445,23 @@ pub fn run() -> ExitCode {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn run_decision(command: DecisionCommand) -> anyhow::Result<()> {
+    match command {
+        DecisionCommand::Add {
+            project,
+            repo,
+            text,
+        } => decision::add(project, repo, text),
+        DecisionCommand::Accept { project, number } => decision::accept(project, number),
+        DecisionCommand::Reject { project, number } => decision::reject(project, number),
+        DecisionCommand::Supersede {
+            project,
+            number,
+            text,
+        } => decision::supersede(project, number, text),
     }
 }
 
