@@ -7,7 +7,7 @@ A clone lives for more than one turn: after an answer it waits for its next mess
 
 A clone runs on the account that `--account` names, or on its project's default one, the `account` [property](/cloneyard/properties#accounts). Its branch, such as `cloneyard/ct-0001`, starts from the repo's `HEAD`, or from the branch that the repo's [`branch` property](/cloneyard/properties#the-branch-a-clone-starts-from) names.
 
-Cloneyard marks every clone's checkout as trusted in the account's `.claude.json`, so Claude Code keeps the `allow` list of the repo's own `.claude/settings.json`, which it leaves out in a folder that isn't trusted. A headless clone doesn't take the account's permission mode, and what the repo's settings don't allow is denied at once. A clone doesn't start while the account's `.claude.json` is a link, isn't a regular file or holds more than 16 MiB.
+Cloneyard marks every clone's checkout as trusted in the account's `.claude.json`, so Claude Code keeps the `allow` list of the repo's own `.claude/settings.json`, which it leaves out in a folder that isn't trusted. A headless clone doesn't take the account's permission mode, and what neither the repo's settings nor Cloneyard allows is denied at once; Cloneyard allows a clone to [propose decisions](/cloneyard/decisions#what-a-clone-proposes). A clone doesn't start while the account's `.claude.json` is a link, isn't a regular file or holds more than 16 MiB.
 
 ## Interactive clones
 
@@ -127,7 +127,7 @@ What is still open goes on from handoff to handoff until a clone settles it, wit
 - `cy clone stop`, `/exit`, `/clear` and `/compact` give a clone a handoff. One that is only idle gets none, as its session goes on.
 - Haiku writes it in a short turn on the clone's account, from the clone's [hook events](/cloneyard/hook-events), for about $0.001.
 - `cy clone run` waits up to 60 s for one that is still being written.
-- A clone is told to take its handoff as background, to start on none of it unless you ask, and that your [rules](/cloneyard/rules) win over it.
+- A clone is told to take its handoff as background, to start on none of it unless you ask, and that your [rules](/cloneyard/rules) and [decisions](/cloneyard/decisions) win over it.
 - A clone keeps the handoff it started from, however often it starts again.
 
 The next clone's checkout has the earlier work only once that is on the branch it starts from. A clone you ask to go on without it is told to say so and name the earlier clone's branch, not to write the work again.

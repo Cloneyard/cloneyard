@@ -27,8 +27,8 @@ An [interactive clone](/cloneyard/clones#interactive-clones) records its hooks b
 
 The events wait in the spool. At start the daemon records what every spool holds, in order, and empties it. Only then does it set the clones that are still in a turn to `error`, so a clone whose spool holds the `Stop` of its turn is `idle`.
 
-The daemon drops a file that isn't a hook's JSON or a terminal state, holds more than 16 MiB or names another clone's session, and logs `dropped a file of the spool` with the file and the reason. It drops a link, a FIFO or a socket the same way, without following it or waiting for it, and ignores a directory.
+The daemon drops a file that isn't a hook's JSON, a terminal state or a [proposed decision](/cloneyard/decisions#what-a-clone-proposes), holds more than 16 MiB or names another clone's session, and logs `dropped a file of the spool` with the file and the reason. It drops a link, a FIFO or a socket the same way, without following it or waiting for it, and ignores a directory.
 
 <Aside type="caution">
-A clone can write, change and delete the files in its own spool, so its events and terminal states are what it chose to report. In the sandbox it can't reach another clone's spool; without the sandbox it can.
+A clone can write, change and delete the files in its own spool, so its events, terminal states and proposed decisions are what it chose to report. In the sandbox it can't reach another clone's spool; without the sandbox it can.
 </Aside>
