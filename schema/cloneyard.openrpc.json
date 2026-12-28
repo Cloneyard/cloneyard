@@ -972,6 +972,194 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "decision.add",
+      "summary": "Adds an accepted decision to a project, which its new clones start with",
+      "params": [
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the project, which a node with one project can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "repo",
+          "schema": {
+            "description": "The name of the project's repo that the decision is about, or null for the whole project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "text",
+          "required": true,
+          "schema": {
+            "description": "What was decided, kept as one line without control characters, of 1 to 500 characters.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Decision",
+        "schema": {
+          "$ref": "#/components/schemas/Decision"
+        }
+      },
+      "errors": [
+        {
+          "code": 1700,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1701,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1702,
+          "message": "No project named and not exactly one on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "description": "The names of the node's projects, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "projects"
+            ]
+          }
+        },
+        {
+          "code": 1703,
+          "message": "Text of a decision is blank or too long",
+          "data": {
+            "type": "object",
+            "properties": {
+              "characters": {
+                "description": "How many characters the text has, 0 for a blank one.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "limit": {
+                "description": "The most it can have.",
+                "type": "integer",
+                "format": "uint32",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "characters",
+              "limit"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "decision.list",
+      "summary": "Returns the decisions of a project that hold, or all of them",
+      "params": [
+        {
+          "name": "all",
+          "schema": {
+            "description": "Whether to return the proposed, superseded and rejected ones too.",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the project, which a node with one project can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "DecisionListResult",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionListResult"
+        }
+      },
+      "errors": [
+        {
+          "code": 1700,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1702,
+          "message": "No project named and not exactly one on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "description": "The names of the node's projects, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "projects"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [
@@ -2394,6 +2582,146 @@
           "build"
         ],
         "type": "string"
+      },
+      "Decision": {
+        "description": "Something settled in a project, for its later clones to keep to instead of settling it again; its text never changes, only its status does.",
+        "properties": {
+          "at": {
+            "description": "When it was added or proposed, in milliseconds since the Unix epoch.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "clone": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Handle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The clone that proposed it, or null when you added it."
+          },
+          "id": {
+            "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "number": {
+            "$ref": "#/components/schemas/DecisionNumber"
+          },
+          "project": {
+            "description": "The name of the project.",
+            "type": "string"
+          },
+          "repo": {
+            "description": "The name of the repo it is about, or null for the whole project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session": {
+            "description": "The provider's id of the session that clone was in, or null when you added it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "$ref": "#/components/schemas/DecisionStatus"
+          },
+          "superseded_by": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The decision that replaced it, or null when none did or that one was rejected since."
+          },
+          "supersedes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DecisionNumber"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The decision it replaces, or would once it is accepted, or null when it replaces none."
+          },
+          "text": {
+            "description": "One line without control characters.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "number",
+          "project",
+          "text",
+          "status",
+          "at"
+        ],
+        "type": "object"
+      },
+      "DecisionListResult": {
+        "properties": {
+          "decisions": {
+            "description": "Sorted by number.",
+            "items": {
+              "$ref": "#/components/schemas/Decision"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "The name of the project.",
+            "type": "string"
+          },
+          "proposed": {
+            "description": "How many decisions of the project wait to be accepted or rejected, whether or not they are in the list.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "project",
+          "decisions",
+          "proposed"
+        ],
+        "type": "object"
+      },
+      "DecisionNumber": {
+        "description": "A decision's number in its project on this node, such as `D-3`.",
+        "pattern": "^D-[0-9]+$",
+        "type": "string"
+      },
+      "DecisionStatus": {
+        "oneOf": [
+          {
+            "const": "proposed",
+            "description": "A clone proposed it, and it holds once you accept it.",
+            "type": "string"
+          },
+          {
+            "const": "accepted",
+            "description": "It holds.",
+            "type": "string"
+          },
+          {
+            "const": "superseded",
+            "description": "Another one replaced it.",
+            "type": "string"
+          },
+          {
+            "const": "rejected",
+            "description": "You turned the proposal down, or ended the decision without another in its place.",
+            "type": "string"
+          }
+        ]
       },
       "Doc": {
         "description": "A Markdown file of a repo.",

@@ -14,6 +14,7 @@ use crate::rpc::{
 
 pub mod account;
 pub mod clone;
+pub mod decision;
 pub mod handoff;
 pub mod layer;
 pub mod project;
@@ -116,6 +117,8 @@ pub fn document() -> Document {
         method::<property::Show>(&mut generator),
         method::<property::Unset>(&mut generator),
         method::<property::Propose>(&mut generator),
+        method::<decision::Add>(&mut generator),
+        method::<decision::List>(&mut generator),
         method::<account::Add>(&mut generator),
         method::<account::List>(&mut generator),
         method::<clone::Run>(&mut generator),

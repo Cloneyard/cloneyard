@@ -1,6 +1,7 @@
 //! The node's SQLite database: one connection on a thread of its own, migrated on open.
 
 mod clone;
+mod decision;
 mod handoff;
 mod hook;
 mod layer;

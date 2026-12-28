@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use cloneyard_api::rpc::Discover;
 use cloneyard_api::system::{Ping, PingResult, Version, VersionResult};
-use cloneyard_api::{account, clone, project, property, repo, rules, usage};
+use cloneyard_api::{account, clone, decision, project, property, repo, rules, usage};
 use cloneyard_rpc::{Error, HandlerError, Router};
 
 use crate::node::Node;
@@ -102,12 +102,31 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
                 async move { reply(crate::account::list(&node).await.map(Ok)) }
             }
         });
-    clones(router, &node)
+    clones(decisions(router, &node), &node)
         .handle::<usage::Tools>(move |params| {
             let node = Arc::clone(&node);
             async move { reply(crate::usage::tools(&node, params).await) }
         })
         .handle::<Discover>(move |()| future::ready(Ok(document.clone())))
+}
+
+/// The `decision.*` methods.
+fn decisions(router: Router, node: &Arc<Node>) -> Router {
+    router
+        .handle::<decision::Add>({
+            let node = Arc::clone(node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::decision::add(&node, params).await) }
+            }
+        })
+        .handle::<decision::List>({
+            let node = Arc::clone(node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::decision::list(&node, params).await) }
+            }
+        })
 }
 
 /// The `clone.*` methods.
