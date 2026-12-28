@@ -1,18 +1,59 @@
+use std::env;
+use std::path::{Path, PathBuf};
+
+use anyhow::bail;
 use cloneyard_api::decision::{
     Accept, Add, AddParams, Decision, List, ListParams, ListResult, Number, NumberParams, Reject,
     Status, Supersede, SupersedeParams,
 };
+use cloneyard_daemon::decision::{Proposal, propose};
+use cloneyard_daemon::spool;
 use cloneyard_scan::text;
 
 use crate::connection;
 use crate::output::table;
 
-/// Adds a decision that holds at once and prints its number.
+/// The spool of the clone that `cy` runs in, when it runs in one.
+fn spool() -> Option<PathBuf> {
+    env::var_os(spool::VARIABLE).map(PathBuf::from)
+}
+
+/// Proposes a decision about the project of the clone that `cy` runs in.
+fn propose_in_clone(
+    spool: &Path,
+    project: Option<&str>,
+    proposal: &Proposal,
+) -> anyhow::Result<()> {
+    if project.is_some() {
+        bail!("a clone proposes decisions only for its own project, so leave out --project");
+    }
+    propose(spool, proposal)?;
+    println!("proposed the decision; it holds once your user accepts it");
+    Ok(())
+}
+
+/// Refuses in a clone, as its user settles what it proposed; an unsandboxed one reaches the daemon.
+fn only_the_user() -> anyhow::Result<()> {
+    if spool().is_some() {
+        bail!("a clone can't accept or reject a decision, only its user can");
+    }
+    Ok(())
+}
+
+/// Adds a decision that holds at once and prints its number, or in a clone proposes it.
 pub(crate) fn add(
     project: Option<String>,
     repo: Option<String>,
     text: String,
 ) -> anyhow::Result<()> {
+    if let Some(spool) = spool() {
+        let proposal = Proposal {
+            text,
+            repo,
+            supersedes: None,
+        };
+        return propose_in_clone(&spool, project.as_deref(), &proposal);
+    }
     let params = AddParams {
         project,
         repo,
@@ -23,12 +64,20 @@ pub(crate) fn add(
     Ok(())
 }
 
-/// Adds a decision that holds at once in place of another, and prints its number.
+/// Adds a decision that holds at once in place of another and prints its number, or in a clone proposes it.
 pub(crate) fn supersede(
     project: Option<String>,
     number: Number,
     text: String,
 ) -> anyhow::Result<()> {
+    if let Some(spool) = spool() {
+        let proposal = Proposal {
+            text,
+            repo: None,
+            supersedes: Some(number.to_string()),
+        };
+        return propose_in_clone(&spool, project.as_deref(), &proposal);
+    }
     let params = SupersedeParams {
         project,
         number,
@@ -41,6 +90,7 @@ pub(crate) fn supersede(
 }
 
 pub(crate) fn accept(project: Option<String>, number: Number) -> anyhow::Result<()> {
+    only_the_user()?;
     let params = NumberParams { project, number };
     let accepted =
         connection::with_client(async |client| Ok(client.request::<Accept>(params).await?))?;
@@ -49,6 +99,7 @@ pub(crate) fn accept(project: Option<String>, number: Number) -> anyhow::Result<
 }
 
 pub(crate) fn reject(project: Option<String>, number: Number) -> anyhow::Result<()> {
+    only_the_user()?;
     let params = NumberParams { project, number };
     let rejected =
         connection::with_client(async |client| Ok(client.request::<Reject>(params).await?))?;

@@ -65,6 +65,11 @@ pub(crate) fn scan(data_dir: &Path, id: Ulid) -> PathBuf {
         .join(format!("{id}.txt"))
 }
 
+/// The directory first on the `PATH` of every clone, which holds `cy` alone.
+pub(crate) fn bin(data_dir: &Path) -> PathBuf {
+    data_dir.join("bin")
+}
+
 /// Where the holders of interactive clones listen, a directory the clones can't write.
 pub(crate) fn holders(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("holders")

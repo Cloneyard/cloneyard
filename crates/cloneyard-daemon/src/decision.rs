@@ -1,5 +1,8 @@
 //! Decisions: what was settled in a project, for its later clones to keep to.
 
+use std::path::Path;
+
+use anyhow::Context as _;
 use cloneyard_api::decision::{
     AcceptError, AddError, AddParams, Decision, ListError, ListParams, ListResult, NumberParams,
     RejectError, SupersedeError, SupersedeParams, TEXT_LIMIT,
@@ -10,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 use crate::node::Node;
+use crate::spool;
 
 /// The event of a file in a clone's spool that holds a proposed decision, rather than a hook's JSON.
 pub(crate) const EVENT: &str = "Decision";
@@ -82,6 +86,18 @@ pub(crate) async fn supersede(
     node.store
         .supersede_decision(node.id, project, number, text)
         .await
+}
+
+/// Writes `proposal` into the spool at `spool`, as `cy` does in a clone, whose daemon then adds it as a proposed decision.
+///
+/// # Errors
+///
+/// When its text is blank or too long, or the file can't be written.
+pub fn propose(spool: &Path, proposal: &Proposal) -> anyhow::Result<()> {
+    one_line(&proposal.text).map_err(AddError::from)?;
+    let payload = serde_json::to_vec(proposal).context("cannot encode the decision")?;
+    spool::write(spool, EVENT, &payload)?;
+    Ok(())
 }
 
 /// Adds the decision that clone `clone` wrote into file `file` of its spool at `at` as a proposed one, or gives why it drops the file.

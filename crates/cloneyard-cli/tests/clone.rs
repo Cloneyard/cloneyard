@@ -3417,3 +3417,115 @@ fn cy_attach_refuses_a_headless_or_a_stopped_clone_and_a_stdin_that_is_no_termin
         "error: cy attach needs a terminal on stdin\n"
     );
 }
+
+/// Runs each line of `$HOME/commands` in the clone and records what they print and their exit codes as `commands`; after [`RECORD`].
+const RUN_COMMANDS: &str = r#"while IFS= read -r command; do
+    sh -c "$command" 2>&1
+    echo "exit $?"
+done < "$HOME/commands" > "$out/commands""#;
+
+/// The output of `commands`, run by a new clone with `handle` in its sandbox, and that clone's session.
+fn in_a_clone(node: &Node, handle: &str, commands: &[&str]) -> (String, String) {
+    fs::write(
+        node.home.path().join("commands"),
+        commands.join("\n") + "\n",
+    )
+    .unwrap();
+    fake_headless(
+        node,
+        &format!("{BRIEFING}\n{HOOK}\n{RECORD}\n{RUN_COMMANDS}\n{ANSWER}"),
+    );
+    assert_eq!(
+        stdout_of_success(&run(node, "Decide")),
+        format!("{handle}\n")
+    );
+    wait_until("the turn to end", || {
+        field(&show(node, handle), "state") == "idle"
+    });
+    let session = field(&show(node, handle), "session");
+    (recorded(node, &session, "commands"), session)
+}
+
+fn decision(node: &Node, args: &[&str]) -> String {
+    stdout_of_success(&node.cy("decision").args(args).output().unwrap())
+}
+
+/// The lines of `cy decisions --all` without their day.
+fn all_decisions(node: &Node) -> Vec<String> {
+    let output = node.cy("decisions").arg("--all").output().unwrap();
+    stdout_of_success(&output)
+        .lines()
+        .map(|line| {
+            let mut cells = line.splitn(3, "  ");
+            let (number, _day) = (cells.next().unwrap(), cells.next().unwrap());
+            format!("{number}  {}", cells.next().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_clone_proposes_decisions_with_cy_from_its_path_and_only_its_user_accepts_them() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    decision(&node, &["add", "Lists page by cursor."]);
+
+    let (printed, _) = in_a_clone(
+        &node,
+        "CT-0001",
+        &[
+            "cy decision add --repo app 'Dates are UTC.'",
+            "cy decision supersede D-1 'Lists page by offset.'",
+            "cy decision accept D-2",
+            "cy decision reject D-1",
+            "cy decision add --project app 'Tabs.'",
+            "cy decision add ' '",
+        ],
+    );
+    wait_until("the proposals", || all_decisions(&node).len() == 3);
+    let proposed = all_decisions(&node);
+    let accepted = decision(&node, &["accept", "D-3"]);
+
+    assert_eq!(
+        printed,
+        "proposed the decision; it holds once your user accepts it\n\
+         exit 0\n\
+         proposed the decision; it holds once your user accepts it\n\
+         exit 0\n\
+         error: a clone can't accept or reject a decision, only its user can\n\
+         exit 1\n\
+         error: a clone can't accept or reject a decision, only its user can\n\
+         exit 1\n\
+         error: a clone proposes decisions only for its own project, so leave out --project\n\
+         exit 1\n\
+         error: a decision needs a text\n\
+         exit 1\n"
+    );
+    assert_eq!(
+        proposed,
+        [
+            "D-1  you      accepted                          Lists page by cursor.",
+            "D-2  CT-0001  proposed                repo app  Dates are UTC.",
+            "D-3  CT-0001  proposed  replaces D-1            Lists page by offset.",
+        ]
+    );
+    assert_eq!(accepted, "accepted D-3\n");
+    assert_eq!(
+        all_decisions(&node)[0],
+        "D-1  you      superseded  replaced by D-3            Lists page by cursor."
+    );
+}
+
+#[test]
+fn cy_in_a_clone_whose_spool_is_gone_fails_to_propose_a_decision() {
+    let node = Node::new();
+    let spool = node.home.path().join("spool");
+
+    let output = node
+        .cy("decision")
+        .args(["add", "Dates are UTC."])
+        .env("CLONEYARD_SPOOL", &spool)
+        .output()
+        .unwrap();
+
+    let error = stderr_of_failure(&output);
+    assert!(error.contains("cannot open"), "{error}");
+}
