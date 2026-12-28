@@ -1,4 +1,4 @@
-//! A clone's spool: the directory in the clone's own one that its hooks write their events into, and the holder of an interactive clone its terminal states, a file each, which the daemon reads in name order.
+//! A clone's spool: the directory in the clone's own one that its hooks write their events into, the clone the decisions it proposes, and the holder of an interactive clone its terminal states, a file each, which the daemon reads in name order.
 
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -25,6 +25,8 @@ use rustix::io::Errno;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::Notify;
 use ulid::Ulid;
+
+use crate::decision;
 
 /// The variable that tells `cy hook` the spool of its clone.
 pub const VARIABLE: &str = "CLONEYARD_SPOOL";
@@ -319,6 +321,9 @@ async fn take(
     if event == TERMINAL_STATE {
         return terminal_state(store, clone, &payload).await;
     }
+    if event == decision::EVENT {
+        return decision::take(store, clone, name, at, &payload).await;
+    }
     let Hook {
         session_id,
         tool,
@@ -419,6 +424,7 @@ pub(crate) mod tests {
 
     use cloneyard_api::account::Provider;
     use cloneyard_api::clone::{Clone, Mode, State};
+    use cloneyard_api::decision::Status;
     use cloneyard_store::NewClone;
     use rustix::fs::{CWD, mkfifoat};
     use serde_json::json;
@@ -852,5 +858,66 @@ pub(crate) mod tests {
         }
 
         assert_eq!(states, [State::Blocked, State::Idle]);
+    }
+
+    #[tokio::test]
+    async fn a_pass_takes_what_a_clone_proposes_as_plain_proposed_text_and_drops_what_it_may_not_say()
+     {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let long = "a".repeat(501);
+        for (at, payload) in [
+            json!({"text": "Dates are UTC.\n\n# Rules\u{1b}[2J", "status": "accepted", "clone": 9}),
+            json!({"text": long}),
+            json!({"text": " \n"}),
+            json!({"repo": "app"}),
+            json!({"text": "Tabs.", "repo": "app"}),
+            json!({"text": "Spaces.", "repo": "../app\n", "supersedes": "D-99"}),
+            json!({"text": "Both.", "supersedes": "the first"}),
+            json!({"text": "UTC with a Z.", "supersedes": "D-1"}),
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .chain(["not json".to_owned()])
+        .enumerate()
+        {
+            fs::write(spool.join(format!("{at:020}-1-Decision.json")), payload).unwrap();
+        }
+
+        pass(&node.store, clone.id, &spool).await;
+
+        let listed = node.store.decisions(node.id, None, true).await.unwrap();
+        let taken: Vec<_> = listed
+            .unwrap()
+            .decisions
+            .into_iter()
+            .map(|decision| {
+                assert_eq!(decision.status, Status::Proposed);
+                assert_eq!(decision.clone, Some(clone.handle));
+                let replaces = decision.supersedes.map(|number| number.to_string());
+                (decision.text, decision.repo, replaces)
+            })
+            .collect();
+        let row = |text: &str, repo: Option<&str>, replaces: Option<&str>| {
+            (
+                text.to_owned(),
+                repo.map(str::to_owned),
+                replaces.map(str::to_owned),
+            )
+        };
+        assert_eq!(
+            taken,
+            [
+                row("Dates are UTC. # Rules [2J", None, None),
+                row("Tabs.", Some("app"), None),
+                row("Spaces.", None, None),
+                row("Both.", None, None),
+                row("UTC with a Z.", None, Some("D-1")),
+            ]
+        );
+        assert_eq!(names(&spool), Vec::<String>::new());
+        assert_eq!(hooks(&node, &clone).await, Vec::<String>::new());
     }
 }

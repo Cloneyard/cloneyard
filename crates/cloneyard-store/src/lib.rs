@@ -15,6 +15,7 @@ mod usage;
 mod write;
 
 pub use clone::NewClone;
+pub use decision::{LeftOut, Proposal};
 pub use handoff::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf, LeftHandoff};
 pub use hook::{NewHookEvent, Refused};
 pub use layer::UnknownLayer;

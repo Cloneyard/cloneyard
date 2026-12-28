@@ -8,8 +8,31 @@ use rusqlite::{Connection, OptionalExtension as _, Params};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
+use crate::hook::Refused;
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
+
+/// A decision that a clone proposes.
+#[derive(Debug, Clone)]
+pub struct Proposal {
+    pub clone_id: Ulid,
+    /// The file in the clone's spool, which makes one read twice add one decision.
+    pub file: String,
+    /// When the clone proposed it, in milliseconds since the Unix epoch.
+    pub at: i64,
+    pub text: String,
+    /// The repo of the clone's project that it is about alone, unless it replaces a decision, whose repo it keeps.
+    pub repo: Option<String>,
+    /// The decision of the clone's project that it would replace.
+    pub supersedes: Option<Number>,
+}
+
+/// What of a proposal its project doesn't have, so it was left out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LeftOut {
+    pub repo: bool,
+    pub supersedes: bool,
+}
 
 impl Store {
     /// Adds an accepted decision with `text` to project `project`, or to the only one when none is named, for its repo `repo` when one is given, with the next number of the project on node `node_id`; or writes nothing when there is no such project or repo.
@@ -49,6 +72,7 @@ impl Store {
                     text,
                     status: Status::Accepted,
                     supersedes: None,
+                    from: None,
                 };
                 Ok(Ok(insert(changes, new)?))
             })
@@ -235,6 +259,7 @@ impl Store {
                     text,
                     status: Status::Accepted,
                     supersedes: Some(row.id),
+                    from: None,
                 };
                 Ok(Ok(insert(changes, new)?))
             })
@@ -244,6 +269,86 @@ impl Store {
             Ok(id) => self.decision(id).await.map(Ok),
             Err(error) => Ok(Err(error)),
         }
+    }
+
+    /// Adds what a clone proposes to the clone's project, with the clone's last session, and gives what of it was left out; a file that a decision already has adds nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written.
+    pub async fn propose_decision(
+        &self,
+        proposal: Proposal,
+    ) -> anyhow::Result<Result<LeftOut, Refused>> {
+        let Proposal {
+            clone_id,
+            file,
+            at,
+            text,
+            repo,
+            supersedes,
+        } = proposal;
+        self.write(move |changes| {
+            let clone = clone_id.to_string();
+            let found: Option<(String, String, Option<String>, bool)> = changes
+                .query_row(
+                    "SELECT node_id, project_id, \
+                     (SELECT id FROM session WHERE clone_id = clone.id ORDER BY rowid DESC LIMIT 1), \
+                     EXISTS (SELECT 1 FROM decision WHERE clone_id = clone.id AND file = ?2) \
+                     FROM clone WHERE id = ?1",
+                    (&clone, &file),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                )
+                .optional()?;
+            let Some((node_id, project_id, session_id, taken)) = found else {
+                return Ok(Err(Refused::UnknownClone(clone_id)));
+            };
+            if taken {
+                return Ok(Ok(LeftOut::default()));
+            }
+            let replaced: Option<(String, Option<String>)> = match supersedes {
+                None => None,
+                Some(number) => changes
+                    .query_row(
+                        "SELECT id, repo_id FROM decision \
+                         WHERE project_id = ?1 AND node_id = ?2 AND number = ?3",
+                        (&project_id, &node_id, number.get()),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()?,
+            };
+            let mut left_out = LeftOut {
+                repo: false,
+                supersedes: supersedes.is_some() && replaced.is_none(),
+            };
+            let (supersedes, repo_id) = match (replaced, repo) {
+                (Some((id, repo_id)), _) => (Some(id), repo_id),
+                (None, Some(name)) => {
+                    let id = repo_id(changes, &project_id, &name)?;
+                    left_out.repo = id.is_none();
+                    (None, id)
+                }
+                (None, None) => (None, None),
+            };
+            let new = New {
+                project_id,
+                node_id,
+                repo_id,
+                text,
+                status: Status::Proposed,
+                supersedes,
+                from: Some(Origin {
+                    clone_id: clone,
+                    session_id,
+                    file,
+                    at,
+                }),
+            };
+            insert(changes, new)?;
+            Ok(Ok(left_out))
+        })
+        .await
+        .with_context(|| format!("cannot add a decision that clone {clone_id} proposed"))
     }
 
     async fn decision(&self, id: Ulid) -> anyhow::Result<Decision> {
@@ -488,6 +593,16 @@ struct New {
     text: String,
     status: Status,
     supersedes: Option<String>,
+    /// `None` for one of the user's, which is from now.
+    from: Option<Origin>,
+}
+
+/// The clone that proposed a decision, and when.
+struct Origin {
+    clone_id: String,
+    session_id: Option<String>,
+    file: String,
+    at: i64,
 }
 
 /// Adds `new` with the next number of its project on its node.
@@ -499,6 +614,7 @@ fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
         text,
         status,
         supersedes,
+        from,
     } = new;
     let number: i64 = changes.query_row(
         "SELECT COALESCE(MAX(number), 0) + 1 FROM decision WHERE project_id = ?1 AND node_id = ?2",
@@ -506,21 +622,32 @@ fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
         |row| row.get(0),
     )?;
     let id = Ulid::generate();
-    let at = changes.now();
-    changes.insert(
-        Entity::Decision,
-        &[
-            ("id", json!(id)),
-            ("project_id", json!(project_id)),
-            ("node_id", json!(node_id)),
-            ("number", json!(number)),
-            ("repo_id", json!(repo_id)),
-            ("text", json!(text)),
-            ("status", json!(status)),
-            ("at", json!(at)),
-            ("supersedes", json!(supersedes)),
-        ],
-    )?;
+    let at = from.as_ref().map_or_else(|| changes.now(), |from| from.at);
+    let mut fields = vec![
+        ("id", json!(id)),
+        ("project_id", json!(project_id)),
+        ("node_id", json!(node_id)),
+        ("number", json!(number)),
+        ("repo_id", json!(repo_id)),
+        ("text", json!(text)),
+        ("status", json!(status)),
+        ("at", json!(at)),
+        ("supersedes", json!(supersedes)),
+    ];
+    if let Some(Origin {
+        clone_id,
+        session_id,
+        file,
+        ..
+    }) = from
+    {
+        fields.extend([
+            ("clone_id", json!(clone_id)),
+            ("session_id", json!(session_id)),
+            ("file", json!(file)),
+        ]);
+    }
+    changes.insert(Entity::Decision, &fields)?;
     Ok(id)
 }
 
@@ -589,7 +716,9 @@ mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
+    use super::{LeftOut, Proposal};
     use crate::Store;
+    use crate::clone::tests as clones;
     use crate::store::tests::{NOW, change_log, new_repo, open, open_at, sql};
 
     /// A store with project `app` and its repo `web`, and the id of its node.
@@ -1075,5 +1204,116 @@ mod tests {
         ];
 
         assert_eq!(errors, ["no decision D-7 in project app"; 3]);
+    }
+
+    fn proposal(clone_id: Ulid, file: &str) -> Proposal {
+        Proposal {
+            clone_id,
+            file: file.to_owned(),
+            at: 1_764_000_000_000,
+            text: "Lists page by offset.".to_owned(),
+            repo: None,
+            supersedes: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clones_proposal_has_its_handle_and_last_session_and_is_added_once_per_file() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = clones::fixture(&store).await;
+        let clone = clones::add(&store, &fixture, "first").await;
+        store.add_session(clone.id, "second").await.unwrap();
+
+        for _ in 0..2 {
+            let left_out = store
+                .propose_decision(proposal(clone.id, "1.json"))
+                .await
+                .unwrap();
+            assert_eq!(left_out, Ok(LeftOut::default()));
+        }
+        let holding = store.decisions(fixture.node, None, false).await.unwrap();
+        let all = store.decisions(fixture.node, None, true).await.unwrap();
+
+        assert_eq!(holding.unwrap().decisions, []);
+        let all = all.unwrap();
+        assert_eq!(all.proposed, 1);
+        let [decision] = all.decisions.as_slice() else {
+            panic!("{all:?}");
+        };
+        assert_eq!(
+            *decision,
+            Decision {
+                id: decision.id,
+                number: Number::new(1),
+                project: "app".to_owned(),
+                repo: None,
+                text: "Lists page by offset.".to_owned(),
+                status: Status::Proposed,
+                clone: Some(clone.handle),
+                session: Some("second".to_owned()),
+                at: 1_764_000_000_000,
+                supersedes: None,
+                superseded_by: None,
+            }
+        );
+        let logged = change_log(&dir).pop().unwrap();
+        assert_eq!(logged.entity_id, decision.id.to_string());
+        assert_eq!(logged.fields["clone_id"], json!(clone.id));
+        assert_eq!(logged.fields["file"], json!("1.json"));
+    }
+
+    #[tokio::test]
+    async fn a_proposal_that_replaces_a_decision_keeps_its_repo_and_one_its_project_lacks_is_left_out()
+     {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = clones::fixture(&store).await;
+        let clone = clones::add(&store, &fixture, "first").await;
+        add_project(&store, fixture.node, "crm", "api").await;
+        let app = || Some("app".to_owned());
+        store
+            .add_decision(fixture.node, app(), app(), "Tabs.".to_owned())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut left_out = Vec::new();
+
+        for (file, repo, supersedes) in [
+            ("1.json", None, Some(1)),
+            ("2.json", Some("api"), None),
+            ("3.json", app().as_deref(), Some(9)),
+        ] {
+            let proposal = Proposal {
+                repo: repo.map(str::to_owned),
+                supersedes: supersedes.map(Number::new),
+                ..proposal(clone.id, file)
+            };
+            let LeftOut { repo, supersedes } =
+                store.propose_decision(proposal).await.unwrap().unwrap();
+            left_out.push((repo, supersedes));
+        }
+        let listed = store.decisions(fixture.node, app(), true).await.unwrap();
+
+        assert_eq!(left_out, [(false, false), (true, false), (false, true)]);
+        let kept: Vec<_> = listed.unwrap().decisions[1..]
+            .iter()
+            .map(|decision| (decision.repo.clone(), decision.supersedes.map(Number::get)))
+            .collect();
+        assert_eq!(kept, [(app(), Some(1)), (None, None), (app(), None)]);
+    }
+
+    #[tokio::test]
+    async fn refuses_a_proposal_of_an_unknown_clone() {
+        let dir = TempDir::new().unwrap();
+        let (store, _) = with_app(&dir).await;
+        let unknown = Ulid::generate();
+
+        let refused = store
+            .propose_decision(proposal(unknown, "1.json"))
+            .await
+            .unwrap();
+
+        assert_eq!(refused, Err(crate::Refused::UnknownClone(unknown)));
     }
 }

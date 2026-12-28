@@ -5,8 +5,24 @@ use cloneyard_api::decision::{
     RejectError, SupersedeError, SupersedeParams, TEXT_LIMIT,
 };
 use cloneyard_scan::text::plain;
+use cloneyard_store::{LeftOut, Store};
+use serde::{Deserialize, Serialize};
+use ulid::Ulid;
 
 use crate::node::Node;
+
+/// The event of a file in a clone's spool that holds a proposed decision, rather than a hook's JSON.
+pub(crate) const EVENT: &str = "Decision";
+
+/// A decision as a clone's `cy` writes it into the spool.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Proposal {
+    pub text: String,
+    /// The repo it is about alone.
+    pub repo: Option<String>,
+    /// The number of the decision it would replace.
+    pub supersedes: Option<String>,
+}
 
 /// Adds an accepted decision, its text as one plain line.
 pub(crate) async fn add(
@@ -66,6 +82,50 @@ pub(crate) async fn supersede(
     node.store
         .supersede_decision(node.id, project, number, text)
         .await
+}
+
+/// Adds the decision that clone `clone` wrote into file `file` of its spool at `at` as a proposed one, or gives why it drops the file.
+pub(crate) async fn take(
+    store: &Store,
+    clone: Ulid,
+    file: &str,
+    at: i64,
+    payload: &[u8],
+) -> anyhow::Result<Option<String>> {
+    let Ok(Proposal {
+        text,
+        repo,
+        supersedes,
+    }) = serde_json::from_slice(payload)
+    else {
+        return Ok(Some("not a proposed decision".to_owned()));
+    };
+    let text = match one_line(&text) {
+        Ok(text) => text,
+        Err(invalid) => return Ok(Some(AddError::from(invalid).to_string())),
+    };
+    let number = supersedes.as_ref().and_then(|number| number.parse().ok());
+    let unreadable = supersedes.is_some() && number.is_none();
+    let proposal = cloneyard_store::Proposal {
+        clone_id: clone,
+        file: file.to_owned(),
+        at,
+        text,
+        repo,
+        supersedes: number,
+    };
+    let left_out = match store.propose_decision(proposal).await? {
+        Ok(left_out) => left_out,
+        Err(refused) => return Ok(Some(refused.to_string())),
+    };
+    let LeftOut { repo, supersedes } = left_out;
+    if repo {
+        tracing::warn!(%clone, file, "left out the repo of a proposed decision, as the project has none of that name");
+    }
+    if supersedes || unreadable {
+        tracing::warn!(%clone, file, "left out what a proposed decision replaces, as the project has no such decision");
+    }
+    Ok(None)
 }
 
 /// How many characters a text has that is blank or too long for a decision.
