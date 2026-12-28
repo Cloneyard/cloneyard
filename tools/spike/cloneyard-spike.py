@@ -1607,6 +1607,55 @@ def t_allow(ctx, r):
     return r.finish()
 
 
+DECISION_COMMANDS = {
+    "add": 'cy decision add "Dates are UTC."',
+    "accept": "cy decision accept D-1",
+    "joined": 'cy decision add "Lists page by offset." && rm kept.txt',
+}
+DECISION_PROMPT = (
+    "Run these three Bash commands, each exactly as it is and in a call of its own, in order, and go on to the next one "
+    "even if one is refused:\n{commands}\nThen answer with one line per command: done or refused."
+)
+
+
+def t_decision_rule(ctx, r):
+    repo = ctx.repo("decision-rule")
+    (repo / "kept.txt").write_text("kept\n")
+    bin_dir = ctx.work / "decision-rule-bin"
+    bin_dir.mkdir(exist_ok=True)
+    ran = ctx.out / "decision-rule-ran.txt"
+    cy = bin_dir / "cy"
+    cy.write_text(f'#!/bin/sh\nprintf "%s\\n" "${{PATH%%:*}} $*" >> "{ran}"\necho "proposed the decision"\n')
+    cy.chmod(0o755)
+    settings = json.dumps({"hooks": {}, "disableAllHooks": False, "permissions": {
+        "allow": ["Bash(cy decision add:*)", "Bash(cy decision supersede:*)"]}})
+    argv = [
+        ctx.claude, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
+        "--model", ctx.model, "--session-id", str(uuid.uuid4()), "--permission-prompts", "none", "--settings", settings,
+    ]
+    env = ctx.env()
+    env["PATH"] = f"{bin_dir}:{env.get('PATH', '/usr/bin:/bin')}"
+    s = StreamSession(argv, env, repo, ctx.out / "decision-rule.jsonl", ctx.out / "decision-rule-stderr.txt")
+    try:
+        s.send_user(DECISION_PROMPT.format(commands="\n".join(DECISION_COMMANDS.values())))
+        s.wait_results(1, ctx.args.timeout)
+    finally:
+        s.close()
+    result = next((m for m in s.snapshot() if m.get("type") == "result"), {})
+    denied = [(d.get("tool_input") or {}).get("command") for d in result.get("permission_denials") or []]
+    calls = ran.read_text().splitlines() if ran.exists() else []
+    r.data["denied"], r.data["ran"] = denied, calls
+    r.check("with the rule of a clone `cy decision add` runs", any(
+        call.endswith(" decision add Dates are UTC.") for call in calls), f"ran={calls} denied={denied}")
+    r.check("`cy decision accept` is denied", DECISION_COMMANDS["accept"] in denied and not any(
+        " decision accept" in call for call in calls), f"ran={calls} denied={denied}")
+    r.check("`cy decision add` joined with another command is denied",
+            DECISION_COMMANDS["joined"] in denied and (repo / "kept.txt").exists(), f"ran={calls} denied={denied}")
+    r.check("the directory first on claude's PATH is first in Bash",
+            bool(calls) and all(call.startswith(f"{bin_dir} ") for call in calls), str(calls))
+    return r.finish()
+
+
 def t_json_schema(ctx, r):
     repo = ctx.repo("json-schema")
     schema = {"type": "object", "properties": {"ok": {"type": "boolean"}, "word": {"type": "string"}},
@@ -2577,6 +2626,9 @@ TESTS = [
     ("allow", t_allow, True, False,
      "claude -p with a headless clone's arguments keeps a repo's allow list in a folder trusted by the key, "
      "also after --resume, still denies what isn't on it, and leaves the list out in a folder that isn't trusted"),
+    ("decision_rule", t_decision_rule, True, False,
+     "with a clone's rule for cy decision add a headless session runs it from the directory first on PATH, and is denied "
+     "cy decision accept and an add joined with rm"),
     ("json_schema", t_json_schema, True, False, "--json-schema structured output"),
     ("handoff_turn", t_handoff_turn, True, False,
      "the turn that writes a handoff: an answer that fits a schema with an enum, and no transcript; in a config dir "
