@@ -369,7 +369,7 @@ async fn prepare<'a>(
     let objects = sandbox::borrowed_objects(node, clone)
         .await
         .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
-    let mut read = written.files();
+    let mut read = written.shown();
     read.push(objects);
     let command = sandbox::enter(node, clone_dir, account_dir, &read, claude).await?;
     Ok((command, clone_dir, token))
@@ -392,7 +392,7 @@ async fn spawn(
     sessions: Vec<String>,
 ) -> Result<(), String> {
     let written = briefing(node, clone).await?;
-    let settings = provider::settings(&node.program, !clone.unsandboxed, written.scan.as_slice());
+    let settings = provider::settings(&node.program, !clone.unsandboxed, &written.named());
     let claude = headless::command(account_dir, session, &settings, &written.briefing);
     let (mut command, clone_dir, _) = prepare(node, clone, account_dir, &written, claude).await?;
     node.spools
@@ -431,7 +431,7 @@ async fn hold(
         .create(&holders)
         .map_err(|error| format!("cannot create {}: {error}", holders.display()))?;
     let written = briefing(node, clone).await?;
-    let settings = provider::settings(&node.program, !clone.unsandboxed, written.scan.as_slice());
+    let settings = provider::settings(&node.program, !clone.unsandboxed, &written.named());
     let claude = interactive::command(account_dir, session, &settings, &written.briefing, prompt);
     let (claude, clone_dir, token) = prepare(node, clone, account_dir, &written, claude).await?;
     let files = paths::holder(&node.runtime_dir, clone.handle);

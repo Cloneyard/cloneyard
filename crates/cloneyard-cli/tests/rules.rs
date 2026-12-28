@@ -3,7 +3,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use common::{Node, committed_repo, repo, stderr_of_failure, stdout_of_success};
+use common::{NO_DECISIONS, Node, committed_repo, repo, stderr_of_failure, stdout_of_success};
 
 mod common;
 
@@ -83,9 +83,10 @@ fn rules_show_of_a_repo_puts_its_commands_before_the_rules_and_their_size_first(
     assert_eq!(
         stdout_of_success(&without_rules),
         format!(
-            "{commands}\n\
-             commands  23 tokens\n\
-             briefing  23 of 2,000 tokens\n"
+            "{commands}\n{NO_DECISIONS}\n\
+             commands    23 tokens\n\
+             briefing    23 of 2,000 tokens\n\
+             decisions  103 tokens\n"
         )
     );
     assert_eq!(stdout_of_success(&of_the_project), "no rules\n");
@@ -95,14 +96,15 @@ fn rules_show_of_a_repo_puts_its_commands_before_the_rules_and_their_size_first(
         "{with_rules}"
     );
     assert!(
-        with_rules.ends_with(
+        with_rules.ends_with(&format!(
             "\n\
              Answer in Polish.\n\
-             \n\
-             commands  23 tokens\n\
-             profile    5 tokens\n\
-             briefing  64 of 2,000 tokens\n"
-        ),
+             \n{NO_DECISIONS}\n\
+             commands    23 tokens\n\
+             profile      5 tokens\n\
+             briefing    64 of 2,000 tokens\n\
+             decisions  103 tokens\n"
+        )),
         "{with_rules}"
     );
 }
@@ -162,9 +164,10 @@ fn rules_show_of_a_scanned_repo_names_the_file_with_its_last_scan_and_its_size()
     assert_eq!(
         stdout_of_success(&shown),
         format!(
-            "{section}\n\
-             scan      {tokens} tokens\n\
-             briefing  {tokens} of 2,000 tokens\n"
+            "{section}\n{NO_DECISIONS}\n\
+             scan       {tokens:>3} tokens\n\
+             briefing   {tokens:>3} of 2,000 tokens\n\
+             decisions  103 tokens\n"
         )
     );
 }
@@ -200,7 +203,8 @@ fn rules_edit_saves_each_layer_and_rules_show_prints_them_in_order_with_their_si
     );
     assert_eq!(
         stdout_of_success(&shown),
-        "# Rules\n\
+        format!(
+            "# Rules\n\
          \n\
          Cloneyard gives you these rules on top of the repo's own instructions. \
          Where two of them disagree, the later section wins.\n\
@@ -216,11 +220,13 @@ fn rules_edit_saves_each_layer_and_rules_show_prints_them_in_order_with_their_si
          ## Repo web\n\
          \n\
          Tests: `npm test`.\n\
-         \n\
-         profile       5 tokens\n\
-         project app  17 tokens\n\
-         repo web      5 tokens\n\
-         briefing     71 of 2,000 tokens\n"
+         \n{NO_DECISIONS}\n\
+         profile        5 tokens\n\
+         project app   17 tokens\n\
+         repo web       5 tokens\n\
+         briefing      71 of 2,000 tokens\n\
+         decisions    103 tokens\n"
+        )
     );
     assert_eq!(shown.stderr, b"");
 }

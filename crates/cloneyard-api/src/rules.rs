@@ -11,7 +11,7 @@ impl Method for Show {
     const SUMMARY: Option<&'static str> =
         Some("Shows the briefing of a project's or a repo's clones");
     const DESCRIPTION: Option<&'static str> = Some(
-        "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties and before one with the last handoff left in the repo.",
+        "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties and before the project's decisions and the last handoff left in the repo.",
     );
     type Params = ShowParams;
     type Result = Briefing;
@@ -104,20 +104,22 @@ impl TryFrom<SetFields> for SetParams {
     }
 }
 
-/// The text a clone starts with, compiled from its repo's commands and the rules of its layers, and its size.
+/// The text a clone starts with, compiled from its repo's commands, the rules of its layers, its project's decisions and the last handoff, and its size.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Briefing {
-    /// The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it, then the last handoff left in the repo; empty when there is none of them.
+    /// The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it, then, for a repo, the decisions that hold for it and how to add one, and the last handoff left in it; empty when there is none of them.
     pub text: String,
     /// The size of the section with the repo's commands in tokens, or 0 without one.
     pub commands: u64,
     /// The size of the section that names the file with the repo's last scan in tokens, or 0 without one.
     pub scan: u64,
-    /// The size of the section with the handoff in tokens, or 0 without one; it has a limit of its own, so it counts neither in `tokens` nor against the budget.
+    /// The size of the section with the decisions in tokens, or 0 when no repo is asked for; it shares a limit of its own with the handoff, so neither counts in `tokens` or against the budget.
+    pub decisions: u64,
+    /// The size of the section with the handoff in tokens, or 0 without one.
     pub handoff: u64,
     /// Every layer asked for, also one without rules, from the profile's to the repo's.
     pub layers: Vec<Layer>,
-    /// The size of the text without the handoff in tokens, its bytes divided by 4 and rounded up.
+    /// The size of the text without the decisions and the handoff in tokens, its bytes divided by 4 and rounded up.
     pub tokens: u64,
     /// The tokens a briefing should keep to; a longer one still reaches its clones whole.
     pub budget: u64,

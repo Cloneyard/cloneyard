@@ -9,7 +9,7 @@ use cloneyard_api::rules::{Briefing, Layer, Set, SetParams, Show, ShowParams};
 use crate::connection;
 use crate::output::{grouped, table};
 
-/// Prints the briefing of the layers asked for, then the size of the repo's commands, of the section on its scan, of each layer with rules, of the whole and of the handoff on top of it, with a warning on stderr when the briefing is over its budget.
+/// Prints the briefing of the layers asked for, then the size of the repo's commands, of the section on its scan, of each layer with rules, of the whole and of the decisions and the handoff on top of it, with a warning on stderr when the briefing is over its budget.
 pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
     let params = ShowParams { project, repo };
     let briefing =
@@ -94,7 +94,7 @@ fn editor() -> String {
         .unwrap_or_else(|| "vi".to_owned())
 }
 
-/// A line for the repo's commands and one for the section on its scan when there are any, one for each layer with rules, one for the briefing against its budget and one for the handoff, which doesn't count against it, when there is one.
+/// A line for the repo's commands and one for the section on its scan when there are any, one for each layer with rules, one for the briefing against its budget and one each for the decisions and the handoff, which don't count against it, when there are any.
 fn sizes(briefing: &Briefing) -> Vec<String> {
     let row = |label: &str, tokens: u64| vec![label.to_owned(), grouped(tokens)];
     let section = |label: &str, tokens: u64| (tokens > 0).then(|| row(label, tokens));
@@ -118,6 +118,7 @@ fn sizes(briefing: &Briefing) -> Vec<String> {
         .collect();
     let whole = rows.len();
     rows.push(row("briefing", briefing.tokens));
+    rows.extend(section("decisions", briefing.decisions));
     rows.extend(section("handoff", briefing.handoff));
     table(&rows, 1..2)
         .into_iter()
@@ -160,12 +161,13 @@ mod tests {
     }
 
     #[test]
-    fn sizes_name_the_commands_the_scan_each_layer_with_rules_the_whole_against_its_budget_and_the_handoff()
+    fn sizes_name_the_commands_the_scan_each_layer_with_rules_the_whole_against_its_budget_the_decisions_and_the_handoff()
      {
         let briefing = Briefing {
             text: "# Commands\n".to_owned(),
             commands: 24,
             scan: 47,
+            decisions: 164,
             handoff: 312,
             layers: vec![
                 layer(LayerKind::Profile, None, "Answer in Polish.\n", 5),
@@ -177,6 +179,7 @@ mod tests {
         };
         let of_a_scan = Briefing {
             commands: 0,
+            decisions: 0,
             handoff: 0,
             layers: Vec::new(),
             ..briefing.clone()
@@ -185,12 +188,13 @@ mod tests {
         assert_eq!(
             sizes(&briefing),
             [
-                "commands     24 tokens",
-                "scan         47 tokens",
-                "profile       5 tokens",
-                "repo web  1,234 tokens",
-                "briefing  1,310 of 2,000 tokens",
-                "handoff     312 tokens",
+                "commands      24 tokens",
+                "scan          47 tokens",
+                "profile        5 tokens",
+                "repo web   1,234 tokens",
+                "briefing   1,310 of 2,000 tokens",
+                "decisions    164 tokens",
+                "handoff      312 tokens",
             ]
         );
         assert_eq!(

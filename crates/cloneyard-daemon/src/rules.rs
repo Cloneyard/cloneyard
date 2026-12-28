@@ -17,14 +17,18 @@ use cloneyard_scan::text;
 use cloneyard_store::{HandoffsOf, LeftHandoff, Rules};
 use ulid::Ulid;
 
+use crate::decision::Decided;
 use crate::node::Node;
 use crate::{paths, property};
 
 /// The tokens a briefing should keep to; a longer one still reaches its clones whole.
 pub(crate) const BUDGET: u64 = 2_000;
 
-/// The most tokens the handoff takes, on top of that budget; one with more loses its oldest items.
-const HANDOFF_LIMIT: u64 = 1_000;
+/// The most tokens the decisions and the handoff take together, on top of that budget; over it each loses its oldest items.
+const SHARED_LIMIT: u64 = 1_000;
+
+/// What each of the two has for sure, and what the other leaves it comes on top.
+const SHARE: u64 = SHARED_LIMIT / 2;
 
 const PREAMBLE: &str = "# Rules\n\n\
     Cloneyard gives you these rules on top of the repo's own instructions. \
@@ -63,7 +67,7 @@ pub(crate) async fn set(
     Ok(Ok(briefing_of(node, project, repo, rules).await?))
 }
 
-/// The briefing of `rules`, with the commands, the scan and the last handoff of repo `repo` in project `project` when both are named.
+/// The briefing of `rules`, with the commands, the scan, the decisions and the last handoff of repo `repo` in project `project` when both are named.
 async fn briefing_of(
     node: &Node,
     project: Option<String>,
@@ -71,7 +75,7 @@ async fn briefing_of(
     rules: Vec<Rules>,
 ) -> anyhow::Result<Briefing> {
     let (Some(project), Some(repo)) = (project, repo) else {
-        return Ok(briefing(None, None, rules, None));
+        return Ok(briefing(None, None, rules, None, None));
     };
     let found = repo_of(node, &project, &repo).await?;
     let (scanned, left) = match found {
@@ -87,11 +91,13 @@ async fn briefing_of(
         handoff,
     });
     let properties = property::of_repo(node, &project, &repo).await?;
+    let decided = Decided::of(node, &project, &repo).await?;
     let commands = Commands::of(repo, &properties);
     Ok(briefing(
         Some(&commands),
         scanned.as_ref(),
         rules,
+        Some(&decided),
         left.as_ref(),
     ))
 }
@@ -114,17 +120,27 @@ pub(crate) struct Written {
     pub(crate) briefing: PathBuf,
     /// The repo's last scan, when the briefing names it.
     pub(crate) scan: Option<PathBuf>,
+    /// The decisions that hold in the project, in a directory of their own.
+    pub(crate) decisions: PathBuf,
 }
 
 impl Written {
-    pub(crate) fn files(&self) -> Vec<PathBuf> {
+    /// What the sandbox shows: the directory of the decisions, as Landlock's rule on a file ends with the rename that replaces it.
+    pub(crate) fn shown(&self) -> Vec<PathBuf> {
+        let decisions = self.decisions.parent().unwrap_or(&self.decisions);
         iter::once(self.briefing.clone())
             .chain(self.scan.clone())
+            .chain([decisions.to_owned()])
             .collect()
+    }
+
+    /// The files that the briefing names, which the clone reads with a tool.
+    pub(crate) fn named(&self) -> Vec<PathBuf> {
+        self.scan.iter().chain([&self.decisions]).cloned().collect()
     }
 }
 
-/// Writes the briefing of `clone`, from its repo's commands, its last scan and the rules of its project and repo as they are now and the handoff the clone started from, to its file, also when it is empty, and the scan to the file the briefing names; warns when the briefing is over its budget.
+/// Writes the briefing of `clone`, from its repo's commands, its last scan and the rules and decisions of its project and repo as they are now and the handoff the clone started from, to its file, and the scan and the decisions to the files the briefing names; warns when the briefing is over its budget.
 pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result<Written> {
     let rules = node
         .store
@@ -141,7 +157,14 @@ pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result
     });
     let properties = property::of_repo(node, &clone.project, &clone.repo).await?;
     let commands = Commands::of(clone.repo.clone(), &properties);
-    let briefing = briefing(Some(&commands), scanned.as_ref(), rules, left.as_ref());
+    let decided = Decided::of(node, &clone.project, &clone.repo).await?;
+    let briefing = briefing(
+        Some(&commands),
+        scanned.as_ref(),
+        rules,
+        Some(&decided),
+        left.as_ref(),
+    );
     if briefing.tokens > briefing.budget {
         tracing::warn!(
             handle = %clone.handle,
@@ -158,6 +181,7 @@ pub(crate) async fn write_briefing(node: &Node, clone: &Clone) -> anyhow::Result
     Ok(Written {
         briefing: file,
         scan: scanned.map(|scanned| scanned.file),
+        decisions: decided.write(clone.id)?,
     })
 }
 
@@ -178,6 +202,14 @@ fn write_private(file: &Path, text: &str) -> anyhow::Result<()> {
         .open(file)
         .and_then(|mut opened| opened.write_all(text.as_bytes()))
         .with_context(|| format!("cannot write {}", file.display()))
+}
+
+/// Puts `text` in place of what `file` holds, through a file of `clone`'s own, as another clone may be writing it too.
+pub(crate) fn replace(file: &Path, clone: Ulid, text: &str) -> anyhow::Result<()> {
+    let temporary = file.with_extension(format!("{clone}.tmp"));
+    write_private(&temporary, text)?;
+    fs::rename(&temporary, file)
+        .with_context(|| format!("cannot move {} to {}", temporary.display(), file.display()))
 }
 
 /// The last scan of a repo, which read a commit, and the file its clones read it from.
@@ -220,17 +252,9 @@ impl Scanned {
         )
     }
 
-    /// Writes the scan, as `cy repo scan` prints it, to its file, through a file of `clone`'s own that takes its place, as another clone of the repo may be writing it too.
+    /// Writes the scan, as `cy repo scan` prints it, to its file.
     fn write(&self, clone: Ulid) -> anyhow::Result<()> {
-        let temporary = self.file.with_extension(format!("{clone}.tmp"));
-        write_private(&temporary, &text::render(&self.path, &self.scan))?;
-        fs::rename(&temporary, &self.file).with_context(|| {
-            format!(
-                "cannot move {} to {}",
-                temporary.display(),
-                self.file.display()
-            )
-        })
+        replace(&self.file, clone, &text::render(&self.path, &self.scan))
     }
 }
 
@@ -266,6 +290,13 @@ impl Commands {
     }
 }
 
+/// What a briefing has before its handoff.
+#[derive(Debug, Clone, Copy)]
+struct Above {
+    rules: bool,
+    decisions: bool,
+}
+
 /// What an earlier clone left, for the clones of a repo.
 pub(crate) struct Left {
     /// The name of that repo, which can be another one than the earlier clone's.
@@ -274,8 +305,8 @@ pub(crate) struct Left {
 }
 
 impl Left {
-    /// The section of the briefing with the handoff, after the rules when there are `rules`, or empty when it has no item; ADR 0024 has the measurements behind its sentences. It loses its oldest items, first what is done, until it fits in `limit` tokens.
-    fn section(&self, rules: bool, limit: u64) -> String {
+    /// The section of the briefing with the handoff, after what is `above` it and wins over it, or empty when it has no item; ADR 0024 has the measurements behind its sentences. It loses its oldest items, first what is done, until it fits in `limit` tokens.
+    fn section(&self, above: Above, limit: u64) -> String {
         let Handoff {
             done,
             in_progress,
@@ -305,7 +336,7 @@ impl Left {
             return String::new();
         }
         loop {
-            let text = self.text(rules, &lists);
+            let text = self.text(above, &lists);
             let oldest = lists.iter_mut().find(|list| !list.items.is_empty());
             match oldest {
                 Some(list) if tokens(&text) > limit => {
@@ -317,7 +348,7 @@ impl Left {
         }
     }
 
-    fn text(&self, rules: bool, lists: &[List<'_>]) -> String {
+    fn text(&self, above: Above, lists: &[List<'_>]) -> String {
         let LeftHandoff {
             handoff,
             handle,
@@ -342,8 +373,12 @@ impl Left {
              This is what clone {handle} {what}. \
              It is background, not a task: start on none of it unless you are asked to. "
         );
-        if rules {
-            text.push_str("The rules above win over it. ");
+        let winning: Vec<&str> = [(above.rules, "rules"), (above.decisions, "decisions")]
+            .into_iter()
+            .filter_map(|(there, name)| there.then_some(name))
+            .collect();
+        if !winning.is_empty() {
+            let _ = write!(text, "The {} above win over it. ", winning.join(" and "));
         }
         let _ = write!(
             text,
@@ -394,18 +429,19 @@ impl fmt::Display for List<'_> {
     }
 }
 
-/// The briefing of `commands` and the repo's scan, when a repo is asked for, of the layers in `rules` and of what an earlier clone `left`, with the size of each.
+/// The briefing of `commands` and the repo's scan, when a repo is asked for, of the layers in `rules`, of what was `decided` and of what an earlier clone `left`, with the size of each.
 pub(crate) fn briefing(
     commands: Option<&Commands>,
     scanned: Option<&Scanned>,
     rules: Vec<Rules>,
+    decided: Option<&Decided>,
     left: Option<&Left>,
 ) -> Briefing {
     let commands = commands.map_or_default(Commands::section);
     let scan = scanned.map_or_default(Scanned::section);
     let text = compile(&[&commands, &scan], &rules);
     let with_rules = !compile_rules(&rules).is_empty();
-    let handoff = left.map_or_default(|left| left.section(with_rules, HANDOFF_LIMIT));
+    let (decisions, handoff) = shared(with_rules, decided, left);
     let layers = rules
         .into_iter()
         .map(|Rules { kind, name, text }| Layer {
@@ -417,13 +453,30 @@ pub(crate) fn briefing(
         .collect();
     Briefing {
         tokens: tokens(&text),
-        text: joined([text.as_str(), &handoff]),
+        text: joined([text.as_str(), &decisions, &handoff]),
         commands: tokens(&commands),
         scan: tokens(&scan),
+        decisions: tokens(&decisions),
         handoff: tokens(&handoff),
         layers,
         budget: BUDGET,
     }
+}
+
+/// The sections of the decisions and of the handoff, each with half of the tokens they share and what the other leaves of its own.
+fn shared(rules: bool, decided: Option<&Decided>, left: Option<&Left>) -> (String, String) {
+    let left_by = |used: u64| SHARE.max(SHARED_LIMIT.saturating_sub(used));
+    let handoff = |decisions: bool, limit: u64| {
+        left.map_or_default(|left| left.section(Above { rules, decisions }, limit))
+    };
+    let Some(decided) = decided else {
+        return (String::new(), handoff(false, SHARED_LIMIT));
+    };
+    let whole = tokens(&handoff(!decided.own().is_empty(), u64::MAX));
+    let listed = decided.fitting(left_by(whole));
+    let decisions = decided.section(&listed);
+    let handoff = handoff(!listed.is_empty(), left_by(tokens(&decisions)));
+    (decisions, handoff)
 }
 
 /// The `sections` that aren't empty, then the rules of the layers that have any, from the first to the last, each under a heading that names it, after a heading of their own and a line on what they are; a blank line between each two, and empty when there are neither sections nor rules.
@@ -494,9 +547,29 @@ mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::{BUDGET, Commands, Left, Scanned, briefing, compile, tidy, tokens};
+    use super::{Above, BUDGET, Commands, Left, Scanned, briefing, compile, tidy, tokens};
+    use crate::decision::tests::{decided_with, decision};
     use crate::paths;
     use crate::router::tests::{TestClient, connect, new_repo, open_node};
+
+    /// The section on decisions for a project with one repo and no decision.
+    const NO_DECISIONS: &str = "# Decisions\n\
+        \n\
+        When your user says how something is to be done from now on, not only in this task, \
+        such as a format, a convention or one of two ways to do a thing, \
+        run `cy decision add \"<one sentence that stands on its own>\"`, as a command by itself, \
+        before you end your turn, so that later clones keep to it. \
+        It holds once your user accepts it. \
+        Don't record what only this task needs or what you chose yourself.\n";
+
+    const NOTHING: Above = Above {
+        rules: false,
+        decisions: false,
+    };
+    const RULES: Above = Above {
+        rules: true,
+        ..NOTHING
+    };
 
     fn rules(kind: LayerKind, name: Option<&str>, text: &str) -> Rules {
         Rules {
@@ -660,7 +733,7 @@ mod tests {
         let commands = Commands::of("web".to_owned(), &with_commands(&[(Key::Test, "npm test")]));
         let profile = vec![rules(LayerKind::Profile, None, "Answer in Polish.")];
 
-        let briefing = briefing(Some(&commands), Some(&scanned), profile.clone(), None);
+        let briefing = briefing(Some(&commands), Some(&scanned), profile.clone(), None, None);
 
         let section = "# Scan\n\
                        \n\
@@ -719,7 +792,7 @@ mod tests {
     fn puts_the_handoff_after_the_rules_outside_the_budget() {
         let profile = vec![rules(LayerKind::Profile, None, "Answer in Polish.")];
 
-        let briefing = briefing(None, None, profile.clone(), Some(&left_for("web")));
+        let briefing = briefing(None, None, profile.clone(), None, Some(&left_for("web")));
 
         let section = "# Handoff\n\
              \n\
@@ -753,7 +826,7 @@ mod tests {
         left.handoff.handoff.compacted = true;
         left.handoff.handoff.open_questions = vec![item("Do the amounts stay strings?", Some(1))];
 
-        let section = left.section(false, 1_000);
+        let section = left.section(NOTHING, 1_000);
 
         assert!(
             section.starts_with(
@@ -793,7 +866,7 @@ mod tests {
         let handoff = &mut left.handoff.handoff;
         handoff.done = (1..=30).map(|n| format!("Did step {n}.")).collect();
         handoff.next_steps = vec![item("Do step 31.", Some(1)), item("Do step 32.", None)];
-        let sizes = [1_000, 185, 169, 0].map(|limit| (limit, left.section(true, limit)));
+        let sizes = [1_000, 185, 169, 0].map(|limit| (limit, left.section(RULES, limit)));
 
         let lists = sizes.each_ref().map(|(_, section)| {
             let lists = section.split_once("\n## ").unwrap().1;
@@ -815,12 +888,69 @@ mod tests {
     }
 
     #[test]
+    fn the_handoff_names_what_above_wins_over_it() {
+        let left = left_for("web");
+
+        let said = [(true, true), (true, false), (false, true), (false, false)].map(
+            |(rules, decisions)| {
+                let section = left.section(Above { rules, decisions }, 1_000);
+                let (_, after) = section.split_once("unless you are asked to. ").unwrap();
+                let (said, _) = after.split_once("Its changes were made").unwrap();
+                said.to_owned()
+            },
+        );
+
+        assert_eq!(
+            said,
+            [
+                "The rules and decisions above win over it. ",
+                "The rules above win over it. ",
+                "The decisions above win over it. ",
+                "",
+            ]
+        );
+    }
+
+    /// The sizes in tokens of the sections with as many decisions as `decided` and a handoff with `done` items.
+    fn sizes(decided: u32, done: u32) -> (u64, u64) {
+        let decided = decided_with((1..=decided).map(|number| decision(number, None)).collect());
+        let mut left = left_for("web");
+        left.handoff.handoff.done = (1..=done).map(|n| format!("Did step {n}.")).collect();
+        let briefing = briefing(None, None, Vec::new(), Some(&decided), Some(&left));
+        (briefing.decisions, briefing.handoff)
+    }
+
+    #[test]
+    fn decisions_and_handoff_have_half_of_their_tokens_each_and_what_the_other_leaves() {
+        let both = sizes(200, 200);
+        let short_handoff = sizes(200, 1);
+        let few_decisions = sizes(1, 200);
+        let alone = decided_with((1..=200).map(|number| decision(number, None)).collect());
+        let alone = briefing(None, None, Vec::new(), Some(&alone), None).decisions;
+
+        let at_most = |size: u64, limit: u64| size <= limit && size + 12 > limit;
+        assert!(
+            at_most(both.0, 500) && at_most(both.0 + both.1, 1_000),
+            "{both:?}"
+        );
+        assert!(
+            at_most(short_handoff.0 + short_handoff.1, 1_000),
+            "{short_handoff:?}"
+        );
+        assert!(
+            at_most(few_decisions.0 + few_decisions.1, 1_000),
+            "{few_decisions:?}"
+        );
+        assert!(at_most(alone, 1_000), "{alone}");
+    }
+
+    #[test]
     fn a_handoff_without_an_item_has_no_section() {
         let mut left = left_for("web");
         left.handoff.handoff.done.clear();
         left.handoff.handoff.next_steps.clear();
 
-        let briefing = briefing(None, None, Vec::new(), Some(&left));
+        let briefing = briefing(None, None, Vec::new(), None, Some(&left));
 
         assert_eq!((briefing.text.as_str(), briefing.handoff), ("", 0));
     }
@@ -967,8 +1097,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            (repo.text.as_str(), repo.tokens, repo.budget),
-            ("", 0, BUDGET)
+            (repo.text.as_str(), repo.tokens, repo.decisions, repo.budget),
+            (NO_DECISIONS, 0, 103, BUDGET)
         );
     }
 
@@ -1013,13 +1143,14 @@ mod tests {
                 "# Scan\n\
                  \n\
                  Cloneyard scanned repo web at commit d207c66 on 2026-11-05. \
-                 Read {} for its stack, commands, CI, lines of code, licence, history, docs and agent files.\n",
+                 Read {} for its stack, commands, CI, lines of code, licence, history, docs and agent files.\n\
+                 \n{NO_DECISIONS}",
                 file.display()
             )
         );
-        assert_eq!(scanned.scan, tokens(&scanned.text));
+        assert_eq!(scanned.scan, scanned.tokens);
         assert!(!file.exists(), "showing the briefing wrote the scan");
-        assert_eq!((unborn.text.as_str(), unborn.scan), ("", 0));
+        assert_eq!((unborn.text.as_str(), unborn.scan), (NO_DECISIONS, 0));
         assert_eq!((project.text.as_str(), project.scan), ("", 0));
     }
 
@@ -1055,7 +1186,9 @@ mod tests {
             ]
         );
         assert!(
-            repo.text.ends_with("\n## Repo web\n\nTests: `npm test`.\n"),
+            repo.text.ends_with(&format!(
+                "\n## Repo web\n\nTests: `npm test`.\n\n{NO_DECISIONS}"
+            )),
             "{}",
             repo.text
         );
@@ -1107,7 +1240,10 @@ mod tests {
 
         let sizes: Vec<u64> = briefing.layers.iter().map(|layer| layer.tokens).collect();
         assert_eq!(sizes, [0, 0, 2_126]);
-        assert_eq!(briefing.tokens, tokens(&briefing.text));
+        assert_eq!(
+            briefing.tokens,
+            tokens(&briefing.text[..briefing.text.len() - NO_DECISIONS.len() - 1])
+        );
         assert!(briefing.tokens > BUDGET, "{}", briefing.tokens);
         assert_eq!(briefing.budget, BUDGET);
         assert!(briefing.text.contains(long.trim_end()));
@@ -1140,13 +1276,18 @@ mod tests {
         let commands = section(&[(Key::Test, "npm test")]);
         assert!(repo.text.starts_with(&commands), "{}", repo.text);
         assert!(
-            repo.text.ends_with("\n## Repo web\n\nAnswer in Polish.\n"),
+            repo.text.ends_with(&format!(
+                "\n## Repo web\n\nAnswer in Polish.\n\n{NO_DECISIONS}"
+            )),
             "{}",
             repo.text
         );
         assert_eq!(
             (repo.commands, repo.tokens),
-            (tokens(&commands), tokens(&repo.text))
+            (
+                tokens(&commands),
+                tokens(&repo.text[..repo.text.len() - NO_DECISIONS.len() - 1])
+            )
         );
         assert_eq!(
             client

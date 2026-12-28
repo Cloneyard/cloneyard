@@ -400,7 +400,7 @@
     {
       "name": "rules.show",
       "summary": "Shows the briefing of a project's or a repo's clones",
-      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties and before one with the last handoff left in the repo.",
+      "description": "Without params it shows the profile's rules alone, with a project the project's on top of them, and with a project and one of its repos all three layers, after a section with the repo's commands from its properties and before the project's decisions and the last handoff left in the repo.",
       "params": [
         {
           "name": "project",
@@ -2620,7 +2620,7 @@
         "type": "object"
       },
       "Briefing": {
-        "description": "The text a clone starts with, compiled from its repo's commands and the rules of its layers, and its size.",
+        "description": "The text a clone starts with, compiled from its repo's commands, the rules of its layers, its project's decisions and the last handoff, and its size.",
         "properties": {
           "budget": {
             "description": "The tokens a briefing should keep to; a longer one still reaches its clones whole.",
@@ -2634,8 +2634,14 @@
             "minimum": 0,
             "type": "integer"
           },
+          "decisions": {
+            "description": "The size of the section with the decisions in tokens, or 0 when no repo is asked for; it shares a limit of its own with the handoff, so neither counts in `tokens` or against the budget.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
           "handoff": {
-            "description": "The size of the section with the handoff in tokens, or 0 without one; it has a limit of its own, so it counts neither in `tokens` nor against the budget.",
+            "description": "The size of the section with the handoff in tokens, or 0 without one.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -2654,11 +2660,11 @@
             "type": "integer"
           },
           "text": {
-            "description": "The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it, then the last handoff left in the repo; empty when there is none of them.",
+            "description": "The repo's commands that its properties set and the file with its last scan, when a repo is asked for, then the rules of the layers that have any, each under a heading that names it, then, for a repo, the decisions that hold for it and how to add one, and the last handoff left in it; empty when there is none of them.",
             "type": "string"
           },
           "tokens": {
-            "description": "The size of the text without the handoff in tokens, its bytes divided by 4 and rounded up.",
+            "description": "The size of the text without the decisions and the handoff in tokens, its bytes divided by 4 and rounded up.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -2668,6 +2674,7 @@
           "text",
           "commands",
           "scan",
+          "decisions",
           "handoff",
           "layers",
           "tokens",
