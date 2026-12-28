@@ -44,21 +44,23 @@ fn foreign(name: &OsStr) -> bool {
     bytes.starts_with(b"ANTHROPIC_") || bytes.starts_with(b"CLAUDE") || bytes.starts_with(b"OTEL_")
 }
 
-/// The `--settings` of a clone: hooks that run `program hook <event>`, which no settings file in the checkout can turn off, `inside_sandbox`, Claude Code's own sandbox off, as its `bwrap` can't start inside Cloneyard's, and a rule to read each file in `read` without asking, as a file outside the checkout needs an approval that a headless clone can't get.
+/// The commands that a clone proposes decisions with; not all of `cy decision`, so that an unsandboxed one can't accept its own.
+const PROPOSE: [&str; 2] = ["cy decision add", "cy decision supersede"];
+
+/// The `--settings` of a clone: hooks that run `program hook <event>`, which no settings file in the checkout can turn off, `inside_sandbox`, Claude Code's own sandbox off, as its `bwrap` can't start inside Cloneyard's, and rules to propose a decision and to read each file in `read` without asking, as both need an approval that a headless clone can't get.
 #[must_use]
 pub fn settings(program: &str, inside_sandbox: bool, read: &[PathBuf]) -> String {
     let mut settings = json!({"hooks": hook::settings(program), "disableAllHooks": false});
     if inside_sandbox {
         settings["sandbox"] = json!({"enabled": false});
     }
-    if !read.is_empty() {
+    let allow: Vec<String> = PROPOSE
+        .iter()
+        .map(|command| format!("Bash({command}:*)"))
         // `//` starts an absolute path in a permission rule.
-        let allow: Vec<String> = read
-            .iter()
-            .map(|file| format!("Read(/{})", file.display()))
-            .collect();
-        settings["permissions"] = json!({ "allow": allow });
-    }
+        .chain(read.iter().map(|file| format!("Read(/{})", file.display())))
+        .collect();
+    settings["permissions"] = json!({ "allow": allow });
     settings.to_string()
 }
 
@@ -108,14 +110,26 @@ mod tests {
     }
 
     #[test]
+    fn the_settings_let_a_clone_propose_a_decision_and_run_no_other_cy_command() {
+        let allowed = [false, true].map(|inside| {
+            let settings: Value = serde_json::from_str(&settings("/bin/cy", inside, &[])).unwrap();
+            settings["permissions"].clone()
+        });
+
+        let propose =
+            json!({"allow": ["Bash(cy decision add:*)", "Bash(cy decision supersede:*)"]});
+        assert_eq!(allowed, [propose.clone(), propose]);
+    }
+
+    #[test]
     fn the_settings_let_the_clone_read_the_files_given_by_their_absolute_paths() {
         let read = [PathBuf::from("/data/briefings/scans/01K.txt")];
 
         let settings: Value = serde_json::from_str(&settings("/bin/cy", true, &read)).unwrap();
 
         assert_eq!(
-            settings["permissions"],
-            json!({"allow": ["Read(//data/briefings/scans/01K.txt)"]})
+            settings["permissions"]["allow"][2],
+            json!("Read(//data/briefings/scans/01K.txt)")
         );
     }
 
@@ -127,7 +141,6 @@ mod tests {
 
         assert_eq!(outside["disableAllHooks"], json!(false));
         assert_eq!(outside.get("sandbox"), None);
-        assert_eq!(outside.get("permissions"), None);
         assert_eq!(inside["sandbox"], json!({"enabled": false}));
         assert_eq!(inside["hooks"], outside["hooks"]);
         assert_eq!(

@@ -62,6 +62,11 @@ fn lists_every_method_and_which_of_them_take_params() {
             "property.show",
             "property.unset",
             "property.propose",
+            "decision.add",
+            "decision.list",
+            "decision.accept",
+            "decision.reject",
+            "decision.supersede",
             "account.add",
             "account.list",
             "clone.run",
@@ -93,6 +98,11 @@ fn lists_every_method_and_which_of_them_take_params() {
             "property.show",
             "property.unset",
             "property.propose",
+            "decision.add",
+            "decision.list",
+            "decision.accept",
+            "decision.reject",
+            "decision.supersede",
             "account.add",
             "clone.run",
             "clone.show",
@@ -767,6 +777,10 @@ fn results_refer_to_shared_schemas_in_components() {
             "CloneListResult",
             "CodeDir",
             "CommandKind",
+            "Decision",
+            "DecisionListResult",
+            "DecisionNumber",
+            "DecisionStatus",
             "Doc",
             "Handle",
             "Handoff",
@@ -850,5 +864,49 @@ fn describes_rpc_discover_as_the_openrpc_spec_does() {
                 }
             }
         })
+    );
+}
+
+#[test]
+fn describes_the_decision_methods_with_their_results_and_the_codes_of_their_errors() {
+    let document = document();
+
+    let described: Vec<(&str, &Value, Vec<i64>)> = [
+        "decision.add",
+        "decision.list",
+        "decision.accept",
+        "decision.reject",
+        "decision.supersede",
+    ]
+    .into_iter()
+    .map(|name| {
+        let codes = errors(&document, name)
+            .into_iter()
+            .map(|(code, ..)| code.as_i64().unwrap())
+            .collect();
+        let result = &method(&document, name)["result"]["schema"]["$ref"];
+        (name, result, codes)
+    })
+    .collect();
+
+    let decision = json!("#/components/schemas/Decision");
+    let list = json!("#/components/schemas/DecisionListResult");
+    assert_eq!(
+        described,
+        [
+            ("decision.add", &decision, vec![1700, 1701, 1702, 1703]),
+            ("decision.list", &list, vec![1700, 1702]),
+            (
+                "decision.accept",
+                &decision,
+                vec![1700, 1702, 1704, 1705, 1706]
+            ),
+            ("decision.reject", &decision, vec![1700, 1702, 1704, 1705]),
+            (
+                "decision.supersede",
+                &decision,
+                vec![1700, 1702, 1703, 1704, 1705, 1706]
+            ),
+        ]
     );
 }

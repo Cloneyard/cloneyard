@@ -31,6 +31,7 @@ pub(crate) enum Entity {
     Rules,
     Property,
     Handoff,
+    Decision,
 }
 
 impl Entity {
@@ -47,6 +48,7 @@ impl Entity {
             Self::Rules => "rules",
             Self::Property => "property",
             Self::Handoff => "handoff",
+            Self::Decision => "decision",
         }
     }
 
@@ -61,7 +63,8 @@ impl Entity {
             | Self::Session
             | Self::Rules
             | Self::Property
-            | Self::Handoff => &["id"],
+            | Self::Handoff
+            | Self::Decision => &["id"],
             Self::RepoPath => &["repo_id", "node_id"],
             Self::AccountDir => &["account_id", "node_id"],
         }
@@ -128,6 +131,11 @@ pub(crate) struct Changes<'a> {
 }
 
 impl Changes<'_> {
+    /// The time of the write, in milliseconds since the Unix epoch.
+    pub(crate) fn now(&self) -> i64 {
+        self.wall
+    }
+
     pub(crate) fn query_row<T, P: Params>(
         &self,
         sql: &str,

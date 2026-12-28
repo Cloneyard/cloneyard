@@ -65,6 +65,20 @@ pub(crate) fn scan(data_dir: &Path, id: Ulid) -> PathBuf {
         .join(format!("{id}.txt"))
 }
 
+/// The decisions that hold in the project with `id`, one JSON object a line, which the daemon writes at each start of a clone of the project: in a directory of its own, as a clone that is shown the file alone would lose it at the next write.
+pub(crate) fn decisions(data_dir: &Path, id: Ulid) -> PathBuf {
+    data_dir
+        .join("briefings")
+        .join("decisions")
+        .join(id.to_string())
+        .join("decisions.jsonl")
+}
+
+/// The directory first on the `PATH` of every clone, which holds `cy` alone.
+pub(crate) fn bin(data_dir: &Path) -> PathBuf {
+    data_dir.join("bin")
+}
+
 /// Where the holders of interactive clones listen, a directory the clones can't write.
 pub(crate) fn holders(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("holders")

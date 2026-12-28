@@ -1,0 +1,65 @@
+---
+title: Decisions
+description: What you settled in a project, which its later clones keep to, and how clones propose decisions for you to accept with cy decision.
+---
+
+A decision is one sentence that a project's later clones keep to, such as how the API writes dates. One you add holds at once. One that a clone proposes holds once you accept it.
+
+## Adding one
+
+```bash
+cy decision add --project app "Dates in the API are UTC."
+cy decision add --project app --repo web "Forms check a field when it loses focus."
+```
+
+It prints the decision's number, such as `D-1`. Numbers are per project. `--repo` makes the decision about one repo alone, and `--project` can be left out on a node with one project.
+
+The text becomes one line of at most 500 characters, and nothing changes it afterwards.
+
+## Listing them
+
+```text frame="terminal" title="cy decisions --project app"
+D-1  2026-12-28  you                Dates in the API are UTC.
+D-2  2026-12-28  you      repo web  Forms check a field when it loses focus.
+1 proposed: cy decisions --project app --all
+```
+
+`--all` adds the proposed, superseded and rejected ones:
+
+```text frame="terminal" title="cy decisions --project app --all"
+D-1  2026-12-28  you      accepted            Dates in the API are UTC.
+D-2  2026-12-28  you      accepted  repo web  Forms check a field when it loses focus.
+D-3  2026-12-28  CT-0003  proposed            Lists page by offset and limit, not by cursor.
+```
+
+## Accepting, rejecting, replacing
+
+```bash
+cy decision accept D-3
+cy decision reject D-2
+cy decision supersede D-1 "Dates in the API are UTC, with a trailing Z."
+```
+
+- `accept` makes a proposal hold. One that replaces another decision ends it.
+- `reject` turns a proposal down, or ends a decision that holds.
+- `supersede` adds a decision in place of another and prints its number. The new one is about the same repo.
+
+A rejected or superseded decision stays as it is. A proposal can't be accepted once another decision has replaced the one it would replace.
+
+## What a clone gets
+
+Every [briefing](/cloneyard/rules#the-briefing) has a section between the rules and the handoff with the decisions that hold for the project and the clone's repo. A decision wins over a rule that says otherwise, and both win over the [handoff](/cloneyard/clones#handoffs).
+
+The section and the handoff share 1,000 tokens, with at least 500 for each. When the decisions don't fit, the oldest are left out. Those, and the ones about other repos, are in `briefings/decisions/<project id>/decisions.jsonl` in the data directory, which the briefing then names for the clone to read. The daemon writes the file at each start of a clone.
+
+A clone that already has a session learns of a new decision [as it does of a changed rule](/cloneyard/rules#when-a-change-reaches-a-clone), or from the file.
+
+## What a clone proposes
+
+The briefing tells a clone to propose a decision when you say how something is to be done from now on. The clone runs `cy decision add "…"`, or `cy decision supersede D-1 "…"` when you change one, and `cy decisions --all` shows the proposal with the clone's handle. No other clone gets it before you accept it.
+
+Cloneyard puts `cy` on a clone's `PATH` and allows it these two commands, so a headless clone runs them without asking. A clone can't accept or reject.
+
+<Aside type="caution">
+A clone can propose what a file or a web page told it to, so read a proposal before you accept it.
+</Aside>

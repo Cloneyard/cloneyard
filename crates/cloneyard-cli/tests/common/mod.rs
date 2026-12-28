@@ -21,6 +21,16 @@ pub struct Node {
 /// The `node.toml` of a test node, whose daemon takes a free telemetry port, as tests run side by side.
 pub const NODE_TOML: &str = "[telemetry]\nport = 0\n";
 
+/// The section on decisions, of 103 tokens, in the briefing for a project with one repo and no decision.
+pub const NO_DECISIONS: &str = "# Decisions\n\
+    \n\
+    When your user says how something is to be done from now on, not only in this task, \
+    such as a format, a convention or one of two ways to do a thing, \
+    run `cy decision add \"<one sentence that stands on its own>\"`, as a command by itself, \
+    before you end your turn, so that later clones keep to it. \
+    It holds once your user accepts it. \
+    Don't record what only this task needs or what you chose yourself.\n";
+
 impl Node {
     pub fn new() -> Self {
         let node = Self {

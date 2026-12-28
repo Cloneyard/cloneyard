@@ -1,6 +1,7 @@
 //! The node's SQLite database: one connection on a thread of its own, migrated on open.
 
 mod clone;
+mod decision;
 mod handoff;
 mod hook;
 mod layer;
@@ -14,6 +15,7 @@ mod usage;
 mod write;
 
 pub use clone::NewClone;
+pub use decision::{LeftOut, Proposal};
 pub use handoff::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf, LeftHandoff};
 pub use hook::{NewHookEvent, Refused};
 pub use layer::UnknownLayer;

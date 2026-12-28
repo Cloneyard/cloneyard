@@ -50,6 +50,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new clone starts from the last handoff in its repo, at the end of its briefing, where `cy rules show` prints it with its size, and what is still open goes on from handoff to handoff ([#58](https://github.com/Cloneyard/cloneyard/issues/58)).
 - `cy clone run --from <handle>` starts a clone from the last handoff of the clone you name, in any repo of the project ([#58](https://github.com/Cloneyard/cloneyard/issues/58)).
 - The hook event of a `Bash` call keeps what its command printed, up to 1,000 characters each of stdout and stderr ([#58](https://github.com/Cloneyard/cloneyard/issues/58)).
+- `cy decision add "…"` records what you settled in a project or, with `--repo`, in one repo, `cy decision supersede` replaces a decision, and `cy decisions` lists those that hold ([#59](https://github.com/Cloneyard/cloneyard/issues/59)).
+- A new clone starts with the decisions that hold for its project and repo in its briefing, and reads all of the project's from a file when the briefing leaves some out ([#59](https://github.com/Cloneyard/cloneyard/issues/59)).
+- A clone proposes a decision with `cy decision add` when you tell it how something is done from now on, and later clones get it once you run `cy decision accept` ([#59](https://github.com/Cloneyard/cloneyard/issues/59)).
+- The decisions and the handoff in a briefing share 1,000 tokens, at least 500 for each, which `cy rules show` prints on lines of their own ([#59](https://github.com/Cloneyard/cloneyard/issues/59)).
 
 ### Fixed
 

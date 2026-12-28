@@ -1,4 +1,7 @@
 use std::env;
+use std::fs::{self, DirBuilder};
+use std::io;
+use std::os::unix::fs::{DirBuilderExt as _, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -68,6 +71,7 @@ impl Node {
             .with_context(|| format!("{} is not valid UTF-8", program.display()))?
             .to_owned();
         let store = Store::open(&paths::database(data_dir)).await?;
+        link_cy(&program, &paths::bin(data_dir))?;
         let id = store.node_id().await?;
         let found = adoption::find(&store, id, runtime_dir).await?;
         let kept: Vec<Ulid> = found.adopted.iter().map(|adopted| adopted.clone).collect();
@@ -109,5 +113,57 @@ impl Node {
         });
         adoption::adopt(&node, found.adopted).await;
         Ok(node)
+    }
+}
+
+/// Links `cy` in `bin` to `program`, the daemon's own binary, in place of the link of the daemon before.
+fn link_cy(program: &str, bin: &Path) -> anyhow::Result<()> {
+    DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(bin)
+        .with_context(|| format!("cannot create {}", bin.display()))?;
+    let link = bin.join("cy");
+    // A rename puts the new link in place at once, as a clone of an adopted holder may be running `cy`.
+    let temporary = bin.join(".cy.tmp");
+    match fs::remove_file(&temporary) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+        _ => symlink(program, &temporary).and_then(|()| fs::rename(&temporary, &link)),
+    }
+    .with_context(|| format!("cannot link {} to {program}", link.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::path::Path;
+
+    use tempfile::TempDir;
+
+    use super::link_cy;
+
+    #[test]
+    fn cy_links_to_the_binary_of_the_last_daemon_also_after_one_was_cut_between_link_and_rename() {
+        let dir = TempDir::new().unwrap();
+        let bin = dir.path().join("bin");
+        link_cy("/old/cloneyard", &bin).unwrap();
+        fs::write(bin.join(".cy.tmp"), "").unwrap();
+
+        link_cy("/new/cloneyard", &bin).unwrap();
+
+        let names: Vec<_> = fs::read_dir(&bin)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["cy"]);
+        assert_eq!(
+            fs::read_link(bin.join("cy")).unwrap(),
+            Path::new("/new/cloneyard")
+        );
+        assert_eq!(
+            fs::metadata(&bin).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
     }
 }

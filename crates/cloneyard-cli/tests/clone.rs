@@ -13,8 +13,8 @@ use std::time::{Duration, Instant};
 use rustix::termios::LocalModes;
 
 use common::{
-    Daemon, LOG_IN, NODE_TOML, Node, account_add, add_crm, bin_path, claude_dir, fake_claude,
-    project_add, stderr_of_failure, stdout_of_success, wait_until,
+    Daemon, LOG_IN, NO_DECISIONS, NODE_TOML, Node, account_add, add_crm, bin_path, claude_dir,
+    fake_claude, project_add, stderr_of_failure, stdout_of_success, wait_until,
 };
 
 mod common;
@@ -380,6 +380,27 @@ fn scan_file(node: &Node) -> PathBuf {
     files[0].clone()
 }
 
+/// The file with the decisions of the node's project, which its clones read: the only one under `briefings/decisions/` of the data dir.
+fn decisions_file(node: &Node) -> PathBuf {
+    let projects = node.home.path().join("data/cloneyard/briefings/decisions");
+    let dirs: Vec<PathBuf> = fs::read_dir(projects)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(dirs.len(), 1, "{dirs:?}");
+    dirs[0].join("decisions.jsonl")
+}
+
+/// The `--settings` of the node's sandboxed clones.
+fn settings(node: &Node) -> String {
+    let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
+    cloneyard_provider_claude::settings(
+        cy.to_str().unwrap(),
+        true,
+        &[scan_file(node), decisions_file(node)],
+    )
+}
+
 /// The section of a briefing on the scan of repo `app` at the commit `HEAD` of `repo` is on, made today.
 fn scan_section(node: &Node, repo: &Path) -> String {
     let head = git(repo, &["rev-parse", "--short=7", "HEAD"]);
@@ -447,14 +468,13 @@ fn the_clone_runs_claude_headless_on_its_session_and_account_in_its_checkout() {
     let session = field(&shown, "session");
     let prompt: serde_json::Value =
         serde_json::from_str(&recorded(&node, &session, "prompt")).unwrap();
-    let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
             "-p\n--input-format\nstream-json\n--output-format\nstream-json\n--verbose\n\
              --session-id\n{session}\n--permission-prompts\nnone\n--settings\n{}\n\
              --append-system-prompt-file\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
+            settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
     );
@@ -1139,7 +1159,10 @@ fn a_headless_clone_starts_with_its_briefing_from_a_file_outside_its_directory_t
         briefing.display()
     );
     assert!(
-        held.contains("\n# Rules\n") && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        held.contains("\n# Rules\n")
+            && held.ends_with(&format!(
+                "\n## Project app\n\nAnswer in Polish.\n\n{NO_DECISIONS}"
+            )),
         "{held}"
     );
     assert_eq!(fs::read_to_string(&briefing).unwrap(), held);
@@ -1186,13 +1209,15 @@ fn a_clone_starts_with_the_commands_of_its_repo_and_its_scan_before_the_rules() 
         held.starts_with(&format!(
             "{commands}\n{}\n# Rules\n",
             scan_section(&node, &repo)
-        )) && held.ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+        )) && held.ends_with(&format!(
+            "\n## Project app\n\nAnswer in Polish.\n\n{NO_DECISIONS}"
+        )),
         "{held}"
     );
 }
 
 #[test]
-fn a_clone_without_rules_starts_with_its_scan_alone_and_after_a_restart_resumes_with_the_rules_and_the_scan_as_they_are_then()
+fn a_clone_without_rules_starts_with_its_scan_and_how_to_propose_a_decision_and_after_a_restart_resumes_with_the_rules_and_the_scan_as_they_are_then()
  {
     let (node, repo, daemon) = node_with_project_and_account();
     fake_headless(&node, &format!("{BRIEFING}\n{SCAN}\n{HOOK}\n{ANSWER_EACH}"));
@@ -1249,10 +1274,12 @@ fn a_clone_without_rules_starts_with_its_scan_alone_and_after_a_restart_resumes_
         )),
         "{args}"
     );
-    assert_eq!(held[0], first_section);
+    assert_eq!(held[0], format!("{first_section}\n{NO_DECISIONS}"));
     assert!(
         held[1].starts_with(&format!("{}\n# Rules\n", scan_section(&node, &repo)))
-            && held[1].ends_with("\n## Project app\n\nAnswer in Polish.\n"),
+            && held[1].ends_with(&format!(
+                "\n## Project app\n\nAnswer in Polish.\n\n{NO_DECISIONS}"
+            )),
         "{}",
         held[1]
     );
@@ -2043,7 +2070,10 @@ fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after
     );
     let briefing = fs::read_to_string(briefing_of(&node, "CT-0002")).unwrap();
     let (rules, handoff) = briefing.split_once("\n# Handoff\n\n").unwrap();
-    assert!(rules.ends_with("\nAnswer in Polish.\n"), "{briefing}");
+    assert!(
+        rules.ends_with(&format!("\nAnswer in Polish.\n\n{NO_DECISIONS}")),
+        "{briefing}"
+    );
     assert!(
         handoff.starts_with("This is what clone CT-0001 left in this repo when its session ended")
             && handoff.contains("name its branch, `cloneyard/ct-0001`")
@@ -2059,7 +2089,10 @@ fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after
     let shown = stdout_of_success(&shown);
     let tokens = (briefing.len() - rules.len() - 1).div_ceil(4);
     assert!(
-        shown.starts_with(&briefing) && shown.ends_with(&format!("\nhandoff   {tokens} tokens\n")),
+        shown.starts_with(&briefing)
+            && shown.ends_with(&format!(
+                "\ndecisions  103 tokens\nhandoff    {tokens} tokens\n"
+            )),
         "{shown}"
     );
 }
@@ -2569,7 +2602,6 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
     let shown = show(&node, "CT-0001");
     let session = field(&shown, "session");
     let checkout = field(&shown, "checkout");
-    let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
     let config: serde_json::Value = serde_json::from_slice(
         &fs::read(claude_dir(&node, "personal").join(".claude.json")).unwrap(),
     )
@@ -2582,7 +2614,7 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
         recorded(&node, &session, "args"),
         format!(
             "--session-id\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
+            settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
     );
@@ -2633,7 +2665,9 @@ fn an_interactive_clone_starts_with_its_briefing() {
     );
     let held = fs::read_to_string(briefing).unwrap();
     assert!(
-        held.ends_with("\n## Profile\n\nAnswer in Polish.\n"),
+        held.ends_with(&format!(
+            "\n## Profile\n\nAnswer in Polish.\n\n{NO_DECISIONS}"
+        )),
         "{held}"
     );
 }
@@ -3027,12 +3061,11 @@ fn clone_send_to_an_interactive_clone_whose_claude_ended_between_its_turns_resum
         recorded(&node, &session, "messages") == "Again\n"
     });
     wait_for_state(&node, &interactive("idle"));
-    let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
             "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n--\nAgain\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
+            settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
     );
@@ -3231,7 +3264,6 @@ fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_en
     terminal.type_keys(b"/exit\r");
     let (status, printed, cooked) = terminal.ended();
 
-    let cy = fs::canonicalize(env!("CARGO_BIN_EXE_cy")).unwrap();
     assert!(status.success(), "{status:?}: {printed:?}");
     assert!(printed.ends_with("clone CT-0001 ended\r\n"), "{printed:?}");
     assert!(!printed.contains("the daemon is gone"), "{printed:?}");
@@ -3240,7 +3272,7 @@ fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_en
         recorded(&node, &session, "args"),
         format!(
             "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
-            cloneyard_provider_claude::settings(cy.to_str().unwrap(), true, &[scan_file(&node)]),
+            settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
     );
@@ -3416,4 +3448,202 @@ fn cy_attach_refuses_a_headless_or_a_stopped_clone_and_a_stdin_that_is_no_termin
         stderr_of_failure(&without),
         "error: cy attach needs a terminal on stdin\n"
     );
+}
+
+/// Runs each line of `$HOME/commands` in the clone and records what they print and their exit codes as `commands`; after [`RECORD`].
+const RUN_COMMANDS: &str = r#"while IFS= read -r command; do
+    sh -c "$command" 2>&1
+    echo "exit $?"
+done < "$HOME/commands" > "$out/commands""#;
+
+/// The output of `commands`, run by a new clone with `handle` in its sandbox, and that clone's session.
+fn in_a_clone(node: &Node, handle: &str, commands: &[&str]) -> (String, String) {
+    fs::write(
+        node.home.path().join("commands"),
+        commands.join("\n") + "\n",
+    )
+    .unwrap();
+    fake_headless(
+        node,
+        &format!("{BRIEFING}\n{HOOK}\n{RECORD}\n{RUN_COMMANDS}\n{ANSWER}"),
+    );
+    assert_eq!(
+        stdout_of_success(&run(node, "Decide")),
+        format!("{handle}\n")
+    );
+    wait_until("the turn to end", || {
+        field(&show(node, handle), "state") == "idle"
+    });
+    let session = field(&show(node, handle), "session");
+    (recorded(node, &session, "commands"), session)
+}
+
+fn decision(node: &Node, args: &[&str]) -> String {
+    stdout_of_success(&node.cy("decision").args(args).output().unwrap())
+}
+
+/// The lines of `cy decisions --all` without their day.
+fn all_decisions(node: &Node) -> Vec<String> {
+    let output = node.cy("decisions").arg("--all").output().unwrap();
+    stdout_of_success(&output)
+        .lines()
+        .map(|line| {
+            let mut cells = line.splitn(3, "  ");
+            let (number, _day) = (cells.next().unwrap(), cells.next().unwrap());
+            format!("{number}  {}", cells.next().unwrap())
+        })
+        .collect()
+}
+
+#[test]
+fn a_clone_proposes_decisions_with_cy_from_its_path_and_only_its_user_accepts_them() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    decision(&node, &["add", "Lists page by cursor."]);
+
+    let (printed, _) = in_a_clone(
+        &node,
+        "CT-0001",
+        &[
+            "cy decision add --repo app 'Dates are UTC.'",
+            "cy decision supersede D-1 'Lists page by offset.'",
+            "cy decision accept D-2",
+            "cy decision reject D-1",
+            "cy decision add --project app 'Tabs.'",
+            "cy decision add ' '",
+        ],
+    );
+    wait_until("the proposals", || all_decisions(&node).len() == 3);
+    let proposed = all_decisions(&node);
+    let accepted = decision(&node, &["accept", "D-3"]);
+
+    assert_eq!(
+        printed,
+        "proposed the decision; it holds once your user accepts it\n\
+         exit 0\n\
+         proposed the decision; it holds once your user accepts it\n\
+         exit 0\n\
+         error: a clone can't accept or reject a decision, only its user can\n\
+         exit 1\n\
+         error: a clone can't accept or reject a decision, only its user can\n\
+         exit 1\n\
+         error: a clone proposes decisions only for its own project, so leave out --project\n\
+         exit 1\n\
+         error: a decision needs a text\n\
+         exit 1\n"
+    );
+    assert_eq!(
+        proposed,
+        [
+            "D-1  you      accepted                          Lists page by cursor.",
+            "D-2  CT-0001  proposed                repo app  Dates are UTC.",
+            "D-3  CT-0001  proposed  replaces D-1            Lists page by offset.",
+        ]
+    );
+    assert_eq!(accepted, "accepted D-3\n");
+    assert_eq!(
+        all_decisions(&node)[0],
+        "D-1  you      superseded  replaced by D-3            Lists page by cursor."
+    );
+}
+
+#[test]
+fn cy_in_a_clone_whose_spool_is_gone_fails_to_propose_a_decision() {
+    let node = Node::new();
+    let spool = node.home.path().join("spool");
+
+    let output = node
+        .cy("decision")
+        .args(["add", "Dates are UTC."])
+        .env("CLONEYARD_SPOOL", &spool)
+        .output()
+        .unwrap();
+
+    let error = stderr_of_failure(&output);
+    assert!(error.contains("cannot open"), "{error}");
+}
+
+/// The decisions that the clone with `handle` started with, as `D-1: <text>`.
+fn started_with(node: &Node, handle: &str) -> Vec<String> {
+    fs::read_to_string(briefing_of(node, handle))
+        .unwrap()
+        .lines()
+        .filter_map(|line| line.strip_prefix("- "))
+        .filter(|line| line.starts_with("D-"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The numbers and texts in the file with the decisions of the node's project.
+fn in_the_file(node: &Node) -> Vec<String> {
+    fs::read_to_string(decisions_file(node))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let line: serde_json::Value = serde_json::from_str(line).unwrap();
+            format!(
+                "{}: {}",
+                line["id"].as_str().unwrap(),
+                line["decision"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_clone_starts_with_the_decisions_that_hold_and_not_with_one_replaced_or_proposed() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    decision(&node, &["add", "Lists page by cursor."]);
+    let start = |handle: &str, commands: &[&str]| {
+        in_a_clone(&node, handle, commands);
+        let started = started_with(&node, handle);
+        assert_eq!(in_the_file(&node), started);
+        started
+    };
+
+    let after_add = start("CT-0001", &["true"]);
+    decision(&node, &["supersede", "D-1", "Lists page by offset."]);
+    let after_supersede = start("CT-0002", &["cy decision add 'Dates are UTC.'"]);
+    wait_until("the proposal", || all_decisions(&node).len() == 3);
+    let while_proposed = start("CT-0003", &["true"]);
+    decision(&node, &["accept", "D-3"]);
+    let after_accept = start("CT-0004", &["true"]);
+
+    assert_eq!(after_add, ["D-1: Lists page by cursor."]);
+    assert_eq!(after_supersede, ["D-2: Lists page by offset."]);
+    assert_eq!(while_proposed, after_supersede);
+    assert_eq!(
+        after_accept,
+        ["D-2: Lists page by offset.", "D-3: Dates are UTC."]
+    );
+}
+
+#[test]
+fn a_running_clone_reads_the_decisions_that_a_later_clone_started_with_but_cannot_write_them() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            "{RECORD}\n{WAIT_FOR_GO}\n\
+             file=$(printf '%s' \"$*\" | sed -n 's|.*Read(/\\([^)]*decisions.jsonl\\)).*|\\1|p')\n\
+             cat \"$file\" > \"$out/decisions\" 2>&1\n\
+             {{ echo planted >> \"$file\"; }} 2> \"$out/decisions-write-error\"\n\
+             {ANSWER}"
+        ),
+    );
+    stdout_of_success(&run(&node, "First"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    recorded(&node, &session, "prompt");
+    decision(&node, &["add", "Dates are UTC."]);
+    stdout_of_success(&run(&node, "Second"));
+
+    let file = decisions_file(&node);
+    fs::write(node.home.path().join("go"), "").unwrap();
+
+    let write_error = recorded(&node, &session, "decisions-write-error");
+    assert_eq!(
+        recorded(&node, &session, "decisions"),
+        fs::read_to_string(&file).unwrap()
+    );
+    assert_eq!(in_the_file(&node), ["D-1: Dates are UTC."]);
+    assert!(write_error.contains("Permission denied"), "{write_error}");
 }

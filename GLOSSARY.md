@@ -81,7 +81,7 @@ What one hook of a clone's provider reports, such as a tool call, a permission p
 _Avoid_: hook, callback, notification
 
 **Spool**:
-The directory in a clone's own one where its hook events, and the states an interactive clone's terminal reports, wait for the daemon, a file each, until the daemon records them.
+The directory in a clone's own one where its hook events, and the states an interactive clone's terminal reports, wait for the daemon, with the decisions it proposes, a file each, until the daemon records them.
 _Avoid_: queue, inbox, outbox
 
 **Usage**:
@@ -104,12 +104,16 @@ _Avoid_: global, user settings
 Text you give Cloneyard for its clones to follow, in three layers: your profile's, a project's and a repo's.
 _Avoid_: instructions, prompt
 
+**Decision**:
+What was settled in a project, in one sentence that its later clones keep to; you add one or accept one that a clone proposed, and it holds until another supersedes it or you reject it.
+_Avoid_: rule, choice, convention
+
 **Property**:
 A named value of your profile, a project or a repo that clones use, such as a repo's test command or a project's default account; a repo takes its project's value and a project your profile's unless it sets its own.
 _Avoid_: config, setting, option
 
 **Briefing**:
-The text a clone starts with, which the daemon compiles from its repo's commands, the rules of the profile, the clone's project and its repo, and the handoff the clone starts from.
+The text a clone starts with, which the daemon compiles from its repo's commands, the rules of the profile, the clone's project and its repo, the decisions that hold there, and the handoff the clone starts from.
 _Avoid_: context, system prompt
 
 **Handoff**:

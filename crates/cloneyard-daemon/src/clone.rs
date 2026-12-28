@@ -1,6 +1,8 @@
-use std::ffi::OsStr;
+use std::env;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, DirBuilder, File};
 use std::io;
+use std::iter;
 use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::Path;
 use std::process::Stdio;
@@ -328,7 +330,14 @@ pub(crate) async fn account_dir(node: &Node, clone: &Clone) -> Result<String, St
         .ok_or_else(|| format!("account {} has no directory on this node", clone.account))
 }
 
-/// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, with its spool and its telemetry, in the sandbox, which reads the files `written` for it, unless the clone is unsandboxed, the clone's directory and its telemetry token.
+/// The `PATH` that looks in `bin` before the directories of the `inherited` one.
+fn path_from(bin: &Path, inherited: Option<OsString>) -> Result<OsString, String> {
+    let inherited = inherited.unwrap_or_else(|| "/usr/bin:/bin".into());
+    env::join_paths(iter::once(bin.to_owned()).chain(env::split_paths(&inherited)))
+        .map_err(|error| format!("cannot put {} on the PATH: {error}", bin.display()))
+}
+
+/// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, with its spool, `cy` on its `PATH` and its telemetry, in the sandbox, which reads the files `written` for it, unless the clone is unsandboxed, the clone's directory and its telemetry token.
 async fn prepare<'a>(
     node: &Node,
     clone: &'a Clone,
@@ -347,7 +356,11 @@ async fn prepare<'a>(
         .map_err(|error| format!("cannot trust the checkout: {error:#}"))?;
     claude
         .current_dir(checkout)
-        .env(spool::VARIABLE, spool::dir(clone_dir));
+        .env(spool::VARIABLE, spool::dir(clone_dir))
+        .env(
+            "PATH",
+            path_from(&paths::bin(&node.data_dir), env::var_os("PATH"))?,
+        );
     let token = node.tokens.issue(clone.id);
     telemetry::send_events(&mut claude, node.telemetry_port, &token);
     if clone.unsandboxed {
@@ -356,7 +369,7 @@ async fn prepare<'a>(
     let objects = sandbox::borrowed_objects(node, clone)
         .await
         .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
-    let mut read = written.files();
+    let mut read = written.shown();
     read.push(objects);
     let command = sandbox::enter(node, clone_dir, account_dir, &read, claude).await?;
     Ok((command, clone_dir, token))
@@ -379,7 +392,7 @@ async fn spawn(
     sessions: Vec<String>,
 ) -> Result<(), String> {
     let written = briefing(node, clone).await?;
-    let settings = provider::settings(&node.program, !clone.unsandboxed, written.scan.as_slice());
+    let settings = provider::settings(&node.program, !clone.unsandboxed, &written.named());
     let claude = headless::command(account_dir, session, &settings, &written.briefing);
     let (mut command, clone_dir, _) = prepare(node, clone, account_dir, &written, claude).await?;
     node.spools
@@ -418,7 +431,7 @@ async fn hold(
         .create(&holders)
         .map_err(|error| format!("cannot create {}: {error}", holders.display()))?;
     let written = briefing(node, clone).await?;
-    let settings = provider::settings(&node.program, !clone.unsandboxed, written.scan.as_slice());
+    let settings = provider::settings(&node.program, !clone.unsandboxed, &written.named());
     let claude = interactive::command(account_dir, session, &settings, &written.briefing, prompt);
     let (claude, clone_dir, token) = prepare(node, clone, account_dir, &written, claude).await?;
     let files = paths::holder(&node.runtime_dir, clone.handle);
@@ -825,12 +838,23 @@ mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::{commit_of, make_checkout};
+    use super::{commit_of, make_checkout, path_from};
     use crate::node::Node;
     use crate::paths;
     use crate::router::tests::{connect, new_repo, open_node};
     use crate::sandbox::{Sandboxing, objects_of};
     use crate::spool::tests::add_clone_in;
+
+    #[test]
+    fn the_path_of_a_clone_starts_with_the_directory_of_cy_also_without_an_inherited_one() {
+        let paths = [Some("/opt/bin:/usr/bin".into()), None]
+            .map(|inherited| path_from(Path::new("/data/bin"), inherited).unwrap());
+
+        assert_eq!(
+            paths,
+            ["/data/bin:/opt/bin:/usr/bin", "/data/bin:/usr/bin:/bin"]
+        );
+    }
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let output = Command::new("git")
