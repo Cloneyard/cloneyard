@@ -377,7 +377,7 @@ fn list<T: DeserializeOwned>(json: &str) -> anyhow::Result<Vec<T>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -393,8 +393,8 @@ mod tests {
     use crate::store::tests::{NOW, change_log, new_repo, open, open_at, sql};
     use crate::{NewClone, Store};
 
-    /// Adds an event of `clone` at `at`, which is its payload too, and hands off when the session ends or is compacted.
-    async fn record(store: &Store, clone: &Clone, hook: &str, at: i64) {
+    /// Adds an event of `clone` at `at`, which is its payload too, with a handoff and a search due when the session ends or is compacted.
+    pub(crate) async fn record(store: &Store, clone: &Clone, hook: &str, at: i64) {
         let session = &clone.sessions[0].provider_id;
         let mut event = event(clone, session, hook, &at.to_string());
         event.at = at;
@@ -421,7 +421,7 @@ mod tests {
         (hook.to_owned(), state.to_owned(), None)
     }
 
-    fn events(events: &[(&str, i64)]) -> Vec<(String, String)> {
+    pub(crate) fn events(events: &[(&str, i64)]) -> Vec<(String, String)> {
         events
             .iter()
             .map(|(hook, at)| ((*hook).to_owned(), at.to_string()))
@@ -443,7 +443,7 @@ mod tests {
         HandoffEnd::Written(lists.clone())
     }
 
-    const USED: Usage = Usage {
+    pub(crate) const USED: Usage = Usage {
         input_tokens: 9_122,
         output_tokens: 150,
         cache_read_tokens: 930,
@@ -474,17 +474,16 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        let logged = change_log(&dir);
-        assert_eq!(logged.len(), before + 2);
+        let logged: Vec<_> = change_log(&dir)
+            .into_iter()
+            .skip(before)
+            .filter(|row| row.entity == "handoff")
+            .map(|row| row.fields)
+            .collect();
+        assert_eq!(logged.len(), 2);
         assert_eq!(
-            (
-                logged[before + 1].entity.as_str(),
-                &logged[before + 1].fields
-            ),
-            (
-                "handoff",
-                &json!({"id": id, "clone_id": clone.id, "event_id": event_id, "state": "due"})
-            )
+            logged[1],
+            json!({"id": id, "clone_id": clone.id, "event_id": event_id, "state": "due"})
         );
     }
 

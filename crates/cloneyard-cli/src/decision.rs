@@ -188,6 +188,7 @@ mod tests {
             project: "app".to_owned(),
             repo: None,
             text: text.to_owned(),
+            said: None,
             status,
             clone: None,
             session: None,

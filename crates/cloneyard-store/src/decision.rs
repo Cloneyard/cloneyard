@@ -340,7 +340,8 @@ impl Store {
                 from: Some(Origin {
                     clone_id: clone,
                     session_id,
-                    file,
+                    file: Some(file),
+                    said: None,
                     at,
                 }),
             };
@@ -586,27 +587,30 @@ fn repo_id(
 }
 
 /// A decision to add; its fields are those of the table.
-struct New {
-    project_id: String,
-    node_id: String,
-    repo_id: Option<String>,
-    text: String,
-    status: Status,
-    supersedes: Option<String>,
+pub(crate) struct New {
+    pub(crate) project_id: String,
+    pub(crate) node_id: String,
+    pub(crate) repo_id: Option<String>,
+    pub(crate) text: String,
+    pub(crate) status: Status,
+    pub(crate) supersedes: Option<String>,
     /// `None` for one of the user's, which is from now.
-    from: Option<Origin>,
+    pub(crate) from: Option<Origin>,
 }
 
-/// The clone that proposed a decision, and when.
-struct Origin {
-    clone_id: String,
-    session_id: Option<String>,
-    file: String,
-    at: i64,
+/// The clone that a proposed decision comes from, and when.
+pub(crate) struct Origin {
+    pub(crate) clone_id: String,
+    pub(crate) session_id: Option<String>,
+    /// The file in the clone's spool, for one that the clone proposed itself.
+    pub(crate) file: Option<String>,
+    /// The user's words, for one that a search found.
+    pub(crate) said: Option<String>,
+    pub(crate) at: i64,
 }
 
 /// Adds `new` with the next number of its project on its node.
-fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
+pub(crate) fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
     let New {
         project_id,
         node_id,
@@ -638,6 +642,7 @@ fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
         clone_id,
         session_id,
         file,
+        said,
         ..
     }) = from
     {
@@ -645,6 +650,7 @@ fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
             ("clone_id", json!(clone_id)),
             ("session_id", json!(session_id)),
             ("file", json!(file)),
+            ("said", json!(said)),
         ]);
     }
     changes.insert(Entity::Decision, &fields)?;
@@ -652,7 +658,7 @@ fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
 }
 
 /// The decisions that `condition` holds for, by number.
-fn read(
+pub(crate) fn read(
     connection: &Connection,
     condition: &str,
     params: impl Params,
@@ -662,7 +668,7 @@ fn read(
          decision.status, clone.handle, session.provider_id, decision.at, replaced.number, \
          (SELECT later.number FROM decision AS later WHERE later.supersedes = decision.id \
          AND decision.status = 'superseded' AND later.status IN ('accepted', 'superseded') \
-         ORDER BY later.status, later.number DESC LIMIT 1) FROM decision \
+         ORDER BY later.status, later.number DESC LIMIT 1), decision.said FROM decision \
          JOIN project ON project.id = decision.project_id \
          LEFT JOIN repo ON repo.id = decision.repo_id \
          LEFT JOIN clone ON clone.id = decision.clone_id \
@@ -679,6 +685,7 @@ fn read(
             project: row.get(2)?,
             repo: row.get(3)?,
             text: row.get(4)?,
+            said: row.get(11)?,
             status: Status::Proposed,
             clone: row.get::<_, Option<u32>>(6)?.map(Handle::new),
             session: row.get(7)?,
@@ -843,6 +850,7 @@ mod tests {
                 project: "app".to_owned(),
                 repo: None,
                 text: "Dates in the API are UTC.".to_owned(),
+                said: None,
                 status: Status::Accepted,
                 clone: None,
                 session: None,
@@ -1249,6 +1257,7 @@ mod tests {
                 project: "app".to_owned(),
                 repo: None,
                 text: "Lists page by offset.".to_owned(),
+                said: None,
                 status: Status::Proposed,
                 clone: Some(clone.handle),
                 session: Some("second".to_owned()),

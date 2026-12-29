@@ -8,12 +8,14 @@ use crate::write::Changes;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Kind {
     Handoff,
+    Decisions,
 }
 
 impl Kind {
     fn as_str(self) -> &'static str {
         match self {
             Self::Handoff => "handoff",
+            Self::Decisions => "decisions",
         }
     }
 }

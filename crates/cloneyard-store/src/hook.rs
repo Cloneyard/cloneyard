@@ -29,7 +29,7 @@ pub struct NewHookEvent {
     pub payload: String,
     /// The state that the hook gives a clone that is working, blocked or idle.
     pub state: Option<State>,
-    /// Whether a handoff of the clone is due with it.
+    /// Whether a handoff of the clone and a search for decisions in its session are due with it.
     pub hands_off: bool,
 }
 
@@ -43,7 +43,7 @@ pub enum Refused {
 }
 
 impl Store {
-    /// Adds a hook event of a clone in one transaction, with its session when that is new and the handoff that is due with it, and gives a headless clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
+    /// Adds a hook event of a clone in one transaction, with its session when that is new and the handoff and the search for decisions that are due with it, and gives a headless clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
     ///
     /// # Errors
     ///
@@ -109,15 +109,17 @@ impl Store {
                 ],
             )?;
             if hands_off {
-                changes.insert(
-                    Entity::Handoff,
-                    &[
-                        ("id", json!(Ulid::generate())),
-                        ("clone_id", json!(clone_id)),
-                        ("event_id", json!(id)),
-                        ("state", json!("due")),
-                    ],
-                )?;
+                for entity in [Entity::Handoff, Entity::DecisionSearch] {
+                    changes.insert(
+                        entity,
+                        &[
+                            ("id", json!(Ulid::generate())),
+                            ("clone_id", json!(clone_id)),
+                            ("event_id", json!(id)),
+                            ("state", json!("due")),
+                        ],
+                    )?;
+                }
             }
             let current = state_of(&current)?;
             // An interactive clone's terminal gives its state, as a rejected permission fires no `Stop`.

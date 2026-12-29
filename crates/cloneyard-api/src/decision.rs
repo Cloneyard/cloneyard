@@ -366,12 +366,14 @@ pub struct Decision {
     pub repo: Option<String>,
     /// One line without control characters.
     pub text: String,
+    /// Your own words that Cloneyard found it in when it looked through the session, on one line without control characters, or null when you added it or the clone proposed it.
+    pub said: Option<String>,
     pub status: Status,
-    /// The clone that proposed it, or null when you added it.
+    /// The clone that proposed it or had the session it was found in, or null when you added it.
     pub clone: Option<Handle>,
     /// The provider's id of the session that clone was in, or null when you added it.
     pub session: Option<String>,
-    /// When it was added or proposed, in milliseconds since the Unix epoch.
+    /// When it was added or proposed, or when the session it was found in ended or was compacted, in milliseconds since the Unix epoch.
     pub at: i64,
     /// The decision it replaces, or would once it is accepted, or null when it replaces none.
     pub supersedes: Option<Number>,
@@ -383,7 +385,7 @@ pub struct Decision {
 #[schemars(rename = "DecisionStatus")]
 #[serde(rename_all = "kebab-case")]
 pub enum Status {
-    /// A clone proposed it, and it holds once you accept it.
+    /// A clone proposed it or it was found in a session, and it holds once you accept it.
     Proposed,
     /// It holds.
     Accepted,

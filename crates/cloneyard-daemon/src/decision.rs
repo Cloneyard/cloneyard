@@ -375,6 +375,7 @@ pub(crate) mod tests {
             project: "app".to_owned(),
             repo: repo.map(str::to_owned),
             text: format!("Thing {number} is settled."),
+            said: None,
             status: Status::Accepted,
             clone: None,
             session: None,

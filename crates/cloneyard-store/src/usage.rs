@@ -283,7 +283,7 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
-    use cloneyard_api::clone::{Clone, Usage};
+    use cloneyard_api::clone::{Clone, State, Usage};
     use cloneyard_api::usage::{ProjectUsage, ToolUsage};
     use tempfile::TempDir;
     use ulid::Ulid;
@@ -294,8 +294,8 @@ mod tests {
     use crate::hook::tests::event;
     use crate::store::tests::{new_repo, open, open_at};
     use crate::{
-        ApiRequest, HandoffEnd, NewHookEvent, NewTelemetry, Store, TelemetryEvent, ToolDecision,
-        ToolResult,
+        ApiRequest, HandoffEnd, NewHookEvent, NewTelemetry, SearchEnd, Store, TelemetryEvent,
+        ToolDecision, ToolResult,
     };
 
     const T: i64 = 1_764_000_000_000;
@@ -615,6 +615,36 @@ mod tests {
         assert_eq!(every, [of("api", 1_000, 0), of("app", 110, 220)]);
         assert_eq!(only_app, [of("app", 110, 220)]);
         assert_eq!((later, elsewhere.unwrap()), (Vec::new(), Vec::new()));
+    }
+
+    #[tokio::test]
+    async fn a_search_for_decisions_that_was_tried_twice_counts_twice_each_at_its_own_time() {
+        let dir = TempDir::new().unwrap();
+        let now = Arc::new(AtomicI64::new(T));
+        let store = open_at(&dir, &now).await;
+        let app = fixture(&store).await;
+        let clone = add(&store, &app, "s1").await;
+        store
+            .set_clone_state(clone.id, State::Done, None)
+            .await
+            .unwrap();
+        fail_to_hand_off(&store, app.node, &clone, 0).await;
+        let search = store.due_search(app.node).await.unwrap().unwrap().id;
+        let failed = SearchEnd::Failed {
+            reason: "no answer".to_owned(),
+        };
+        for (at, end, count) in [(T, failed, 3), (T + 1, SearchEnd::Done(Vec::new()), 30)] {
+            now.store(at, Ordering::SeqCst);
+            store.end_search(search, end, used(count)).await.unwrap();
+        }
+
+        let mut counted = Vec::new();
+        for since in [T, T + 1] {
+            let projects = store.project_usage(app.node, since, None).await.unwrap();
+            counted.push(projects[0].decisions);
+        }
+
+        assert_eq!(counted, [used(33), used(30)]);
     }
 
     #[tokio::test]

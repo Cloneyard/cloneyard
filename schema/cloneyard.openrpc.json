@@ -3072,7 +3072,7 @@
         "description": "Something settled in a project, for its later clones to keep to instead of settling it again; its text never changes, only its status does.",
         "properties": {
           "at": {
-            "description": "When it was added or proposed, in milliseconds since the Unix epoch.",
+            "description": "When it was added or proposed, or when the session it was found in ended or was compacted, in milliseconds since the Unix epoch.",
             "format": "int64",
             "type": "integer"
           },
@@ -3085,7 +3085,7 @@
                 "type": "null"
               }
             ],
-            "description": "The clone that proposed it, or null when you added it."
+            "description": "The clone that proposed it or had the session it was found in, or null when you added it."
           },
           "id": {
             "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -3100,6 +3100,13 @@
           },
           "repo": {
             "description": "The name of the repo it is about, or null for the whole project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "said": {
+            "description": "Your own words that Cloneyard found it in when it looked through the session, on one line without control characters, or null when you added it or the clone proposed it.",
             "type": [
               "string",
               "null"
@@ -3188,7 +3195,7 @@
         "oneOf": [
           {
             "const": "proposed",
-            "description": "A clone proposed it, and it holds once you accept it.",
+            "description": "A clone proposed it or it was found in a session, and it holds once you accept it.",
             "type": "string"
           },
           {
