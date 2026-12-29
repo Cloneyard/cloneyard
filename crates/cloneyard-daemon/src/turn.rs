@@ -5,10 +5,11 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 
-use cloneyard_api::clone::Clone;
-use cloneyard_provider_claude::answer::{self, Answer, Usage};
+use cloneyard_api::clone::{Clone, Usage};
+use cloneyard_provider_claude::answer;
 use cloneyard_provider_claude::digest::{digest, relative};
 use cloneyard_scan::text::plain;
+use serde_json::Value;
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
@@ -17,6 +18,14 @@ use crate::{clone, process, sandbox};
 
 /// How long a turn may take.
 const LIMIT: Duration = Duration::from_secs(60);
+
+/// What a turn gave and used.
+pub(crate) struct Answer {
+    /// The JSON that fits the schema, or why there is none.
+    pub(crate) output: Result<Value, String>,
+    /// Nothing when the turn ended without saying it.
+    pub(crate) used: Usage,
+}
 
 /// A turn over the hook events of a clone.
 pub(crate) struct Turn<'a> {
@@ -50,14 +59,24 @@ impl<'a> Turn<'a> {
         digest(events, &self.checkout)
     }
 
-    /// What `claude` answers to `input`, in the clone's directory and in its sandbox when it has one; a turn that ends without a result doesn't say what it used, which is then nothing.
+    /// What `claude` answers to `input`, in the clone's directory and in its sandbox when it has one.
     pub(crate) async fn ask(&self, node: &Node, system: &str, schema: &str, input: &str) -> Answer {
-        self.result(node, system, schema, input)
-            .await
-            .unwrap_or_else(|reason| Answer {
+        match self.result(node, system, schema, input).await {
+            Ok(answer::Answer { output, usage }) => Answer {
+                output,
+                used: Usage {
+                    input_tokens: usage.input_tokens,
+                    output_tokens: usage.output_tokens,
+                    cache_read_tokens: usage.cache_read_tokens,
+                    cache_creation_tokens: usage.cache_creation_tokens,
+                    cost_usd_micros: usage.cost_usd_micros,
+                },
+            },
+            Err(reason) => Answer {
                 output: Err(reason),
-                usage: Usage::default(),
-            })
+                used: Usage::default(),
+            },
+        }
     }
 
     async fn result(
@@ -66,7 +85,7 @@ impl<'a> Turn<'a> {
         system: &str,
         schema: &str,
         input: &str,
-    ) -> Result<Answer, String> {
+    ) -> Result<answer::Answer, String> {
         let account_dir = clone::account_dir(node, self.clone).await?;
         let account_dir = Path::new(&account_dir);
         let mut claude = answer::command(account_dir, system, schema);
@@ -84,7 +103,7 @@ impl<'a> Turn<'a> {
 }
 
 /// What `claude` answers to `input`, or why it gives no result within `limit`, after which it is killed, as when this is dropped.
-async fn ask(mut claude: Command, input: &str, limit: Duration) -> Result<Answer, String> {
+async fn ask(mut claude: Command, input: &str, limit: Duration) -> Result<answer::Answer, String> {
     let mut child = claude
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

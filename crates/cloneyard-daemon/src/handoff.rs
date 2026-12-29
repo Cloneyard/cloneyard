@@ -4,10 +4,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use cloneyard_api::clone::{Clone, Handle, HandleParams, HandoffError, HandoffResult, RunError};
+use cloneyard_api::clone::{
+    Clone, Handle, HandleParams, HandoffError, HandoffResult, RunError, Usage,
+};
 use cloneyard_api::handoff::State;
 use cloneyard_api::project::{Project, Repo};
-use cloneyard_provider_claude::answer::Answer;
 use cloneyard_scan::text::plain;
 use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf};
 use serde::Deserialize;
@@ -17,7 +18,7 @@ use tokio::time::Instant;
 use ulid::Ulid;
 
 use crate::node::Node;
-use crate::turn::Turn;
+use crate::turn::{Answer, Turn};
 
 /// How long a new clone waits for a handoff that is due.
 pub(crate) const WAIT: Duration = Duration::from_secs(60);
@@ -163,47 +164,57 @@ async fn write_newest(node: &Node) -> anyhow::Result<bool> {
         .clone_by_handle(node.id, handle)
         .await?
         .with_context(|| format!("no clone {handle}"))?;
-    let end = write(node, &clone, &due)
+    let (end, used) = write(node, &clone, &due)
         .await
-        .unwrap_or_else(|reason| HandoffEnd::Failed {
-            reason: plain(&reason),
-        });
+        .unwrap_or_else(|reason| (failed(&reason), Usage::default()));
+    let cost_usd_micros = used.cost_usd_micros;
     match &end {
-        HandoffEnd::Written {
-            cost_usd_micros, ..
-        } => tracing::info!(%handle, cost_usd_micros, "wrote the handoff of a clone"),
+        HandoffEnd::Written(_) => {
+            tracing::info!(%handle, cost_usd_micros, "wrote the handoff of a clone");
+        }
         HandoffEnd::Failed { reason } => {
-            tracing::warn!(%handle, reason, "cannot write the handoff of a clone");
+            tracing::warn!(%handle, reason, cost_usd_micros, "cannot write the handoff of a clone");
         }
         HandoffEnd::Skipped => tracing::debug!(%handle, "a clone has nothing to hand off"),
     }
-    node.store.end_handoff(due.id, end).await?;
+    node.store.end_handoff(due.id, end, used).await?;
     node.handoffs.ended.send_replace(());
     Ok(true)
 }
 
-/// The handoff `due` of `clone`, or why there is none.
-async fn write(node: &Node, clone: &Clone, due: &DueHandoff) -> Result<HandoffEnd, String> {
+fn failed(reason: &str) -> HandoffEnd {
+    HandoffEnd::Failed {
+        reason: plain(reason),
+    }
+}
+
+/// What becomes of the handoff `due` of `clone` and what its turn used, or why there was no turn.
+async fn write(
+    node: &Node,
+    clone: &Clone,
+    due: &DueHandoff,
+) -> Result<(HandoffEnd, Usage), String> {
     let turn = Turn::over(clone)?;
     let Some(log) = turn.log(&due.events) else {
-        return Ok(HandoffEnd::Skipped);
+        return Ok((HandoffEnd::Skipped, Usage::default()));
     };
     let open = due
         .previous
         .as_ref()
         .map_or_default(|(_, lists)| open_items(lists));
-    let Answer { output, usage } = turn
+    let Answer { output, used } = turn
         .ask(node, &system(&open), &schema(&open), &input(&open, &log))
         .await;
-    let lists = Lists::deserialize(output?)
-        .map_err(|error| format!("claude gave an answer that is no handoff: {error}"))?;
-    let lists = put_together(due, &open, lists, |text| turn.text(text));
-    Ok(
-        lists.map_or(HandoffEnd::Skipped, |lists| HandoffEnd::Written {
-            lists,
-            cost_usd_micros: usage.cost_usd_micros,
-        }),
-    )
+    let lists = output.and_then(|output| {
+        Lists::deserialize(output)
+            .map_err(|error| format!("claude gave an answer that is no handoff: {error}"))
+    });
+    let end = match lists {
+        Ok(lists) => put_together(due, &open, lists, |text| turn.text(text))
+            .map_or(HandoffEnd::Skipped, HandoffEnd::Written),
+        Err(reason) => failed(&reason),
+    };
+    Ok((end, used))
 }
 
 /// What the turn answers: its four lists, and the ids of the open items of the handoff before it that are settled.
@@ -329,7 +340,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use cloneyard_api::clone::{Handle, HandleParams, Handoff, HandoffError, RunError};
+    use cloneyard_api::clone::{Handle, HandleParams, Handoff, HandoffError, RunError, Usage};
     use cloneyard_api::handoff::State;
     use cloneyard_api::project::Project;
     use cloneyard_rpc::ClientError;
@@ -603,11 +614,11 @@ mod tests {
     /// Writes the newest due handoff and gives its id.
     async fn write_one(node: &Node) -> Ulid {
         let due = node.store.due_handoff(node.id).await.unwrap().unwrap();
-        let written = HandoffEnd::Written {
-            lists: left_by(due.clone_id),
-            cost_usd_micros: 1_400,
-        };
-        node.store.end_handoff(due.id, written).await.unwrap();
+        let written = HandoffEnd::Written(left_by(due.clone_id));
+        node.store
+            .end_handoff(due.id, written, Usage::default())
+            .await
+            .unwrap();
         due.id
     }
 

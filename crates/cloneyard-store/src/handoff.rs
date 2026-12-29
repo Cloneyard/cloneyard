@@ -1,5 +1,5 @@
 use anyhow::Context as _;
-use cloneyard_api::clone::Handle;
+use cloneyard_api::clone::{Handle, Usage};
 use cloneyard_api::handoff::{Handoff, Item, State};
 use rusqlite::{Connection, OptionalExtension as _, Params};
 use serde::de::DeserializeOwned;
@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
+use crate::own_turn::{Kind, add_own_turn};
 use crate::store::{Store, ulid};
 use crate::write::Entity;
 
@@ -62,10 +63,7 @@ pub enum HandoffsOf {
 /// What became of a due handoff.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HandoffEnd {
-    Written {
-        lists: HandoffLists,
-        cost_usd_micros: u64,
-    },
+    Written(HandoffLists),
     Failed {
         reason: String,
     },
@@ -85,26 +83,23 @@ impl Store {
             .context("cannot read the handoff that is due")
     }
 
-    /// Records what became of due handoff `id`; one that is written also covers the older ones its clone has due, which become skipped.
+    /// Records what became of due handoff `id` and what its turn used; one that is written also covers the older ones its clone has due, which become skipped.
     ///
     /// # Errors
     ///
     /// When there is no such handoff, or the database can't be read or written.
-    pub async fn end_handoff(&self, id: Ulid, end: HandoffEnd) -> anyhow::Result<()> {
+    pub async fn end_handoff(&self, id: Ulid, end: HandoffEnd, used: Usage) -> anyhow::Result<()> {
         self.write(move |changes| {
             let mut fields = vec![("id", json!(id))];
-            let written = matches!(end, HandoffEnd::Written { .. });
+            let written = matches!(end, HandoffEnd::Written(_));
             match end {
-                HandoffEnd::Written {
-                    lists,
-                    cost_usd_micros,
-                } => fields.extend([
+                HandoffEnd::Written(lists) => fields.extend([
                     ("state", json!("written")),
                     ("done", json!(lists.done)),
                     ("in_progress", json!(lists.in_progress)),
                     ("next_steps", json!(lists.next_steps)),
                     ("open_questions", json!(lists.open_questions)),
-                    ("cost_usd_micros", json!(cost_usd_micros)),
+                    ("cost_usd_micros", json!(used.cost_usd_micros)),
                 ]),
                 HandoffEnd::Failed { reason } => {
                     fields.extend([("state", json!("failed")), ("reason", json!(reason))]);
@@ -112,6 +107,12 @@ impl Store {
                 HandoffEnd::Skipped => fields.push(("state", json!("skipped"))),
             }
             changes.update(Entity::Handoff, &fields)?;
+            let event: String = changes.query_row(
+                "SELECT event_id FROM handoff WHERE id = ?1",
+                [id.to_string()],
+                |row| row.get(0),
+            )?;
+            add_own_turn(changes, Kind::Handoff, &event, used)?;
             if !written {
                 return Ok(());
             }
@@ -377,7 +378,10 @@ fn list<T: DeserializeOwned>(json: &str) -> anyhow::Result<Vec<T>> {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::clone::Clone;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use cloneyard_api::clone::{Clone, Usage};
     use cloneyard_api::handoff::{Handoff, Item, State};
     use serde_json::json;
     use tempfile::TempDir;
@@ -386,7 +390,7 @@ mod tests {
     use super::{HandoffEnd, HandoffItem, HandoffLists, HandoffsOf, LeftHandoff};
     use crate::clone::tests::{Fixture, add, add_new, fixture, new_clone};
     use crate::hook::tests::event;
-    use crate::store::tests::{change_log, new_repo, open, sql};
+    use crate::store::tests::{NOW, change_log, new_repo, open, open_at, sql};
     use crate::{NewClone, Store};
 
     /// Adds an event of `clone` at `at`, which is its payload too, and hands off when the session ends or is compacted.
@@ -436,11 +440,16 @@ mod tests {
     }
 
     fn written(lists: &HandoffLists) -> HandoffEnd {
-        HandoffEnd::Written {
-            lists: lists.clone(),
-            cost_usd_micros: 1_412,
-        }
+        HandoffEnd::Written(lists.clone())
     }
+
+    const USED: Usage = Usage {
+        input_tokens: 9_122,
+        output_tokens: 150,
+        cache_read_tokens: 930,
+        cache_creation_tokens: 8_597,
+        cost_usd_micros: 1_412,
+    };
 
     #[tokio::test]
     async fn a_session_that_ends_or_is_compacted_makes_a_handoff_due_together_with_its_event() {
@@ -532,7 +541,10 @@ mod tests {
         record(&store, &clone, "UserPromptSubmit", 1).await;
         record(&store, &clone, "PreCompact", 2).await;
         let first = store.due_handoff(fixture.node).await.unwrap().unwrap();
-        store.end_handoff(first.id, written(&lists)).await.unwrap();
+        store
+            .end_handoff(first.id, written(&lists), USED)
+            .await
+            .unwrap();
         record(&store, &clone, "Stop", 3).await;
         record(&store, &clone, "SessionEnd", 4).await;
 
@@ -552,7 +564,10 @@ mod tests {
         let lists = lists(&first, "Add the tests.");
         record(&store, &first, "SessionEnd", 1).await;
         let handoff = store.due_handoff(fixture.node).await.unwrap().unwrap().id;
-        store.end_handoff(handoff, written(&lists)).await.unwrap();
+        store
+            .end_handoff(handoff, written(&lists), USED)
+            .await
+            .unwrap();
         let second = NewClone {
             handoff: Some(handoff),
             ..new_clone(&fixture, "second")
@@ -576,7 +591,7 @@ mod tests {
         for (at, end) in [(1, failed("Not logged in")), (2, HandoffEnd::Skipped)] {
             record(&store, &clone, "PreCompact", at).await;
             let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
-            store.end_handoff(due.id, end).await.unwrap();
+            store.end_handoff(due.id, end, USED).await.unwrap();
         }
         let none_due = store.due_handoff(fixture.node).await.unwrap();
         record(&store, &clone, "SessionEnd", 3).await;
@@ -615,7 +630,7 @@ mod tests {
         let newest = store.due_handoff(fixture.node).await.unwrap().unwrap();
 
         store
-            .end_handoff(newest.id, written(&lists(&clone, "Add the tests.")))
+            .end_handoff(newest.id, written(&lists(&clone, "Add the tests.")), USED)
             .await
             .unwrap();
 
@@ -637,7 +652,7 @@ mod tests {
     async fn end_all(store: &Store, fixture: &Fixture, ends: impl IntoIterator<Item = HandoffEnd>) {
         for end in ends {
             let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
-            store.end_handoff(due.id, end).await.unwrap();
+            store.end_handoff(due.id, end, USED).await.unwrap();
         }
     }
 
@@ -809,7 +824,10 @@ mod tests {
             clone: second.id,
         });
 
-        store.end_handoff(due.id, written(&lists)).await.unwrap();
+        store
+            .end_handoff(due.id, written(&lists), USED)
+            .await
+            .unwrap();
 
         let of = HandoffsOf::Clone(second.id);
         let last = store.last_handoff(of, &ANY).await.unwrap().unwrap().handoff;
@@ -833,13 +851,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_turn_that_used_something_is_kept_with_its_session_and_time_also_a_failed_one() {
+        let dir = TempDir::new().unwrap();
+        let now = Arc::new(AtomicI64::new(NOW));
+        let store = open_at(&dir, &now).await;
+        let fixture = fixture(&store).await;
+        let clone = add(&store, &fixture, "first").await;
+        record(&store, &clone, "SessionEnd", 1).await;
+        let id = store.due_handoff(fixture.node).await.unwrap().unwrap().id;
+        let logged = change_log(&dir).len();
+        for (at, end, used) in [
+            (NOW + 1, failed("Not logged in"), Usage::default()),
+            (NOW + 2, failed("no answer"), USED),
+            (NOW + 3, written(&lists(&clone, "Add the tests.")), USED),
+        ] {
+            now.store(at, Ordering::SeqCst);
+            store.end_handoff(id, end, used).await.unwrap();
+        }
+
+        let turns: Vec<(String, String, String, i64, [i64; 5])> = sql(&dir)
+            .prepare(
+                "SELECT clone_id, session_id, kind, at, input_tokens, output_tokens, \
+                 cache_read_tokens, cache_creation_tokens, cost_usd_micros FROM own_turn \
+                 ORDER BY seq",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                let used = [
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ];
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, used))
+            })
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        let turn = |at| {
+            (
+                clone.id.to_string(),
+                clone.sessions[0].id.to_string(),
+                "handoff".to_owned(),
+                at,
+                [9_122, 150, 930, 8_597, 1_412],
+            )
+        };
+        assert_eq!(turns, [turn(NOW + 2), turn(NOW + 3)]);
+        assert_eq!(change_log(&dir).len(), logged + 3);
+    }
+
+    #[tokio::test]
     async fn names_the_handoff_when_it_ends_one_that_does_not_exist() {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let id = Ulid::generate();
 
         let error = store
-            .end_handoff(id, HandoffEnd::Skipped)
+            .end_handoff(id, HandoffEnd::Skipped, USED)
             .await
             .unwrap_err();
 
