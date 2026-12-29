@@ -18,6 +18,10 @@ const NEW_TEXT: usize = 400;
 const OLD_TEXT: usize = 200;
 const INPUT: usize = 300;
 
+/// What the lines with the user's words begin with.
+pub(crate) const USER: &str = "User: ";
+pub(crate) const ASKED: &str = "Asked the user: ";
+
 const NO_RESULT: &str = "[no result: denied, interrupted or cut off]";
 const COMPACTED: &str = "[the session was compacted here]";
 const CUT_OFF: &str = "[the session ended here, in the middle of the turn]";
@@ -87,7 +91,7 @@ impl Log {
             "UserPromptSubmit" => {
                 self.in_turn = true;
                 let prompt = text(payload, "prompt").unwrap_or_default();
-                self.push(Kind::Prompt, format!("User: {}", clip(prompt, MESSAGE)));
+                self.push(Kind::Prompt, format!("{USER}{}", clip(prompt, MESSAGE)));
             }
             "PreToolUse" => {
                 self.in_turn = true;
@@ -150,7 +154,7 @@ fn call(payload: &Map<String, Value>) -> String {
         "AskUserQuestion" => {
             let asked = input.get("answers").or_else(|| input.get("questions"));
             let asked = asked.map_or_default(Value::to_string);
-            format!("Asked the user: {}", clip(&asked, ANSWERS))
+            format!("{ASKED}{}", clip(&asked, ANSWERS))
         }
         _ => {
             let input = Value::Object(input.clone()).to_string();

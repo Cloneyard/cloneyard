@@ -50,5 +50,5 @@ Measured on Claude Code 2.1.323, on two kinds of sessions that Haiku ran three t
 - With two clones side by side, the next one starts from the one that ended or was compacted last, and what the other left waits for `from`.
 - The next clone's checkout lacks the work until its branch is merged, so the section has the clone say so instead of doing it again.
 - The database now has what a command printed, up to 2,000 characters a call, which can hold a secret, as the command itself could before.
-- A turn's cost is in its `handoff` row and not in the clone's usage, as the turn sends no telemetry.
+- A turn's cost isn't in the clone's usage, as the turn sends no telemetry; `cy usage` adds it to the project's ([ADR 0026](0026-decisions-are-looked-for-by-a-turn-of-their-own.md)).
 - The `handoff_turn` test of `tools/spike` fails once the answer no longer fits the schema, the turn leaves a transcript or an `apiKeyHelper` in the account's settings runs.

@@ -179,7 +179,7 @@ fn answer(
 }
 
 /// The next line of `input` without the whitespace around it, or `None` at its end.
-fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
+pub(crate) fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
     let mut line = String::new();
     if input.read_line(&mut line)? == 0 {
         return Ok(None);

@@ -122,6 +122,7 @@ pub fn document() -> Document {
         method::<decision::Accept>(&mut generator),
         method::<decision::Reject>(&mut generator),
         method::<decision::Supersede>(&mut generator),
+        method::<decision::Search>(&mut generator),
         method::<account::Add>(&mut generator),
         method::<account::List>(&mut generator),
         method::<clone::Run>(&mut generator),
@@ -133,6 +134,7 @@ pub fn document() -> Document {
         method::<clone::Resize>(&mut generator),
         method::<clone::Events>(&mut generator),
         method::<clone::Handoff>(&mut generator),
+        method::<usage::Projects>(&mut generator),
         method::<usage::Tools>(&mut generator),
     ];
     Document {

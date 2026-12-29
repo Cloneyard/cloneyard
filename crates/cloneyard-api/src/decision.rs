@@ -354,6 +354,43 @@ impl MethodError for SupersedeError {
     ];
 }
 
+pub struct Search;
+
+impl Method for Search {
+    const NAME: &'static str = "decision.search";
+    const SUMMARY: Option<&'static str> = Some(
+        "Tries the failed searches for decisions in the sessions of a project's clones again and returns the clones whose sessions are still to be looked through",
+    );
+    type Params = SearchParams;
+    type Result = SearchResult;
+    type Error = ListError;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "DecisionSearchParams")]
+pub struct SearchParams {
+    /// The name of the project, which a node with one project can leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "DecisionSearchResult")]
+pub struct SearchResult {
+    /// The name of the project.
+    pub project: String,
+    /// Sorted by the clone's handle.
+    pub due: Vec<Unsearched>,
+}
+
+/// A clone with a session that is still to be looked through for decisions, which happens once its handoff is written and no clone of its account is in a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Unsearched {
+    pub clone: Handle,
+    /// Why the last search failed, or null when none did.
+    pub reason: Option<String>,
+}
+
 /// Something settled in a project, for its later clones to keep to instead of settling it again; its text never changes, only its status does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Decision {
@@ -366,12 +403,14 @@ pub struct Decision {
     pub repo: Option<String>,
     /// One line without control characters.
     pub text: String,
+    /// Your own words that Cloneyard found it in when it looked through the session, on one line without control characters, or null when you added it or the clone proposed it.
+    pub said: Option<String>,
     pub status: Status,
-    /// The clone that proposed it, or null when you added it.
+    /// The clone that proposed it or had the session it was found in, or null when you added it.
     pub clone: Option<Handle>,
     /// The provider's id of the session that clone was in, or null when you added it.
     pub session: Option<String>,
-    /// When it was added or proposed, in milliseconds since the Unix epoch.
+    /// When it was added or proposed, or when the session it was found in ended or was compacted, in milliseconds since the Unix epoch.
     pub at: i64,
     /// The decision it replaces, or would once it is accepted, or null when it replaces none.
     pub supersedes: Option<Number>,
@@ -383,7 +422,7 @@ pub struct Decision {
 #[schemars(rename = "DecisionStatus")]
 #[serde(rename_all = "kebab-case")]
 pub enum Status {
-    /// A clone proposed it, and it holds once you accept it.
+    /// A clone proposed it or it was found in a session, and it holds once you accept it.
     Proposed,
     /// It holds.
     Accepted,

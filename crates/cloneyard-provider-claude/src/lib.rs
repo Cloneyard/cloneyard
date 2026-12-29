@@ -14,6 +14,7 @@ pub mod digest;
 pub mod headless;
 pub mod hook;
 pub mod interactive;
+pub mod quote;
 pub mod telemetry;
 
 /// The session that `claude` works on.

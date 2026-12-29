@@ -13,7 +13,8 @@ Claude Code as a provider: what Cloneyard knows about starting `claude` for an a
 - `headless::parse`: the events on its stdout that a clone's state needs, `system/init` with the session id and `result`, which is an error whenever `is_error` is true, whatever its `subtype` says, with its reason from `terminal_reason` and the `result` text or, without one, the first of `errors`.
 - `hook::parse`: what a hook's JSON tells, its session, its tool, the id of its tool call with the command of `Bash` or the path of a file tool, and the state it gives a clone (`Notification` with `permission_prompt` gives blocked, `Stop` idle, a prompt or a tool hook working), whether the session hands off with it, and the JSON without `tool_response`, which can hold a whole file, but for what a `Bash` call printed, up to 1,000 characters each of stdout and stderr.
 - `digest::digest`: the log of a session for the turn that writes its handoff, from its hooks and the JSON that `hook::parse` gave of each: what the user wrote, each tool call with its error or what a command printed, what each subagent reported and the last message of each turn, in at most 200,000 bytes.
-- `answer::command`: a `claude -p` that answers its stdin once, in JSON of a given schema, with Haiku at low effort, without tools or a session, and takes nothing from the account's directory but the login; `answer::parse` gives the JSON and what it cost, or why there is none.
+- `quote::Said`: what the user wrote in a session or picked when the assistant asked, from the same hooks and JSON as `digest::digest`, and whether a quote is in it, word for word but whatever its case and punctuation.
+- `answer::command`: a `claude -p` that answers its stdin once, in JSON of a given schema, with Haiku at low effort, without tools or a session, and takes nothing from the account's directory but the login; `answer::parse` gives the JSON, or why there is none, and what the turn used.
 
 ## Out of scope
 

@@ -1,7 +1,59 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::clone::Usage;
 use crate::{ErrorCode, Method, MethodError};
+
+pub struct Projects;
+
+impl Method for Projects {
+    const NAME: &'static str = "usage.projects";
+    const SUMMARY: Option<&'static str> = Some(
+        "Returns the tokens and the cost of each project on this node since a point in time: of its clones and of the turns that Cloneyard ran over what they did",
+    );
+    type Params = ProjectsParams;
+    type Result = ProjectsResult;
+    type Error = ProjectsError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectsParams {
+    /// The start of the period, in milliseconds since the Unix epoch.
+    pub since: i64,
+    /// The name of the only project to count, or every project when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "UsageProjectsResult")]
+pub struct ProjectsResult {
+    /// Those that used something in the period, sorted by name.
+    pub projects: Vec<ProjectUsage>,
+}
+
+/// What a project used, by what used it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectUsage {
+    /// The name of the project.
+    pub project: String,
+    /// The requests of its clones, as their telemetry reports them.
+    pub clones: Usage,
+    /// The turns that wrote the clones' handoffs, also those that failed.
+    pub handoffs: Usage,
+    /// The turns that looked for decisions in the clones' sessions, also those that failed.
+    pub decisions: Usage,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum ProjectsError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+}
+
+impl MethodError for ProjectsError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT];
+}
 
 pub struct Tools;
 
@@ -59,10 +111,12 @@ pub enum ToolsError {
 }
 
 impl MethodError for ToolsError {
-    // usage.* has the codes 1300 to 1399.
-    const ERRORS: &'static [ErrorCode] = &[ErrorCode {
-        variant: "UnknownProject",
-        code: 1300,
-        message: "No such project",
-    }];
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_PROJECT];
 }
+
+// usage.* has the codes 1300 to 1399.
+const UNKNOWN_PROJECT: ErrorCode = ErrorCode {
+    variant: "UnknownProject",
+    code: 1300,
+    message: "No such project",
+};

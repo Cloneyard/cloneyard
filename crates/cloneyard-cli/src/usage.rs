@@ -2,11 +2,12 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use cloneyard_api::usage::{ToolUsage, Tools, ToolsParams};
+use cloneyard_api::clone::Usage;
+use cloneyard_api::usage::{ProjectUsage, Projects, ProjectsParams, ToolUsage, Tools, ToolsParams};
 use cloneyard_scan::text::plain;
 
 use crate::connection;
-use crate::output::{table, tokens};
+use crate::output::{cost, table, tokens};
 
 /// How far back from now to count, such as `30m`, `12h` or `7d`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,21 @@ impl FromStr for Period {
     }
 }
 
+/// Prints what each project used in `period` up to now, or `project` alone when given.
+pub(crate) fn projects(period: Period, project: Option<String>) -> anyhow::Result<()> {
+    let params = ProjectsParams {
+        since: start_of(period, SystemTime::now()),
+        project,
+    };
+    let projects =
+        connection::with_client(async |client| Ok(client.request::<Projects>(params).await?))?
+            .projects;
+    for line in project_lines(&projects) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
 /// Prints the tool calls of the clones in `period` up to now, of `project` alone when given.
 pub(crate) fn tools(period: Period, project: Option<String>) -> anyhow::Result<()> {
     let params = ToolsParams {
@@ -72,6 +88,44 @@ fn start_of(Period(period): Period, now: SystemTime) -> i64 {
         .map_or(0, |since| {
             i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
         })
+}
+
+/// A header, and for each project a line for each of those that used something and one for their total; nothing when none did.
+fn project_lines(projects: &[ProjectUsage]) -> Vec<String> {
+    let header = ["project", "used by", "in", "out", "cache", "cost"];
+    let mut rows = vec![header.map(str::to_owned).to_vec()];
+    for project in projects {
+        let ProjectUsage {
+            project: name,
+            clones,
+            handoffs,
+            decisions,
+        } = project;
+        let used = [
+            ("clones", *clones),
+            ("handoffs", *handoffs),
+            ("decisions", *decisions),
+            ("total", *clones + *handoffs + *decisions),
+        ];
+        rows.extend(
+            used.into_iter()
+                .filter(|(_, usage)| *usage != Usage::default())
+                .map(|(by, usage)| {
+                    vec![
+                        plain(name),
+                        by.to_owned(),
+                        tokens(usage.input_tokens),
+                        tokens(usage.output_tokens),
+                        tokens(usage.cache_read_tokens + usage.cache_creation_tokens),
+                        cost(usage.cost_usd_micros),
+                    ]
+                }),
+        );
+    }
+    if rows.len() == 1 {
+        return Vec::new();
+    }
+    table(&rows, 2..6)
 }
 
 /// A header and a line for each tool, or nothing when there are no tools.
@@ -114,9 +168,10 @@ fn lines(tools: &[ToolUsage]) -> Vec<String> {
 mod tests {
     use std::time::{Duration, UNIX_EPOCH};
 
-    use cloneyard_api::usage::ToolUsage;
+    use cloneyard_api::clone::Usage;
+    use cloneyard_api::usage::{ProjectUsage, ToolUsage};
 
-    use super::{Period, lines, start_of};
+    use super::{Period, lines, project_lines, start_of};
 
     #[test]
     fn a_period_is_a_number_of_minutes_hours_or_days() {
@@ -221,6 +276,51 @@ mod tests {
                 "[2J Task                     41           -       6        5        0",
             ]
         );
+    }
+
+    #[test]
+    fn each_project_shows_what_used_something_in_it_and_its_total() {
+        let used = |input_tokens, output_tokens, cache_read_tokens, cost_usd_micros| Usage {
+            input_tokens,
+            output_tokens,
+            cache_read_tokens,
+            cache_creation_tokens: 400,
+            cost_usd_micros,
+        };
+        let projects = [
+            ProjectUsage {
+                project: "app".to_owned(),
+                clones: used(1_200, 842, 61_000, 41_500),
+                handoffs: used(9_100, 410, 8_200, 2_800),
+                decisions: used(27_100, 1_132, 27_118, 8_781),
+            },
+            ProjectUsage {
+                project: "web".to_owned(),
+                clones: Usage::default(),
+                handoffs: used(12, 950, 8_084, 977),
+                decisions: Usage::default(),
+            },
+            ProjectUsage {
+                project: "idle".to_owned(),
+                clones: Usage::default(),
+                handoffs: Usage::default(),
+                decisions: Usage::default(),
+            },
+        ];
+
+        assert_eq!(
+            project_lines(&projects),
+            [
+                "project  used by       in   out  cache     cost",
+                "app      clones      1.2k   842  61.4k  $0.0415",
+                "app      handoffs    9.1k   410   8.6k  $0.0028",
+                "app      decisions  27.1k  1.1k  27.5k  $0.0088",
+                "app      total      37.4k  2.4k  97.5k  $0.0531",
+                "web      handoffs      12   950   8.5k  $0.0010",
+                "web      total         12   950   8.5k  $0.0010",
+            ]
+        );
+        assert_eq!(project_lines(&projects[2..]), Vec::<String>::new());
     }
 
     #[test]

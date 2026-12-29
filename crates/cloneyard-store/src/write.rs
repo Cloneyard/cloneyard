@@ -32,6 +32,7 @@ pub(crate) enum Entity {
     Property,
     Handoff,
     Decision,
+    DecisionSearch,
 }
 
 impl Entity {
@@ -49,6 +50,7 @@ impl Entity {
             Self::Property => "property",
             Self::Handoff => "handoff",
             Self::Decision => "decision",
+            Self::DecisionSearch => "decision_search",
         }
     }
 
@@ -64,7 +66,8 @@ impl Entity {
             | Self::Rules
             | Self::Property
             | Self::Handoff
-            | Self::Decision => &["id"],
+            | Self::Decision
+            | Self::DecisionSearch => &["id"],
             Self::RepoPath => &["repo_id", "node_id"],
             Self::AccountDir => &["account_id", "node_id"],
         }

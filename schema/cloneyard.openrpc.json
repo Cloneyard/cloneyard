@@ -1589,6 +1589,65 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "decision.search",
+      "summary": "Tries the failed searches for decisions in the sessions of a project's clones again and returns the clones whose sessions are still to be looked through",
+      "params": [
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the project, which a node with one project can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "DecisionSearchResult",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionSearchResult"
+        }
+      },
+      "errors": [
+        {
+          "code": 1700,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1702,
+          "message": "No project named and not exactly one on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "description": "The names of the node's projects, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "projects"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [
@@ -2525,6 +2584,55 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "usage.projects",
+      "summary": "Returns the tokens and the cost of each project on this node since a point in time: of its clones and of the turns that Cloneyard ran over what they did",
+      "params": [
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the only project to count, or every project when left out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "since",
+          "required": true,
+          "schema": {
+            "description": "The start of the period, in milliseconds since the Unix epoch.",
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      ],
+      "result": {
+        "name": "UsageProjectsResult",
+        "schema": {
+          "$ref": "#/components/schemas/UsageProjectsResult"
+        }
+      },
+      "errors": [
+        {
+          "code": 1300,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "usage.tools",
       "summary": "Returns the tool calls of the clones on this node since a point in time, per tool and what the calls were about",
       "params": [
@@ -3023,7 +3131,7 @@
         "description": "Something settled in a project, for its later clones to keep to instead of settling it again; its text never changes, only its status does.",
         "properties": {
           "at": {
-            "description": "When it was added or proposed, in milliseconds since the Unix epoch.",
+            "description": "When it was added or proposed, or when the session it was found in ended or was compacted, in milliseconds since the Unix epoch.",
             "format": "int64",
             "type": "integer"
           },
@@ -3036,7 +3144,7 @@
                 "type": "null"
               }
             ],
-            "description": "The clone that proposed it, or null when you added it."
+            "description": "The clone that proposed it or had the session it was found in, or null when you added it."
           },
           "id": {
             "pattern": "^[0-7][0-9A-HJKMNP-TV-Z]{25}$",
@@ -3051,6 +3159,13 @@
           },
           "repo": {
             "description": "The name of the repo it is about, or null for the whole project.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "said": {
+            "description": "Your own words that Cloneyard found it in when it looked through the session, on one line without control characters, or null when you added it or the clone proposed it.",
             "type": [
               "string",
               "null"
@@ -3135,11 +3250,31 @@
         "pattern": "^D-[0-9]+$",
         "type": "string"
       },
+      "DecisionSearchResult": {
+        "properties": {
+          "due": {
+            "description": "Sorted by the clone's handle.",
+            "items": {
+              "$ref": "#/components/schemas/Unsearched"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "The name of the project.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "due"
+        ],
+        "type": "object"
+      },
       "DecisionStatus": {
         "oneOf": [
           {
             "const": "proposed",
-            "description": "A clone proposed it, and it holds once you accept it.",
+            "description": "A clone proposed it or it was found in a session, and it holds once you accept it.",
             "type": "string"
           },
           {
@@ -3551,6 +3686,46 @@
           "id",
           "name",
           "repos"
+        ],
+        "type": "object"
+      },
+      "ProjectUsage": {
+        "description": "What a project used, by what used it.",
+        "properties": {
+          "clones": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              }
+            ],
+            "description": "The requests of its clones, as their telemetry reports them."
+          },
+          "decisions": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              }
+            ],
+            "description": "The turns that looked for decisions in the clones' sessions, also those that failed."
+          },
+          "handoffs": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              }
+            ],
+            "description": "The turns that wrote the clones' handoffs, also those that failed."
+          },
+          "project": {
+            "description": "The name of the project.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "clones",
+          "handoffs",
+          "decisions"
         ],
         "type": "object"
       },
@@ -4021,6 +4196,25 @@
         ],
         "type": "object"
       },
+      "Unsearched": {
+        "description": "A clone with a session that is still to be looked through for decisions, which happens once its handoff is written and no clone of its account is in a turn.",
+        "properties": {
+          "clone": {
+            "$ref": "#/components/schemas/Handle"
+          },
+          "reason": {
+            "description": "Why the last search failed, or null when none did.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "clone"
+        ],
+        "type": "object"
+      },
       "Usage": {
         "description": "The tokens and the cost of the requests to the model, as the provider's telemetry reports them.",
         "properties": {
@@ -4058,6 +4252,21 @@
           "cache_read_tokens",
           "cache_creation_tokens",
           "cost_usd_micros"
+        ],
+        "type": "object"
+      },
+      "UsageProjectsResult": {
+        "properties": {
+          "projects": {
+            "description": "Those that used something in the period, sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/ProjectUsage"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
         ],
         "type": "object"
       },

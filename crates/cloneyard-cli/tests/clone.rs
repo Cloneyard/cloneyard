@@ -66,10 +66,12 @@ wait"#;
 /// Ends the session on SIGTERM with a `SessionEnd` hook, as Claude Code does; after [`HOOK`].
 const END_SESSION: &str = "trap 'hook SessionEnd; exit 143' TERM";
 
-/// In the turn that writes a handoff, records what it got as session `handoff` and why it can't read the repo, waits while `$HOME/hold` is there and answers with `$HOME/handoff`; before the rest of a body.
+/// In the turn that writes a handoff, records what it got as session `handoff` and why it can't read the repo, waits while `$HOME/hold-handoff` is there and answers with `$HOME/handoff`; in the turn that looks for decisions the same with `search`, which finds none without a `$HOME/search`; before the rest of a body.
 const HAND_OFF: &str = r#"case " $* " in
 *" --json-schema "*)
-    out="$CLAUDE_CONFIG_DIR/clones/handoff"
+    turn=handoff
+    case "$*" in *'"decisions":{'*) turn=search ;; esac
+    out="$CLAUDE_CONFIG_DIR/clones/$turn"
     mkdir -p "$out"
     echo $$ > "$out/pid"
     printf '%s\n' "$@" > "$out/args"
@@ -77,8 +79,12 @@ const HAND_OFF: &str = r#"case " $* " in
     pwd > "$out/cwd"
     cat "$HOME/app/README.md" 2> "$out/read-error"
     cat > "$out/input"
-    while [ -e "$HOME/hold" ]; do sleep 0.02; done
-    cat "$HOME/handoff"
+    while [ -e "$HOME/hold-$turn" ]; do sleep 0.02; done
+    if [ "$turn" = search ] && [ ! -e "$HOME/search" ]; then
+        echo '{"type":"result","structured_output":{"decisions":[]}}'
+    else
+        cat "$HOME/$turn"
+    fi
     exit
     ;;
 esac"#;
@@ -1827,6 +1833,11 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
 
 /// A `claude` whose session has one turn, in which the user wrote `Say pong`, and hands off when it ends.
 fn fake_that_hands_off(node: &Node) {
+    fake_that_is_told(node, "Say pong", "");
+}
+
+/// A `claude` whose session has one turn, in which the user wrote `prompt` and it runs `body`, and hands off when it ends.
+fn fake_that_is_told(node: &Node, prompt: &str, body: &str) {
     fake_headless(
         node,
         &format!(
@@ -1834,7 +1845,8 @@ fn fake_that_hands_off(node: &Node) {
 {RECORD}
 {HOOK}
 {END_SESSION}
-hook UserPromptSubmit ',"prompt":"Say pong"'
+hook UserPromptSubmit ',"prompt":"{prompt}"'
+{body}
 hook Stop ',"last_assistant_message":"pong"'
 {ANSWER}"#
         ),
@@ -1859,7 +1871,13 @@ fn hand_off(node: &Node, done: &str, next: &str) {
                 "next_steps": [next],
                 "open_questions": [],
             },
-            "total_cost_usd": 0.0014,
+            "modelUsage": {"claude-haiku-5-5": {
+                "inputTokens": 9_122,
+                "outputTokens": 150,
+                "cacheReadInputTokens": 930,
+                "cacheCreationInputTokens": 8_597,
+                "costUSD": 0.002_715_9,
+            }},
         }),
     );
 }
@@ -1897,7 +1915,7 @@ fn clone_show_prints_what_a_stopped_clone_handed_off_once_it_is_written() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
     hand_off(&node, "Said pong.", "Say ping.");
-    let hold = node.home.path().join("hold");
+    let hold = node.home.path().join("hold-handoff");
     fs::write(&hold, "").unwrap();
     stdout_of_success(&run(&node, "Say pong"));
     stop_when_idle(&node, "CT-0001");
@@ -2000,7 +2018,7 @@ fn a_clone_whose_turn_finds_nothing_to_hand_off_has_no_handoff() {
             "structured_output": {
                 "done": [], "in_progress": [], "next_steps": [], "open_questions": [],
             },
-            "total_cost_usd": 0.0004,
+            "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0004}},
         }),
     );
     stdout_of_success(&run(&node, "Say pong"));
@@ -2020,7 +2038,7 @@ fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
     hand_off(&node, "Said pong.", "Say ping.");
-    fs::write(node.home.path().join("hold"), "").unwrap();
+    fs::write(node.home.path().join("hold-handoff"), "").unwrap();
     stdout_of_success(&run(&node, "Say pong"));
     stop_when_idle(&node, "CT-0001");
     let cut = recorded(&node, "handoff", "pid");
@@ -2031,7 +2049,7 @@ fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
     fs::remove_file(record(&node, "handoff", "pid")).unwrap();
     let _daemon = start_daemon(&node);
     assert_ne!(recorded(&node, "handoff", "pid"), cut);
-    fs::remove_file(node.home.path().join("hold")).unwrap();
+    fs::remove_file(node.home.path().join("hold-handoff")).unwrap();
     assert_eq!(field(&handoff_of(&node, "CT-0001"), "next"), "Say ping.");
 }
 
@@ -2040,7 +2058,7 @@ fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
     hand_off(&node, "Said pong.", "Say ping.");
-    let hold = node.home.path().join("hold");
+    let hold = node.home.path().join("hold-handoff");
     fs::write(&hold, "").unwrap();
     set_rules(&node, &[], "Answer in Polish.");
     let first = run(&node, "Say pong");
@@ -2388,6 +2406,52 @@ fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores
             database.display()
         );
     }
+}
+
+#[test]
+fn usage_adds_the_handoffs_of_a_project_to_what_its_clones_sent() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            "{HAND_OFF}\n{RECORD}\n{HOOK}\n{END_SESSION}\n{SEND_TELEMETRY}\n\
+             hook UserPromptSubmit ',\"prompt\":\"Say pong\"'\nhook Stop\n{ANSWER}"
+        ),
+    );
+    hand_off(&node, "Said pong.", "Say ping.");
+    let usage = |args: &[&str]| node.cy("usage").args(args).output().unwrap();
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let ever = stdout_of_success(&usage(&["--since", "36500d"]));
+    let week = stdout_of_success(&usage(&["--project", "app"]));
+    let unknown = usage(&["--project", "web"]);
+
+    assert_eq!(
+        ever,
+        "\
+project  used by     in  out  cache     cost
+app      clones       2   10  34.2k  $0.0067
+app      handoffs  9.1k  150   9.5k  $0.0027
+app      total     9.1k  160  43.7k  $0.0094
+"
+    );
+    assert_eq!(
+        week,
+        "\
+project  used by     in  out  cache     cost
+app      handoffs  9.1k  150   9.5k  $0.0027
+app      total     9.1k  150   9.5k  $0.0027
+"
+    );
+    assert_eq!(
+        (
+            unknown.status.code(),
+            String::from_utf8_lossy(&unknown.stderr)
+        ),
+        (Some(1), "error: no project web\n".into())
+    );
 }
 
 fn usage_tools(node: &Node, args: &[&str]) -> std::process::Output {
@@ -3487,6 +3551,7 @@ fn all_decisions(node: &Node) -> Vec<String> {
     let output = node.cy("decisions").arg("--all").output().unwrap();
     stdout_of_success(&output)
         .lines()
+        .filter(|line| line.starts_with("D-"))
         .map(|line| {
             let mut cells = line.splitn(3, "  ");
             let (number, _day) = (cells.next().unwrap(), cells.next().unwrap());
@@ -3508,6 +3573,7 @@ fn a_clone_proposes_decisions_with_cy_from_its_path_and_only_its_user_accepts_th
             "cy decision supersede D-1 'Lists page by offset.'",
             "cy decision accept D-2",
             "cy decision reject D-1",
+            "cy decisions review --yes",
             "cy decision add --project app 'Tabs.'",
             "cy decision add ' '",
         ],
@@ -3522,6 +3588,8 @@ fn a_clone_proposes_decisions_with_cy_from_its_path_and_only_its_user_accepts_th
          exit 0\n\
          proposed the decision; it holds once your user accepts it\n\
          exit 0\n\
+         error: a clone can't accept or reject a decision, only its user can\n\
+         exit 1\n\
          error: a clone can't accept or reject a decision, only its user can\n\
          exit 1\n\
          error: a clone can't accept or reject a decision, only its user can\n\
@@ -3646,4 +3714,290 @@ fn a_running_clone_reads_the_decisions_that_a_later_clone_started_with_but_canno
     );
     assert_eq!(in_the_file(&node), ["D-1: Dates are UTC."]);
     assert!(write_error.contains("Permission denied"), "{write_error}");
+}
+
+/// Has the turns that look for decisions from now on answer with `decisions`.
+fn find_decisions(node: &Node, decisions: &serde_json::Value) {
+    let result = serde_json::json!({
+        "type": "result",
+        "is_error": false,
+        "structured_output": {"decisions": decisions},
+        "modelUsage": {"claude-haiku-5-5": {
+            "inputTokens": 27_113,
+            "outputTokens": 1_132,
+            "cacheCreationInputTokens": 27_518,
+            "costUSD": 0.008_780_9,
+        }},
+    });
+    fs::write(node.home.path().join("search"), result.to_string()).unwrap();
+}
+
+const BY_OFFSET: &str = "Pagination by offset, like everywhere else";
+
+#[test]
+fn what_the_user_settled_in_a_stopped_clone_is_proposed_when_they_said_it() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {
+                "said": "pagination by offset … everywhere else",
+                "settled": "here",
+                "decision": "Lists page by offset\u{1b}[31m, not by cursor.",
+            },
+            {"said": "skip the tests", "settled": "here", "decision": "Commits skip the tests."},
+            {"said": BY_OFFSET, "settled": "before", "decision": "Pages have numbers."},
+        ]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+
+    stop_when_idle(&node, "CT-0001");
+    wait_until("the search", || !all_decisions(&node).is_empty());
+
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset [31m, not by cursor."]
+    );
+    let turn = |name| recorded(&node, "search", name);
+    assert_eq!(
+        turn("input"),
+        format!(
+            "<session>\nUser: {BY_OFFSET}\nAssistant: pong\n</session>\n\n\
+             Pick out the decisions of this session's user."
+        )
+    );
+    assert_eq!(turn("cwd"), recorded(&node, "handoff", "cwd"));
+    let denied = turn("read-error");
+    assert!(denied.contains("Permission denied"), "{denied}");
+}
+
+#[test]
+fn a_decision_that_the_clone_proposed_itself_is_known_to_the_search_and_not_proposed_again() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(
+        &node,
+        BY_OFFSET,
+        "cy decision add 'Lists page by offset.' > /dev/null",
+    );
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([{
+            "said": BY_OFFSET,
+            "settled": "here",
+            "decision": "Lists page by offset, not by cursor.",
+            "compared": "known",
+            "of": "D-1",
+        }]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+
+    stop_when_idle(&node, "CT-0001");
+    let input = recorded(&node, "search", "input");
+    let used = "app      decisions  27.1k  1.1k  27.5k  $0.0088";
+    wait_until("the end of the search", || {
+        let usage = node.cy("usage").output().unwrap();
+        stdout_of_success(&usage).lines().any(|line| line == used)
+    });
+
+    assert!(
+        input.contains("\n<decisions>\nD-1 (proposed): Lists page by offset.\n</decisions>\n"),
+        "{input}"
+    );
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
+}
+
+#[test]
+fn a_search_that_the_daemons_stop_cuts_is_run_again_after_the_next_start() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {"said": BY_OFFSET, "settled": "here", "decision": "Lists page by offset."},
+        ]),
+    );
+    let hold = node.home.path().join("hold-search");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run(&node, "Add a list"));
+    stop_when_idle(&node, "CT-0001");
+    let cut = recorded(&node, "search", "pid");
+
+    daemon.terminate();
+
+    wait_for_gone(&cut);
+    fs::remove_file(hold).unwrap();
+    let _daemon = start_daemon(&node);
+    wait_until("the search", || !all_decisions(&node).is_empty());
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
+}
+
+/// What `cy decisions review` prints without a terminal, the days of the proposals left out.
+fn review(node: &Node, args: &[&str]) -> String {
+    let mut review = node.cy("decisions");
+    review.arg("review").args(args).stdin(Stdio::null());
+    let printed = stdout_of_success(&review.output().unwrap());
+    printed
+        .lines()
+        .map(|line| {
+            let cells: Vec<&str> = line.split("  ").collect();
+            match cells[..] {
+                [number, _day, clone] if number.starts_with("D-") => {
+                    format!("{number}  {clone}\n")
+                }
+                _ => format!("{line}\n"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_review_with_yes_accepts_what_was_found_for_the_next_clone_and_one_without_a_terminal_lists_it()
+{
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    decision(&node, &["add", "Lists page by cursor."]);
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([{
+            "said": BY_OFFSET,
+            "settled": "here",
+            "decision": "Lists page by offset.",
+            "compared": "changed",
+            "of": "D-1",
+        }]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+    stop_when_idle(&node, "CT-0001");
+    wait_until("the search", || all_decisions(&node).len() == 2);
+
+    let listed = node.cy("decisions").output().unwrap();
+    let without_a_terminal = review(&node, &[]);
+    let with_yes = review(&node, &["--yes"]);
+    let after = review(&node, &["--project", "app"]);
+    stdout_of_success(&run(&node, "Add another list"));
+
+    assert!(
+        stdout_of_success(&listed).ends_with("\n1 proposed: cy decisions review --project app\n")
+    );
+    let proposal = format!(
+        "D-2  CT-0001\n\
+         \x20 Lists page by offset.\n\
+         \x20 you said   {BY_OFFSET}\n\
+         \x20 replaces   D-1  Lists page by cursor.\n"
+    );
+    assert_eq!(
+        without_a_terminal,
+        format!("1 proposed, which only a terminal or --yes settles:\n{proposal}")
+    );
+    assert_eq!(
+        with_yes,
+        format!("{proposal}accepted 1, rejected 0, skipped 0\n")
+    );
+    assert_eq!(after, "no proposed decisions\n");
+    assert_eq!(
+        started_with(&node, "CT-0002"),
+        ["D-2: Lists page by offset."]
+    );
+}
+
+#[test]
+fn a_search_waits_for_the_turn_of_another_clone_of_the_account_and_the_review_names_it() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(
+        &node,
+        BY_OFFSET,
+        "while [ -e \"$HOME/hold\" ]; do sleep 0.02; done",
+    );
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {"said": BY_OFFSET, "settled": "here", "decision": "Lists page by offset."},
+        ]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0001"), "state") == "idle"
+    });
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run(&node, "Add another list"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let while_it_works = review(&node, &[]);
+    fs::remove_file(hold).unwrap();
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0002"), "state") == "idle"
+    });
+    review(&node, &[]);
+    wait_until("the search", || !all_decisions(&node).is_empty());
+
+    assert_eq!(
+        while_it_works,
+        "no proposed decisions\nCT-0001 is still to be looked through\n"
+    );
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
+}
+
+#[test]
+fn a_review_names_a_failed_search_and_tries_it_again_and_usage_counts_both_turns() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    let refused = serde_json::json!({
+        "type": "result",
+        "is_error": true,
+        "terminal_reason": "api_error",
+        "result": "API Error: Overloaded",
+        "modelUsage": {"claude-haiku-5-5": {
+            "inputTokens": 1_000,
+            "outputTokens": 100,
+            "costUSD": 0.001,
+        }},
+    });
+    fs::write(node.home.path().join("search"), refused.to_string()).unwrap();
+    stdout_of_success(&run(&node, "Add a list"));
+    stop_when_idle(&node, "CT-0001");
+    let used = |by: &str| {
+        let usage = stdout_of_success(&node.cy("usage").output().unwrap());
+        let row = usage.lines().find(|line| line.contains(by));
+        row.unwrap_or_default().to_owned()
+    };
+    wait_until("the search to fail", || !used("decisions").is_empty());
+    let failed = used("decisions");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {"said": BY_OFFSET, "settled": "here", "decision": "Lists page by offset."},
+        ]),
+    );
+
+    let tried_again = review(&node, &[]);
+    wait_until("the search", || !all_decisions(&node).is_empty());
+
+    assert_eq!(
+        tried_again,
+        "no proposed decisions\n\
+         CT-0001 is still to be looked through, after it failed: api_error: API Error: Overloaded\n"
+    );
+    assert_eq!(failed, "app      decisions   1.0k  100      0  $0.0010");
+    assert_eq!(
+        used("decisions"),
+        "app      decisions  28.1k  1.2k  27.5k  $0.0098"
+    );
 }

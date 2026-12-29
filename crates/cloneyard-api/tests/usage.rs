@@ -1,18 +1,81 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::usage::{ToolUsage, ToolsError, ToolsParams, ToolsResult};
+use cloneyard_api::clone::Usage;
+use cloneyard_api::usage::{
+    ProjectUsage, ProjectsError, ProjectsParams, ProjectsResult, ToolUsage, ToolsError,
+    ToolsParams, ToolsResult,
+};
 use serde_json::json;
 
 #[test]
-fn an_unknown_project_has_its_own_code_and_names_the_project() {
-    let error = ToolsError::UnknownProject {
-        name: "app".to_owned(),
+fn an_unknown_project_has_the_same_code_in_both_methods_and_names_the_project() {
+    let name = "app".to_owned();
+    let of_tools = ToolsError::UnknownProject { name: name.clone() };
+    let of_projects = ProjectsError::UnknownProject { name };
+
+    let texts = [of_tools.to_string(), of_projects.to_string()];
+    let encoded = [of_tools.encode().unwrap(), of_projects.encode().unwrap()];
+
+    assert_eq!(texts, ["no project app", "no project app"]);
+    for (code, data) in encoded {
+        assert_eq!((code.code, code.message), (1300, "No such project"));
+        assert_eq!(data, json!({"name": "app"}));
+    }
+}
+
+#[test]
+fn a_projects_usage_goes_on_the_wire_by_what_used_it() {
+    let params = ProjectsParams {
+        since: 1_764_000_000_000,
+        project: None,
+    };
+    let clones = Usage {
+        input_tokens: 2,
+        output_tokens: 10,
+        cache_read_tokens: 28_000,
+        cache_creation_tokens: 6_200,
+        cost_usd_micros: 6_700,
+    };
+    let result = ProjectsResult {
+        projects: vec![ProjectUsage {
+            project: "app".to_owned(),
+            clones,
+            handoffs: Usage::default(),
+            decisions: Usage::default(),
+        }],
     };
 
-    let (code, data) = error.encode().unwrap();
+    let json = serde_json::to_value(&result).unwrap();
 
-    assert_eq!((code.code, code.message), (1300, "No such project"));
-    assert_eq!(data, json!({"name": "app"}));
-    assert_eq!(error.to_string(), "no project app");
+    let nothing = json!({
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cache_read_tokens": 0,
+        "cache_creation_tokens": 0,
+        "cost_usd_micros": 0,
+    });
+    assert_eq!(
+        json,
+        json!({"projects": [{
+            "project": "app",
+            "clones": {
+                "input_tokens": 2,
+                "output_tokens": 10,
+                "cache_read_tokens": 28_000,
+                "cache_creation_tokens": 6_200,
+                "cost_usd_micros": 6_700,
+            },
+            "handoffs": nothing,
+            "decisions": nothing,
+        }]})
+    );
+    assert_eq!(
+        serde_json::from_value::<ProjectsResult>(json).unwrap(),
+        result
+    );
+    assert_eq!(
+        serde_json::to_value(params).unwrap(),
+        json!({"since": 1_764_000_000_000_i64})
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 ---
 title: Telemetry
-description: How clones send Claude Code's OpenTelemetry to the daemon, and the tokens, cost and tool calls that cy clones, cy clone show and cy usage tools print.
+description: How clones send Claude Code's OpenTelemetry to the daemon, and the tokens, cost and tool calls that cy clones, cy clone show and cy usage print.
 ---
 
 Each clone sends Claude Code's OpenTelemetry events to the daemon, which receives them itself as OTLP/HTTP JSON on `127.0.0.1:7318`, without a collector. A clone sends them with a token of its own, and the daemon refuses an export without the token of a running clone.
@@ -21,7 +21,21 @@ session   5f0c8d2e-7b1a-4c3e-9d6f-2a8b4e1c7d90
 usage     1.2k in  842 out  61.4k cache  $0.0415
 ```
 
-`/clear` in Claude Code starts a new session of the same clone, and `cy clones` adds the sessions up. The turns that write [handoffs](/cloneyard/clones#handoffs) send no telemetry, so neither command counts their cost.
+`/clear` in Claude Code starts a new session of the same clone, and `cy clones` adds the sessions up. Neither command counts the turns that Cloneyard runs itself.
+
+## Per project
+
+```text frame="terminal" title="cy usage"
+project  used by       in    out   cache     cost
+app      clones      1.2k    842   61.4k  $0.0415
+app      handoffs    9.1k    410    8.6k  $0.0028
+app      decisions  27.1k   1.1k   27.5k  $0.0088
+app      total      37.4k   2.4k   97.5k  $0.0531
+```
+
+`handoffs` are the turns that write [handoffs](/cloneyard/clones#handoffs) and `decisions` those that [look for decisions](/cloneyard/decisions#what-cloneyard-finds), failed ones included. A turn that was cut or took over 60 s isn't counted, as it never says what it used. A row that used nothing is left out.
+
+`--since` takes `30m`, `12h` or `7d`, 7 days by default, and `--project` prints one project.
 
 ## Tool calls
 
@@ -43,7 +57,7 @@ A row is a tool and what its calls were about. For `Bash` that is the program an
 | `retries` | the calls whose previous call of the same row in their session failed |
 | `denials` | the calls that the clone's permissions refused |
 
-`--since` takes `30m`, `12h` or `7d`, 7 days by default, and `--project` counts only the clones of one project.
+`--since` works as for `cy usage`, and `--project` counts only the clones of one project.
 
 ## What the daemon keeps
 

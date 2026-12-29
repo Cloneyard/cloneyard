@@ -445,8 +445,8 @@ fn read(
     .collect()
 }
 
-/// The usage from the sums of a session's input, output, cache read and cache creation tokens and its cost.
-fn usage(sums: [i64; 5]) -> anyhow::Result<Usage> {
+/// The usage from the sums of the input, output, cache read and cache creation tokens and its cost.
+pub(crate) fn usage(sums: [i64; 5]) -> anyhow::Result<Usage> {
     let [input, output, cache_read, cache_creation, cost] =
         sums.map(|sum| u64::try_from(sum).with_context(|| format!("invalid usage {sum}")));
     Ok(Usage {

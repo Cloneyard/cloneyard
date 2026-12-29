@@ -54,6 +54,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A new clone starts with the decisions that hold for its project and repo in its briefing, and reads all of the project's from a file when the briefing leaves some out ([#59](https://github.com/Cloneyard/cloneyard/issues/59)).
 - A clone proposes a decision with `cy decision add` when you tell it how something is done from now on, and later clones get it once you run `cy decision accept` ([#59](https://github.com/Cloneyard/cloneyard/issues/59)).
 - The decisions and the handoff in a briefing share 1,000 tokens, at least 500 for each, which `cy rules show` prints on lines of their own ([#59](https://github.com/Cloneyard/cloneyard/issues/59)).
+- When a clone's session ends or is compacted, a second short turn of Haiku looks through it for what you settled in your own words and proposes it as a decision with that quote ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
+- `cy decisions review` asks about each proposed decision, to accept, reject, edit or skip it, `--yes` accepts them all, and a search that failed is tried again ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
+- `cy usage` prints the tokens and the cost of each project over `--since`: its clones, their handoffs and the searches for decisions ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
 
 ### Fixed
 
