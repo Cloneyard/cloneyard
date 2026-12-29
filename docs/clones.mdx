@@ -125,7 +125,7 @@ question  Do the totals need a currency column? Kim decides. (CT-0001)
 What is still open goes on from handoff to handoff until a clone settles it, with the handle of the clone that left it. `progress` lines list what a session started and didn't finish.
 
 - `cy clone stop`, `/exit`, `/clear` and `/compact` give a clone a handoff. One that is only idle gets none, as its session goes on.
-- Haiku writes it in a short turn on the clone's account, from the clone's [hook events](/cloneyard/hook-events), for about $0.001.
+- Haiku writes it in a short turn on the clone's account, from the clone's [hook events](/cloneyard/hook-events), for about $0.001. A second one then [looks for decisions](/cloneyard/decisions#what-cloneyard-finds).
 - `cy clone run` waits up to 60 s for one that is still being written.
 - A clone is told to take its handoff as background, to start on none of it unless you ask, and that your [rules](/cloneyard/rules) and [decisions](/cloneyard/decisions) win over it.
 - A clone keeps the handoff it started from, however often it starts again.

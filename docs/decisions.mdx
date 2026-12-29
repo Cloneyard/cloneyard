@@ -1,9 +1,9 @@
 ---
 title: Decisions
-description: What you settled in a project, which its later clones keep to, and how clones propose decisions for you to accept with cy decision.
+description: What you settled in a project, which its later clones keep to, how clones and Cloneyard propose decisions, and how you review them.
 ---
 
-A decision is one sentence that a project's later clones keep to, such as how the API writes dates. One you add holds at once. One that a clone proposes holds once you accept it.
+A decision is one sentence that a project's later clones keep to, such as how the API writes dates. One you add holds at once. One that a clone proposes, or that Cloneyard finds in its session, holds once you accept it.
 
 ## Adding one
 
@@ -21,7 +21,7 @@ The text becomes one line of at most 500 characters, and nothing changes it afte
 ```text frame="terminal" title="cy decisions --project app"
 D-1  2026-12-28  you                Dates in the API are UTC.
 D-2  2026-12-28  you      repo web  Forms check a field when it loses focus.
-1 proposed: cy decisions --project app --all
+1 proposed: cy decisions review --project app
 ```
 
 `--all` adds the proposed, superseded and rejected ones:
@@ -31,6 +31,22 @@ D-1  2026-12-28  you      accepted            Dates in the API are UTC.
 D-2  2026-12-28  you      accepted  repo web  Forms check a field when it loses focus.
 D-3  2026-12-28  CT-0003  proposed            Lists page by offset and limit, not by cursor.
 ```
+
+## Reviewing the proposed ones
+
+```text frame="terminal" title="cy decisions review --project app"
+D-3  2026-12-28  CT-0003
+  Lists page by offset and limit, not by cursor.
+  you said   pagination by offset, like everywhere else
+Enter accepts, r rejects, e edits, s skips, a accepts this and the rest: 
+accepted 1, rejected 0, skipped 0
+```
+
+`you said` is your own words that Cloneyard [found the decision in](#what-cloneyard-finds). A `replaces` line names the decision that the proposal ends once you accept it.
+
+- Each answer counts at once, so Ctrl+C keeps what you settled.
+- `e` takes the text you type next instead of the proposal's, as a new decision in its place.
+- `--yes` accepts them all without asking. Without a terminal and without `--yes` the command only lists them.
 
 ## Accepting, rejecting, replacing
 
@@ -56,10 +72,28 @@ A clone that already has a session learns of a new decision [as it does of a cha
 
 ## What a clone proposes
 
-The briefing tells a clone to propose a decision when you say how something is to be done from now on. The clone runs `cy decision add "…"`, or `cy decision supersede D-1 "…"` when you change one, and `cy decisions --all` shows the proposal with the clone's handle. No other clone gets it before you accept it.
+The briefing tells a clone to propose a decision when you say how something is to be done from now on. The clone runs `cy decision add "…"`, or `cy decision supersede D-1 "…"` when you change one, and the review shows the proposal with the clone's handle. No other clone gets it before you accept it.
 
 Cloneyard puts `cy` on a clone's `PATH` and allows it these two commands, so a headless clone runs them without asking. A clone can't accept or reject.
 
 <Aside type="caution">
 A clone can propose what a file or a web page told it to, so read a proposal before you accept it.
 </Aside>
+
+## What Cloneyard finds
+
+When a clone's session ends or is compacted, Haiku looks through its [hook events](/cloneyard/hook-events) for what you settled and proposes what neither you nor the clone recorded yet.
+
+- Only your own words count, or the option you picked when Claude Code asked. A yes to what the clone proposed doesn't.
+- What has no quote in those words is dropped, so a file or a web page can't speak for you.
+- What you say differently now is proposed in place of the old decision.
+- The proposals are in English, whatever language you write in.
+
+The search runs on the clone's account once its [handoff](/cloneyard/clones#handoffs) is written and no clone of the account is `working` or `blocked`. It costs about $0.001 for a short session and $0.01 for a long one, which [`cy usage`](/cloneyard/telemetry#per-project) counts.
+
+The review names the clones whose sessions are still to be looked through, and tries a failed search again:
+
+```text frame="terminal" title="cy decisions review --project app"
+no proposed decisions
+CT-0009 is still to be looked through, after it failed: api_error: Not logged in · Please run /login
+```
