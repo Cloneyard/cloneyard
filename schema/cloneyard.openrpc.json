@@ -2525,6 +2525,55 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "usage.projects",
+      "summary": "Returns the tokens and the cost of each project on this node since a point in time: of its clones and of the turns that Cloneyard ran over what they did",
+      "params": [
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the only project to count, or every project when left out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        {
+          "name": "since",
+          "required": true,
+          "schema": {
+            "description": "The start of the period, in milliseconds since the Unix epoch.",
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      ],
+      "result": {
+        "name": "UsageProjectsResult",
+        "schema": {
+          "$ref": "#/components/schemas/UsageProjectsResult"
+        }
+      },
+      "errors": [
+        {
+          "code": 1300,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "usage.tools",
       "summary": "Returns the tool calls of the clones on this node since a point in time, per tool and what the calls were about",
       "params": [
@@ -3554,6 +3603,46 @@
         ],
         "type": "object"
       },
+      "ProjectUsage": {
+        "description": "What a project used, by what used it.",
+        "properties": {
+          "clones": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              }
+            ],
+            "description": "The requests of its clones, as their telemetry reports them."
+          },
+          "decisions": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              }
+            ],
+            "description": "The turns that looked for decisions in the clones' sessions, also those that failed."
+          },
+          "handoffs": {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/Usage"
+              }
+            ],
+            "description": "The turns that wrote the clones' handoffs, also those that failed."
+          },
+          "project": {
+            "description": "The name of the project.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "clones",
+          "handoffs",
+          "decisions"
+        ],
+        "type": "object"
+      },
       "Properties": {
         "description": "Every property, as the layers asked for resolve it.",
         "properties": {
@@ -4058,6 +4147,21 @@
           "cache_read_tokens",
           "cache_creation_tokens",
           "cost_usd_micros"
+        ],
+        "type": "object"
+      },
+      "UsageProjectsResult": {
+        "properties": {
+          "projects": {
+            "description": "Those that used something in the period, sorted by name.",
+            "items": {
+              "$ref": "#/components/schemas/ProjectUsage"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "projects"
         ],
         "type": "object"
       },

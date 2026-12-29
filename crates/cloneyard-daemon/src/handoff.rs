@@ -334,7 +334,7 @@ fn put_together(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
@@ -518,7 +518,7 @@ mod tests {
     }
 
     /// Ends session `session` of a new clone, in which the user wrote `prompt` when there is one, and gives the clone's directory.
-    async fn end_session(
+    pub(crate) async fn end_session(
         node: &Node,
         dir: &TempDir,
         session: &str,

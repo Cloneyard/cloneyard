@@ -102,12 +102,24 @@ pub(crate) fn router(node: Arc<Node>) -> Router {
                 async move { reply(crate::account::list(&node).await.map(Ok)) }
             }
         });
-    clones(decisions(router, &node), &node)
+    let router = clones(decisions(router, &node), &node);
+    usages(router, node).handle::<Discover>(move |()| future::ready(Ok(document.clone())))
+}
+
+/// The `usage.*` methods.
+fn usages(router: Router, node: Arc<Node>) -> Router {
+    router
+        .handle::<usage::Projects>({
+            let node = Arc::clone(&node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::usage::projects(&node, params).await) }
+            }
+        })
         .handle::<usage::Tools>(move |params| {
             let node = Arc::clone(&node);
             async move { reply(crate::usage::tools(&node, params).await) }
         })
-        .handle::<Discover>(move |()| future::ready(Ok(document.clone())))
 }
 
 /// The `decision.*` methods.

@@ -1,10 +1,12 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 
-use anyhow::Context as _;
-use cloneyard_api::usage::ToolUsage;
+use anyhow::{Context as _, bail};
+use cloneyard_api::clone::Usage;
+use cloneyard_api::usage::{ProjectUsage, ToolUsage};
 use ulid::Ulid;
 
+use crate::clone::usage;
 use crate::store::Store;
 
 /// One tool call with what the counts need of it.
@@ -38,6 +40,78 @@ struct Tally {
 }
 
 impl Store {
+    /// What each project of node `node_id` used at or after `since`, in milliseconds since the Unix epoch, or project `project_id` alone when given; sorted by name, without those that used nothing.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or holds an invalid value.
+    pub async fn project_usage(
+        &self,
+        node_id: Ulid,
+        since: i64,
+        project_id: Option<Ulid>,
+    ) -> anyhow::Result<Vec<ProjectUsage>> {
+        self.call(move |connection| {
+            let mut statement = connection.prepare(
+                "WITH used AS ( \
+                     SELECT 'clone' AS kind, clone_id, at, input_tokens, output_tokens, \
+                     cache_read_tokens, cache_creation_tokens, cost_usd_micros FROM api_request \
+                     UNION ALL \
+                     SELECT kind, clone_id, at, input_tokens, output_tokens, \
+                     cache_read_tokens, cache_creation_tokens, cost_usd_micros FROM own_turn \
+                 ) \
+                 SELECT project.name, used.kind, SUM(used.input_tokens), SUM(used.output_tokens), \
+                 SUM(used.cache_read_tokens), SUM(used.cache_creation_tokens), \
+                 SUM(used.cost_usd_micros) FROM used \
+                 JOIN clone ON clone.id = used.clone_id \
+                 JOIN project ON project.id = clone.project_id \
+                 WHERE clone.node_id = ?1 AND used.at >= ?2 \
+                 AND (?3 IS NULL OR project.id = ?3) \
+                 GROUP BY project.id, used.kind",
+            )?;
+            let sums = statement
+                .query_map(
+                    (
+                        node_id.to_string(),
+                        since,
+                        project_id.map(|id| id.to_string()),
+                    ),
+                    |row| {
+                        let sums = [
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                        ];
+                        Ok((row.get(0)?, row.get(1)?, sums))
+                    },
+                )?
+                .collect::<rusqlite::Result<Vec<(String, String, _)>>>()?;
+            let mut projects: BTreeMap<String, ProjectUsage> = BTreeMap::new();
+            for (project, kind, sums) in sums {
+                let used = projects
+                    .entry(project)
+                    .or_insert_with_key(|project| ProjectUsage {
+                        project: project.clone(),
+                        clones: Usage::default(),
+                        handoffs: Usage::default(),
+                        decisions: Usage::default(),
+                    });
+                let used = match kind.as_str() {
+                    "clone" => &mut used.clones,
+                    "handoff" => &mut used.handoffs,
+                    "decisions" => &mut used.decisions,
+                    _ => bail!("invalid kind {kind:?} of a turn"),
+                };
+                *used = usage(sums)?;
+            }
+            Ok(projects.into_values().collect())
+        })
+        .await
+        .context("cannot sum up the usage of the projects")
+    }
+
     /// The tool calls of the clones of node `node_id` that have a record at or after `since`, in milliseconds since the Unix epoch, of project `project_id` alone when given, per tool and command or path; sorted by the bytes of their results in total, most first.
     ///
     /// # Errors
@@ -206,15 +280,23 @@ fn in_checkout(path: &str, checkout: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use cloneyard_api::clone::Clone;
-    use cloneyard_api::usage::ToolUsage;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicI64, Ordering};
+
+    use cloneyard_api::clone::{Clone, Usage};
+    use cloneyard_api::usage::{ProjectUsage, ToolUsage};
     use tempfile::TempDir;
+    use ulid::Ulid;
 
     use self::Outcome::{Denied, Failed, Ran};
     use super::{command_start, in_checkout};
     use crate::clone::tests::{Fixture, add, fixture};
-    use crate::store::tests::{new_repo, open};
-    use crate::{NewHookEvent, NewTelemetry, Store, TelemetryEvent, ToolDecision, ToolResult};
+    use crate::hook::tests::event;
+    use crate::store::tests::{new_repo, open, open_at};
+    use crate::{
+        ApiRequest, HandoffEnd, NewHookEvent, NewTelemetry, Store, TelemetryEvent, ToolDecision,
+        ToolResult,
+    };
 
     const T: i64 = 1_764_000_000_000;
 
@@ -433,6 +515,106 @@ mod tests {
         let cargo_test = ("Bash", Some("cargo test"), None);
         assert_eq!(in_app, [row(cargo_test, 1, Some(20), [0, 0, 0])]);
         assert_eq!(everywhere, [row(cargo_test, 3, Some(43), [0, 0, 0])]);
+    }
+
+    /// The usage of a request or a turn, each count another multiple of `count`.
+    fn used(count: u64) -> Usage {
+        Usage {
+            input_tokens: count,
+            output_tokens: 2 * count,
+            cache_read_tokens: 3 * count,
+            cache_creation_tokens: 4 * count,
+            cost_usd_micros: 5 * count,
+        }
+    }
+
+    async fn request(store: &Store, clone: &Clone, at: i64, count: i64) {
+        let request = NewTelemetry {
+            session: clone.sessions[0].provider_id.clone(),
+            at,
+            event: TelemetryEvent::ApiRequest(ApiRequest {
+                request_id: Some(format!("req_{at}_{count}")),
+                model: None,
+                input_tokens: count,
+                output_tokens: 2 * count,
+                cache_read_tokens: 3 * count,
+                cache_creation_tokens: 4 * count,
+                cost_usd_micros: 5 * count,
+                duration_ms: None,
+            }),
+        };
+        let refused = store.add_telemetry(clone.id, vec![request]).await.unwrap();
+        assert_eq!(refused, []);
+    }
+
+    /// Ends a session of `clone` whose handoff fails after a turn that used `count`.
+    async fn fail_to_hand_off(store: &Store, node: Ulid, clone: &Clone, count: u64) {
+        let mut event = event(
+            clone,
+            &clone.sessions[0].provider_id,
+            "SessionEnd",
+            &count.to_string(),
+        );
+        event.hands_off = true;
+        store.add_hook_event(event).await.unwrap().unwrap();
+        let due = store.due_handoff(node).await.unwrap().unwrap();
+        let failed = HandoffEnd::Failed {
+            reason: "no answer".to_owned(),
+        };
+        store
+            .end_handoff(due.id, failed, used(count))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn sums_up_a_projects_clones_and_their_handoffs_apart_within_the_period_and_the_node() {
+        let dir = TempDir::new().unwrap();
+        let now = Arc::new(AtomicI64::new(T));
+        let store = open_at(&dir, &now).await;
+        let app = fixture(&store).await;
+        let api = store
+            .add_project(app.node, "api", Some(new_repo("/code/api")))
+            .await
+            .unwrap()
+            .unwrap();
+        let api = Fixture {
+            project: api.id,
+            repo: api.repos[0].id,
+            ..app
+        };
+        let [first, second] = [add(&store, &app, "s1").await, add(&store, &app, "s2").await];
+        let other = add(&store, &api, "s3").await;
+        for (clone, at, count) in [
+            (&first, T - 1, 1),
+            (&first, T, 10),
+            (&second, T + 1, 100),
+            (&other, T, 1_000),
+        ] {
+            request(&store, clone, at, count).await;
+        }
+        for (clone, at, count) in [(&first, T - 1, 2), (&first, T, 20), (&second, T, 200)] {
+            now.store(at, Ordering::SeqCst);
+            fail_to_hand_off(&store, app.node, clone, count).await;
+        }
+
+        let every = store.project_usage(app.node, T, None).await.unwrap();
+        let only_app = store
+            .project_usage(app.node, T, Some(app.project))
+            .await
+            .unwrap();
+        let later = store.project_usage(app.node, T + 2, None).await.unwrap();
+        let elsewhere = store.project_usage(Ulid::generate(), T, None).await;
+
+        let of = |project: &str, clones, handoffs| ProjectUsage {
+            project: project.to_owned(),
+            clones: used(clones),
+            handoffs: used(handoffs),
+            decisions: Usage::default(),
+        };
+        assert_eq!(every, [of("api", 1_000, 0), of("app", 110, 220)]);
+        assert_eq!(only_app, [of("app", 110, 220)]);
+        assert_eq!((later, elsewhere.unwrap()), (Vec::new(), Vec::new()));
     }
 
     #[tokio::test]

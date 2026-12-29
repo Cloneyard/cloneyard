@@ -78,6 +78,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "clone.resize",
             "clone.events",
             "clone.handoff",
+            "usage.projects",
             "usage.tools"
         ]
     );
@@ -112,6 +113,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "clone.resize",
             "clone.events",
             "clone.handoff",
+            "usage.projects",
             "usage.tools"
         ]
     );
@@ -796,6 +798,7 @@ fn results_refer_to_shared_schemas_in_components() {
             "Mode",
             "PingResult",
             "Project",
+            "ProjectUsage",
             "Properties",
             "Property",
             "PropertyCandidate",
@@ -812,6 +815,7 @@ fn results_refer_to_shared_schemas_in_components() {
             "State",
             "ToolUsage",
             "Usage",
+            "UsageProjectsResult",
             "UsageToolsResult",
             "VersionResult",
             "Workflow",
