@@ -308,7 +308,7 @@ struct Line<'a> {
 
 /// How many characters a text has that is blank or too long for a decision.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Invalid {
+pub(crate) struct Invalid {
     characters: u64,
 }
 
@@ -330,8 +330,8 @@ impl From<Invalid> for SupersedeError {
     }
 }
 
-/// `text` as one line without control characters, which can't open a heading in a briefing.
-fn one_line(text: &str) -> Result<String, Invalid> {
+/// `text` as one line without control characters, which can't open a heading in a briefing, unless it is blank or too long.
+pub(crate) fn one_line(text: &str) -> Result<String, Invalid> {
     let text = plain(text);
     let characters = u64::try_from(text.chars().count()).unwrap_or(u64::MAX);
     if characters == 0 || characters > u64::from(TEXT_LIMIT) {

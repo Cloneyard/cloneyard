@@ -21,6 +21,7 @@ mod rules;
 mod run;
 mod sandbox;
 mod scope;
+mod search;
 pub mod spool;
 mod turn;
 mod usage;

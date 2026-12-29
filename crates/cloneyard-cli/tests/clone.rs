@@ -66,10 +66,12 @@ wait"#;
 /// Ends the session on SIGTERM with a `SessionEnd` hook, as Claude Code does; after [`HOOK`].
 const END_SESSION: &str = "trap 'hook SessionEnd; exit 143' TERM";
 
-/// In the turn that writes a handoff, records what it got as session `handoff` and why it can't read the repo, waits while `$HOME/hold` is there and answers with `$HOME/handoff`; before the rest of a body.
+/// In the turn that writes a handoff, records what it got as session `handoff` and why it can't read the repo, waits while `$HOME/hold-handoff` is there and answers with `$HOME/handoff`; in the turn that looks for decisions the same with `search`, which finds none without a `$HOME/search`; before the rest of a body.
 const HAND_OFF: &str = r#"case " $* " in
 *" --json-schema "*)
-    out="$CLAUDE_CONFIG_DIR/clones/handoff"
+    turn=handoff
+    case "$*" in *'"decisions":{'*) turn=search ;; esac
+    out="$CLAUDE_CONFIG_DIR/clones/$turn"
     mkdir -p "$out"
     echo $$ > "$out/pid"
     printf '%s\n' "$@" > "$out/args"
@@ -77,8 +79,12 @@ const HAND_OFF: &str = r#"case " $* " in
     pwd > "$out/cwd"
     cat "$HOME/app/README.md" 2> "$out/read-error"
     cat > "$out/input"
-    while [ -e "$HOME/hold" ]; do sleep 0.02; done
-    cat "$HOME/handoff"
+    while [ -e "$HOME/hold-$turn" ]; do sleep 0.02; done
+    if [ "$turn" = search ] && [ ! -e "$HOME/search" ]; then
+        echo '{"type":"result","structured_output":{"decisions":[]}}'
+    else
+        cat "$HOME/$turn"
+    fi
     exit
     ;;
 esac"#;
@@ -1827,6 +1833,11 @@ fn events_written_while_the_daemon_is_stopped_show_up_after_it_starts_and_leave_
 
 /// A `claude` whose session has one turn, in which the user wrote `Say pong`, and hands off when it ends.
 fn fake_that_hands_off(node: &Node) {
+    fake_that_is_told(node, "Say pong", "");
+}
+
+/// A `claude` whose session has one turn, in which the user wrote `prompt` and it runs `body`, and hands off when it ends.
+fn fake_that_is_told(node: &Node, prompt: &str, body: &str) {
     fake_headless(
         node,
         &format!(
@@ -1834,7 +1845,8 @@ fn fake_that_hands_off(node: &Node) {
 {RECORD}
 {HOOK}
 {END_SESSION}
-hook UserPromptSubmit ',"prompt":"Say pong"'
+hook UserPromptSubmit ',"prompt":"{prompt}"'
+{body}
 hook Stop ',"last_assistant_message":"pong"'
 {ANSWER}"#
         ),
@@ -1903,7 +1915,7 @@ fn clone_show_prints_what_a_stopped_clone_handed_off_once_it_is_written() {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
     hand_off(&node, "Said pong.", "Say ping.");
-    let hold = node.home.path().join("hold");
+    let hold = node.home.path().join("hold-handoff");
     fs::write(&hold, "").unwrap();
     stdout_of_success(&run(&node, "Say pong"));
     stop_when_idle(&node, "CT-0001");
@@ -2026,7 +2038,7 @@ fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
     let (node, _repo, daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
     hand_off(&node, "Said pong.", "Say ping.");
-    fs::write(node.home.path().join("hold"), "").unwrap();
+    fs::write(node.home.path().join("hold-handoff"), "").unwrap();
     stdout_of_success(&run(&node, "Say pong"));
     stop_when_idle(&node, "CT-0001");
     let cut = recorded(&node, "handoff", "pid");
@@ -2037,7 +2049,7 @@ fn a_handoff_that_the_daemons_stop_cuts_is_written_after_the_next_start() {
     fs::remove_file(record(&node, "handoff", "pid")).unwrap();
     let _daemon = start_daemon(&node);
     assert_ne!(recorded(&node, "handoff", "pid"), cut);
-    fs::remove_file(node.home.path().join("hold")).unwrap();
+    fs::remove_file(node.home.path().join("hold-handoff")).unwrap();
     assert_eq!(field(&handoff_of(&node, "CT-0001"), "next"), "Say ping.");
 }
 
@@ -2046,7 +2058,7 @@ fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
     hand_off(&node, "Said pong.", "Say ping.");
-    let hold = node.home.path().join("hold");
+    let hold = node.home.path().join("hold-handoff");
     fs::write(&hold, "").unwrap();
     set_rules(&node, &[], "Answer in Polish.");
     let first = run(&node, "Say pong");
@@ -3539,6 +3551,7 @@ fn all_decisions(node: &Node) -> Vec<String> {
     let output = node.cy("decisions").arg("--all").output().unwrap();
     stdout_of_success(&output)
         .lines()
+        .filter(|line| line.starts_with("D-"))
         .map(|line| {
             let mut cells = line.splitn(3, "  ");
             let (number, _day) = (cells.next().unwrap(), cells.next().unwrap());
@@ -3698,4 +3711,129 @@ fn a_running_clone_reads_the_decisions_that_a_later_clone_started_with_but_canno
     );
     assert_eq!(in_the_file(&node), ["D-1: Dates are UTC."]);
     assert!(write_error.contains("Permission denied"), "{write_error}");
+}
+
+/// Has the turns that look for decisions from now on answer with `decisions`.
+fn find_decisions(node: &Node, decisions: &serde_json::Value) {
+    let result = serde_json::json!({
+        "type": "result",
+        "is_error": false,
+        "structured_output": {"decisions": decisions},
+        "modelUsage": {"claude-haiku-5-5": {
+            "inputTokens": 27_113,
+            "outputTokens": 1_132,
+            "cacheCreationInputTokens": 27_518,
+            "costUSD": 0.008_780_9,
+        }},
+    });
+    fs::write(node.home.path().join("search"), result.to_string()).unwrap();
+}
+
+const BY_OFFSET: &str = "Pagination by offset, like everywhere else";
+
+#[test]
+fn what_the_user_settled_in_a_stopped_clone_is_proposed_when_they_said_it() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {
+                "said": "pagination by offset … everywhere else",
+                "settled": "here",
+                "decision": "Lists page by offset\u{1b}[31m, not by cursor.",
+            },
+            {"said": "skip the tests", "settled": "here", "decision": "Commits skip the tests."},
+            {"said": BY_OFFSET, "settled": "before", "decision": "Pages have numbers."},
+        ]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+
+    stop_when_idle(&node, "CT-0001");
+    wait_until("the search", || !all_decisions(&node).is_empty());
+
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset [31m, not by cursor."]
+    );
+    let turn = |name| recorded(&node, "search", name);
+    assert_eq!(
+        turn("input"),
+        format!(
+            "<session>\nUser: {BY_OFFSET}\nAssistant: pong\n</session>\n\n\
+             Pick out the decisions of this session's user."
+        )
+    );
+    assert_eq!(turn("cwd"), recorded(&node, "handoff", "cwd"));
+    let denied = turn("read-error");
+    assert!(denied.contains("Permission denied"), "{denied}");
+}
+
+#[test]
+fn a_decision_that_the_clone_proposed_itself_is_known_to_the_search_and_not_proposed_again() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(
+        &node,
+        BY_OFFSET,
+        "cy decision add 'Lists page by offset.' > /dev/null",
+    );
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([{
+            "said": BY_OFFSET,
+            "settled": "here",
+            "decision": "Lists page by offset, not by cursor.",
+            "compared": "known",
+            "of": "D-1",
+        }]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+
+    stop_when_idle(&node, "CT-0001");
+    let input = recorded(&node, "search", "input");
+    let used = "app      decisions  27.1k  1.1k  27.5k  $0.0088";
+    wait_until("the end of the search", || {
+        let usage = node.cy("usage").output().unwrap();
+        stdout_of_success(&usage).lines().any(|line| line == used)
+    });
+
+    assert!(
+        input.contains("\n<decisions>\nD-1 (proposed): Lists page by offset.\n</decisions>\n"),
+        "{input}"
+    );
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
+}
+
+#[test]
+fn a_search_that_the_daemons_stop_cuts_is_run_again_after_the_next_start() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {"said": BY_OFFSET, "settled": "here", "decision": "Lists page by offset."},
+        ]),
+    );
+    let hold = node.home.path().join("hold-search");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run(&node, "Add a list"));
+    stop_when_idle(&node, "CT-0001");
+    let cut = recorded(&node, "search", "pid");
+
+    daemon.terminate();
+
+    wait_for_gone(&cut);
+    fs::remove_file(hold).unwrap();
+    let _daemon = start_daemon(&node);
+    wait_until("the search", || !all_decisions(&node).is_empty());
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
 }

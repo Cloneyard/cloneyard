@@ -18,13 +18,13 @@ use tokio::time::Instant;
 use ulid::Ulid;
 
 use crate::node::Node;
-use crate::turn::{Answer, Turn};
+use crate::turn::{Answer, Turn, object};
 
 /// How long a new clone waits for a handoff that is due.
 pub(crate) const WAIT: Duration = Duration::from_secs(60);
 
-/// How long the task rests after an error of the database, as a handoff whose end can't be recorded pays for a turn at each try.
-const REST: Duration = Duration::from_secs(600);
+/// How long a task rests after an error of the database, as a handoff or a search whose end can't be recorded pays for a turn at each try.
+pub(crate) const REST: Duration = Duration::from_secs(600);
 
 /// What the turn is told; ADR 0024 has the measurements behind each sentence.
 const SYSTEM: &str = "\
@@ -48,6 +48,13 @@ pub(crate) struct Handoffs {
     asked: Notify,
     /// A due handoff has ended, whatever became of it.
     ended: watch::Sender<()>,
+}
+
+impl Handoffs {
+    /// Changes each time a due handoff has ended.
+    pub(crate) fn ended(&self) -> watch::Receiver<()> {
+        self.ended.subscribe()
+    }
 }
 
 /// The last handoff of a clone, written or not.
@@ -98,7 +105,7 @@ pub(crate) async fn choose(
     };
     let deadline = Instant::now() + limit;
     // From before the first look, as a handoff can end right after it.
-    let mut ended = node.handoffs.ended.subscribe();
+    let mut ended = node.handoffs.ended();
     let mut waited = false;
     let failure = loop {
         let Some(last) = node.store.last_handoff(of, states).await? else {
@@ -260,7 +267,7 @@ fn system(open: &[Open<'_>]) -> String {
     }
 }
 
-/// The JSON schema of the answer, as text, since a `Value` would sort its lists and the turn is to say what is settled first.
+/// The JSON schema of the answer, in which the turn says first what is settled.
 fn schema(open: &[Open<'_>]) -> String {
     let text = json!({"type": "string"});
     let mut lists: Vec<(&str, Value)> = Vec::new();
@@ -272,15 +279,11 @@ fn schema(open: &[Open<'_>]) -> String {
         ["done", "in_progress", "next_steps", "open_questions"].map(|list| (list, text.clone())),
     );
     let required: Vec<&str> = lists.iter().map(|(list, _)| *list).collect();
-    let properties: Vec<String> = lists
+    let properties: Vec<(&str, String)> = lists
         .iter()
-        .map(|(list, items)| format!(r#""{list}":{}"#, json!({"type": "array", "items": items})))
+        .map(|(list, items)| (*list, json!({"type": "array", "items": items}).to_string()))
         .collect();
-    format!(
-        r#"{{"type":"object","additionalProperties":false,"required":{},"properties":{{{}}}}}"#,
-        json!(required),
-        properties.join(",")
-    )
+    object(&properties, &required)
 }
 
 fn input(open: &[Open<'_>], log: &str) -> String {

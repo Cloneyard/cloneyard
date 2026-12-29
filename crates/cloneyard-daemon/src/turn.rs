@@ -8,8 +8,9 @@ use std::time::Duration;
 use cloneyard_api::clone::{Clone, Usage};
 use cloneyard_provider_claude::answer;
 use cloneyard_provider_claude::digest::{digest, relative};
+use cloneyard_provider_claude::quote::Said;
 use cloneyard_scan::text::plain;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
@@ -53,10 +54,7 @@ impl<'a> Turn<'a> {
 
     /// The log of `events`, each a hook with its payload, or `None` when nothing happened in them.
     pub(crate) fn log(&self, events: &[(String, String)]) -> Option<String> {
-        let events = events
-            .iter()
-            .map(|(hook, payload)| (hook.as_str(), payload.as_str()));
-        digest(events, &self.checkout)
+        digest(pairs(events), &self.checkout)
     }
 
     /// What `claude` answers to `input`, in the clone's directory and in its sandbox when it has one.
@@ -96,10 +94,34 @@ impl<'a> Turn<'a> {
         ask(claude, input, LIMIT).await
     }
 
+    /// What the user said in `events`.
+    pub(crate) fn said(&self, events: &[(String, String)]) -> Said {
+        Said::of(pairs(events), &self.checkout)
+    }
+
     /// `text` of an answer as Cloneyard keeps it: plain, and with the paths of the clone relative.
     pub(crate) fn text(&self, text: &str) -> String {
         plain(&relative(&relative(text, &self.checkout), &self.folder))
     }
+}
+
+fn pairs(events: &[(String, String)]) -> impl Iterator<Item = (&str, &str)> {
+    events
+        .iter()
+        .map(|(hook, payload)| (hook.as_str(), payload.as_str()))
+}
+
+/// The JSON schema of an object with `properties`, each a name with its schema, as text, since a `Value` would sort them and a turn answers in their order.
+pub(crate) fn object(properties: &[(&str, String)], required: &[&str]) -> String {
+    let properties: Vec<String> = properties
+        .iter()
+        .map(|(name, schema)| format!(r#""{name}":{schema}"#))
+        .collect();
+    format!(
+        r#"{{"type":"object","additionalProperties":false,"required":{},"properties":{{{}}}}}"#,
+        json!(required),
+        properties.join(",")
+    )
 }
 
 /// What `claude` answers to `input`, or why it gives no result within `limit`, after which it is killed, as when this is dropped.
