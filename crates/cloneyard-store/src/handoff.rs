@@ -64,7 +64,7 @@ pub enum HandoffsOf {
 pub enum HandoffEnd {
     Written {
         lists: HandoffLists,
-        cost_usd_micros: i64,
+        cost_usd_micros: u64,
     },
     Failed {
         reason: String,

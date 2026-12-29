@@ -1859,7 +1859,7 @@ fn hand_off(node: &Node, done: &str, next: &str) {
                 "next_steps": [next],
                 "open_questions": [],
             },
-            "total_cost_usd": 0.0014,
+            "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0014}},
         }),
     );
 }
@@ -2000,7 +2000,7 @@ fn a_clone_whose_turn_finds_nothing_to_hand_off_has_no_handoff() {
             "structured_output": {
                 "done": [], "in_progress": [], "next_steps": [], "open_questions": [],
             },
-            "total_cost_usd": 0.0004,
+            "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0004}},
         }),
     );
     stdout_of_success(&run(&node, "Say pong"));

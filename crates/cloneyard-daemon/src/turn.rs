@@ -6,7 +6,7 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use cloneyard_api::clone::Clone;
-use cloneyard_provider_claude::answer::{self, Answer};
+use cloneyard_provider_claude::answer::{self, Answer, Usage};
 use cloneyard_provider_claude::digest::{digest, relative};
 use cloneyard_scan::text::plain;
 use tokio::io::AsyncWriteExt as _;
@@ -50,8 +50,17 @@ impl<'a> Turn<'a> {
         digest(events, &self.checkout)
     }
 
-    /// What `claude` answers to `input`, in the clone's directory and in its sandbox when it has one, or why it gives no answer.
-    pub(crate) async fn ask(
+    /// What `claude` answers to `input`, in the clone's directory and in its sandbox when it has one; a turn that ends without a result doesn't say what it used, which is then nothing.
+    pub(crate) async fn ask(&self, node: &Node, system: &str, schema: &str, input: &str) -> Answer {
+        self.result(node, system, schema, input)
+            .await
+            .unwrap_or_else(|reason| Answer {
+                output: Err(reason),
+                usage: Usage::default(),
+            })
+    }
+
+    async fn result(
         &self,
         node: &Node,
         system: &str,
@@ -74,7 +83,7 @@ impl<'a> Turn<'a> {
     }
 }
 
-/// What `claude` answers to `input`, or why it gives no answer within `limit`, after which it is killed, as when this is dropped.
+/// What `claude` answers to `input`, or why it gives no result within `limit`, after which it is killed, as when this is dropped.
 async fn ask(mut claude: Command, input: &str, limit: Duration) -> Result<Answer, String> {
     let mut child = claude
         .stdin(Stdio::piped())
@@ -97,9 +106,9 @@ async fn ask(mut claude: Command, input: &str, limit: Duration) -> Result<Answer
         .await
         .map_err(|_| format!("claude gave no answer within {} s", limit.as_secs()))?
         .map_err(|error| format!("cannot read the answer of claude: {error}"))?;
-    answer::parse(&output.stdout).unwrap_or_else(|| {
+    answer::parse(&output.stdout).ok_or_else(|| {
         let line = process::last_line_of(&output.stderr);
-        Err(process::cut_short(Ok(output.status), line.as_deref()))
+        process::cut_short(Ok(output.status), line.as_deref())
     })
 }
 
@@ -107,7 +116,7 @@ async fn ask(mut claude: Command, input: &str, limit: Duration) -> Result<Answer
 mod tests {
     use std::time::{Duration, Instant};
 
-    use cloneyard_provider_claude::answer::Answer;
+    use cloneyard_provider_claude::answer::{Answer, Usage};
     use serde_json::json;
     use tokio::process::Command;
 
@@ -122,7 +131,7 @@ mod tests {
     #[tokio::test]
     async fn an_answer_is_read_after_the_input_went_to_stdin() {
         let claude = sh(
-            r#"printf '{"type":"result","total_cost_usd":0.0014,"structured_output":{"got":"%s"}}' "$(cat)""#,
+            r#"printf '{"type":"result","modelUsage":{"haiku":{"costUSD":0.0014}},"structured_output":{"got":"%s"}}' "$(cat)""#,
         );
 
         let answer = ask(claude, "The log.", Duration::from_secs(10)).await;
@@ -130,8 +139,11 @@ mod tests {
         assert_eq!(
             answer,
             Ok(Answer {
-                output: json!({"got": "The log."}),
-                cost_usd_micros: 1_400,
+                output: Ok(json!({"got": "The log."})),
+                usage: Usage {
+                    cost_usd_micros: 1_400,
+                    ..Usage::default()
+                },
             })
         );
     }

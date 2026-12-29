@@ -192,19 +192,16 @@ async fn write(node: &Node, clone: &Clone, due: &DueHandoff) -> Result<HandoffEn
         .previous
         .as_ref()
         .map_or_default(|(_, lists)| open_items(lists));
-    let Answer {
-        output,
-        cost_usd_micros,
-    } = turn
+    let Answer { output, usage } = turn
         .ask(node, &system(&open), &schema(&open), &input(&open, &log))
-        .await?;
-    let lists = Lists::deserialize(output)
+        .await;
+    let lists = Lists::deserialize(output?)
         .map_err(|error| format!("claude gave an answer that is no handoff: {error}"))?;
     let lists = put_together(due, &open, lists, |text| turn.text(text));
     Ok(
         lists.map_or(HandoffEnd::Skipped, |lists| HandoffEnd::Written {
             lists,
-            cost_usd_micros,
+            cost_usd_micros: usage.cost_usd_micros,
         }),
     )
 }
