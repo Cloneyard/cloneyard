@@ -9,7 +9,7 @@ use cloneyard_api::handoff::{self, Handoff, Item};
 use cloneyard_scan::text::{self, plain};
 
 use crate::connection;
-use crate::output::{table, tokens};
+use crate::output::{cost, table, tokens};
 
 // The daemon waits up to 60 s for the handoff the clone starts from, and the checkout of a large repo takes a while.
 const RUN_TIMEOUT: Duration = Duration::from_secs(180);
@@ -116,16 +116,6 @@ fn usage_cells(usage: &Usage) -> [String; 4] {
         ),
         cost(usage.cost_usd_micros),
     ]
-}
-
-/// A cost in millionths of a US dollar, to four places below a dollar and to the cent from one.
-fn cost(micros: u64) -> String {
-    let ten_thousandths = (micros + 50) / 100;
-    if ten_thousandths < 10_000 {
-        return format!("$0.{ten_thousandths:04}");
-    }
-    let cents = (micros + 5_000) / 10_000;
-    format!("${}.{:02}", cents / 100, cents % 100)
 }
 
 pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
@@ -280,7 +270,7 @@ mod tests {
     use cloneyard_api::handoff::{Handoff, Item, State};
     use ulid::Ulid;
 
-    use super::{clone_lines, cost, event_lines, handoff_lines, usage_cells};
+    use super::{clone_lines, event_lines, handoff_lines, usage_cells};
 
     fn event(hook: &str, tool: Option<&str>, at: i64) -> HookEvent {
         HookEvent {
@@ -448,21 +438,6 @@ mod tests {
                 "2026-12-25 19:00 UTC, its session compacted",
             ]
             .map(|about| [("handoff", about.to_owned())])
-        );
-    }
-
-    #[test]
-    fn a_cost_has_four_places_below_a_dollar_and_cents_from_one() {
-        let shown = [
-            0, 49, 6_704, 452_349, 999_949, 999_950, 1_234_567, 12_300_000,
-        ]
-        .map(cost);
-
-        assert_eq!(
-            shown,
-            [
-                "$0.0000", "$0.0000", "$0.0067", "$0.4523", "$0.9999", "$1.00", "$1.23", "$12.30"
-            ]
         );
     }
 

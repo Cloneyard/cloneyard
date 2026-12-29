@@ -1859,7 +1859,13 @@ fn hand_off(node: &Node, done: &str, next: &str) {
                 "next_steps": [next],
                 "open_questions": [],
             },
-            "modelUsage": {"claude-haiku-5-5": {"costUSD": 0.0014}},
+            "modelUsage": {"claude-haiku-5-5": {
+                "inputTokens": 9_122,
+                "outputTokens": 150,
+                "cacheReadInputTokens": 930,
+                "cacheCreationInputTokens": 8_597,
+                "costUSD": 0.002_715_9,
+            }},
         }),
     );
 }
@@ -2388,6 +2394,52 @@ fn clones_shows_the_tokens_and_cost_a_clone_sent_also_after_a_restart_and_stores
             database.display()
         );
     }
+}
+
+#[test]
+fn usage_adds_the_handoffs_of_a_project_to_what_its_clones_sent() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            "{HAND_OFF}\n{RECORD}\n{HOOK}\n{END_SESSION}\n{SEND_TELEMETRY}\n\
+             hook UserPromptSubmit ',\"prompt\":\"Say pong\"'\nhook Stop\n{ANSWER}"
+        ),
+    );
+    hand_off(&node, "Said pong.", "Say ping.");
+    let usage = |args: &[&str]| node.cy("usage").args(args).output().unwrap();
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let ever = stdout_of_success(&usage(&["--since", "36500d"]));
+    let week = stdout_of_success(&usage(&["--project", "app"]));
+    let unknown = usage(&["--project", "web"]);
+
+    assert_eq!(
+        ever,
+        "\
+project  used by     in  out  cache     cost
+app      clones       2   10  34.2k  $0.0067
+app      handoffs  9.1k  150   9.5k  $0.0027
+app      total     9.1k  160  43.7k  $0.0094
+"
+    );
+    assert_eq!(
+        week,
+        "\
+project  used by     in  out  cache     cost
+app      handoffs  9.1k  150   9.5k  $0.0027
+app      total     9.1k  150   9.5k  $0.0027
+"
+    );
+    assert_eq!(
+        (
+            unknown.status.code(),
+            String::from_utf8_lossy(&unknown.stderr)
+        ),
+        (Some(1), "error: no project web\n".into())
+    );
 }
 
 fn usage_tools(node: &Node, args: &[&str]) -> std::process::Output {

@@ -140,10 +140,17 @@ enum Command {
         #[arg(last = true, required = true)]
         command: Vec<OsString>,
     },
-    /// Show what the clones used
+    /// Show the tokens and the cost of each project: its clones and the turns that Cloneyard runs over what they did
+    #[command(args_conflicts_with_subcommands = true)]
     Usage {
         #[command(subcommand)]
-        command: UsageCommand,
+        command: Option<UsageCommand>,
+        /// How far back to count, such as 30m, 12h or 7d
+        #[arg(long, default_value = "7d")]
+        since: Period,
+        /// Count only this project
+        #[arg(long)]
+        project: Option<String>,
     },
 }
 
@@ -436,7 +443,13 @@ pub fn run() -> ExitCode {
         } => rules::show(project, repo),
         Command::Sandbox { policy, command } => sandbox(&policy, &command),
         Command::Usage {
-            command: UsageCommand::Tools { since, project },
+            command: None,
+            since,
+            project,
+        } => usage::projects(since, project),
+        Command::Usage {
+            command: Some(UsageCommand::Tools { since, project }),
+            ..
         } => usage::tools(since, project),
     };
     match result {

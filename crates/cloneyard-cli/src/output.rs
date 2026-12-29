@@ -48,6 +48,16 @@ pub(crate) fn tokens(count: u64) -> String {
     }
 }
 
+/// A cost in millionths of a US dollar, to four places below a dollar and to the cent from one.
+pub(crate) fn cost(micros: u64) -> String {
+    let ten_thousandths = (micros + 50) / 100;
+    if ten_thousandths < 10_000 {
+        return format!("$0.{ten_thousandths:04}");
+    }
+    let cents = (micros + 5_000) / 10_000;
+    format!("${}.{:02}", cents / 100, cents % 100)
+}
+
 /// A number with its thousands apart, such as `2,000`.
 pub(crate) fn grouped(number: u64) -> String {
     let digits = number.to_string();
@@ -63,7 +73,7 @@ pub(crate) fn grouped(number: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{grouped, table, tokens};
+    use super::{cost, grouped, table, tokens};
 
     #[test]
     fn a_grouped_number_has_a_comma_before_each_three_digits_from_the_right() {
@@ -84,6 +94,21 @@ mod tests {
             shown,
             [
                 "0", "999", "1.0k", "34.2k", "34.3k", "999.9k", "1.0M", "1.4M", "12.3M"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_cost_has_four_places_below_a_dollar_and_cents_from_one() {
+        let shown = [
+            0, 49, 6_704, 452_349, 999_949, 999_950, 1_234_567, 12_300_000,
+        ]
+        .map(cost);
+
+        assert_eq!(
+            shown,
+            [
+                "$0.0000", "$0.0000", "$0.0067", "$0.4523", "$0.9999", "$1.00", "$1.23", "$12.30"
             ]
         );
     }
