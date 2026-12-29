@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use anyhow::Context as _;
 use cloneyard_api::clone::{Clone, Usage};
-use cloneyard_api::decision::{Decision, Status};
+use cloneyard_api::decision::{Decision, ListError, SearchParams, SearchResult, Status};
 use cloneyard_provider_claude::quote::Said;
 use cloneyard_scan::text::plain;
 use cloneyard_store::{DueSearch, Found, SearchEnd};
@@ -74,6 +74,16 @@ pub(crate) async fn run_due(node: Arc<Node>) {
             }
         }
     }
+}
+
+/// Tries the failed searches of a project again and gives the clones whose sessions are still to be looked through.
+pub(crate) async fn retry(
+    node: &Node,
+    params: SearchParams,
+) -> anyhow::Result<Result<SearchResult, ListError>> {
+    let retried = node.store.retry_searches(node.id, params.project).await?;
+    node.searches.asked.notify_one();
+    Ok(retried)
 }
 
 /// Runs the newest search that can start and records what became of it; `false` when there is none.

@@ -160,6 +160,13 @@ fn decisions(router: Router, node: &Arc<Node>) -> Router {
                 async move { reply(crate::decision::supersede(&node, params).await) }
             }
         })
+        .handle::<decision::Search>({
+            let node = Arc::clone(node);
+            move |params| {
+                let node = Arc::clone(&node);
+                async move { reply(crate::search::retry(&node, params).await) }
+            }
+        })
 }
 
 /// The `clone.*` methods.

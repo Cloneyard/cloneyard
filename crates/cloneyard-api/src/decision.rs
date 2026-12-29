@@ -354,6 +354,43 @@ impl MethodError for SupersedeError {
     ];
 }
 
+pub struct Search;
+
+impl Method for Search {
+    const NAME: &'static str = "decision.search";
+    const SUMMARY: Option<&'static str> = Some(
+        "Tries the failed searches for decisions in the sessions of a project's clones again and returns the clones whose sessions are still to be looked through",
+    );
+    type Params = SearchParams;
+    type Result = SearchResult;
+    type Error = ListError;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "DecisionSearchParams")]
+pub struct SearchParams {
+    /// The name of the project, which a node with one project can leave out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "DecisionSearchResult")]
+pub struct SearchResult {
+    /// The name of the project.
+    pub project: String,
+    /// Sorted by the clone's handle.
+    pub due: Vec<Unsearched>,
+}
+
+/// A clone with a session that is still to be looked through for decisions, which happens once its handoff is written and no clone of its account is in a turn.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Unsearched {
+    pub clone: Handle,
+    /// Why the last search failed, or null when none did.
+    pub reason: Option<String>,
+}
+
 /// Something settled in a project, for its later clones to keep to instead of settling it again; its text never changes, only its status does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Decision {

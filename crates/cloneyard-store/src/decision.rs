@@ -360,9 +360,9 @@ impl Store {
     }
 }
 
-struct Project {
-    id: String,
-    name: String,
+pub(crate) struct Project {
+    pub(crate) id: String,
+    pub(crate) name: String,
 }
 
 const PROJECTS: &str = "SELECT id, name FROM project ORDER BY name";
@@ -381,12 +381,12 @@ fn projects(connection: &Connection) -> rusqlite::Result<Vec<Project>> {
         .collect()
 }
 
-fn projects_in_write(changes: &Changes<'_>) -> rusqlite::Result<Vec<Project>> {
+pub(crate) fn projects_in_write(changes: &Changes<'_>) -> rusqlite::Result<Vec<Project>> {
     changes.query_rows(PROJECTS, [], project_of)
 }
 
 /// Why no project was picked.
-enum Unpicked {
+pub(crate) enum Unpicked {
     Unknown {
         name: String,
     },
@@ -397,7 +397,7 @@ enum Unpicked {
 }
 
 /// The project of `projects` named `name`, or the only one when no name is given.
-fn pick(mut projects: Vec<Project>, name: Option<String>) -> Result<Project, Unpicked> {
+pub(crate) fn pick(mut projects: Vec<Project>, name: Option<String>) -> Result<Project, Unpicked> {
     if let Some(name) = name {
         return projects
             .into_iter()

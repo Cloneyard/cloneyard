@@ -67,6 +67,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "decision.accept",
             "decision.reject",
             "decision.supersede",
+            "decision.search",
             "account.add",
             "account.list",
             "clone.run",
@@ -104,6 +105,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "decision.accept",
             "decision.reject",
             "decision.supersede",
+            "decision.search",
             "account.add",
             "clone.run",
             "clone.show",
@@ -782,6 +784,7 @@ fn results_refer_to_shared_schemas_in_components() {
             "Decision",
             "DecisionListResult",
             "DecisionNumber",
+            "DecisionSearchResult",
             "DecisionStatus",
             "Doc",
             "Handle",
@@ -814,6 +817,7 @@ fn results_refer_to_shared_schemas_in_components() {
             "Session",
             "State",
             "ToolUsage",
+            "Unsearched",
             "Usage",
             "UsageProjectsResult",
             "UsageToolsResult",
@@ -881,6 +885,7 @@ fn describes_the_decision_methods_with_their_results_and_the_codes_of_their_erro
         "decision.accept",
         "decision.reject",
         "decision.supersede",
+        "decision.search",
     ]
     .into_iter()
     .map(|name| {
@@ -895,6 +900,7 @@ fn describes_the_decision_methods_with_their_results_and_the_codes_of_their_erro
 
     let decision = json!("#/components/schemas/Decision");
     let list = json!("#/components/schemas/DecisionListResult");
+    let search = json!("#/components/schemas/DecisionSearchResult");
     assert_eq!(
         described,
         [
@@ -911,6 +917,7 @@ fn describes_the_decision_methods_with_their_results_and_the_codes_of_their_erro
                 &decision,
                 vec![1700, 1702, 1703, 1704, 1705, 1706]
             ),
+            ("decision.search", &search, vec![1700, 1702]),
         ]
     );
 }

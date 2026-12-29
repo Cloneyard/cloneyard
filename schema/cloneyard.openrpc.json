@@ -1589,6 +1589,65 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "decision.search",
+      "summary": "Tries the failed searches for decisions in the sessions of a project's clones again and returns the clones whose sessions are still to be looked through",
+      "params": [
+        {
+          "name": "project",
+          "schema": {
+            "description": "The name of the project, which a node with one project can leave out.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      ],
+      "result": {
+        "name": "DecisionSearchResult",
+        "schema": {
+          "$ref": "#/components/schemas/DecisionSearchResult"
+        }
+      },
+      "errors": [
+        {
+          "code": 1700,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1702,
+          "message": "No project named and not exactly one on this node",
+          "data": {
+            "type": "object",
+            "properties": {
+              "projects": {
+                "description": "The names of the node's projects, sorted.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "projects"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "account.add",
       "summary": "Adds an account that is logged in to its provider in a directory on this node",
       "params": [
@@ -3191,6 +3250,26 @@
         "pattern": "^D-[0-9]+$",
         "type": "string"
       },
+      "DecisionSearchResult": {
+        "properties": {
+          "due": {
+            "description": "Sorted by the clone's handle.",
+            "items": {
+              "$ref": "#/components/schemas/Unsearched"
+            },
+            "type": "array"
+          },
+          "project": {
+            "description": "The name of the project.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "project",
+          "due"
+        ],
+        "type": "object"
+      },
       "DecisionStatus": {
         "oneOf": [
           {
@@ -4114,6 +4193,25 @@
           "errors",
           "retries",
           "denials"
+        ],
+        "type": "object"
+      },
+      "Unsearched": {
+        "description": "A clone with a session that is still to be looked through for decisions, which happens once its handoff is written and no clone of its account is in a turn.",
+        "properties": {
+          "clone": {
+            "$ref": "#/components/schemas/Handle"
+          },
+          "reason": {
+            "description": "Why the last search failed, or null when none did.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "clone"
         ],
         "type": "object"
       },

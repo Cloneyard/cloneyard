@@ -1,11 +1,11 @@
 use anyhow::Context as _;
 use cloneyard_api::clone::{Handle, Usage};
-use cloneyard_api::decision::{Decision, Number, Status};
+use cloneyard_api::decision::{Decision, ListError, Number, SearchResult, Status, Unsearched};
 use rusqlite::{Connection, OptionalExtension as _};
 use serde_json::{Value, json};
 use ulid::Ulid;
 
-use crate::decision::{New, Origin, insert, read};
+use crate::decision::{New, Origin, insert, pick, projects_in_write, read};
 use crate::own_turn::{Kind, add_own_turn};
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
@@ -75,6 +75,53 @@ impl Store {
         })
         .await
         .context("cannot read the searches for decisions that are due")
+    }
+
+    /// Makes the failed searches of project `project` on node `node_id` due again, or of the only project when none is named, and gives its clones with a search due and why their last one failed. A failed one that a later search of its clone covers stays as it is.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or written, or holds an invalid value.
+    pub async fn retry_searches(
+        &self,
+        node_id: Ulid,
+        project: Option<String>,
+    ) -> anyhow::Result<Result<SearchResult, ListError>> {
+        self.write(move |changes| {
+            let project = match pick(projects_in_write(changes)?, project) {
+                Ok(project) => project,
+                Err(unpicked) => return Ok(Err(unpicked.into())),
+            };
+            let searches: Vec<(String, u32, String, Option<String>)> = changes.query_rows(
+                "SELECT decision_search.id, clone.handle, decision_search.state, \
+                 decision_search.reason FROM decision_search \
+                 JOIN clone ON clone.id = decision_search.clone_id \
+                 JOIN hook_event ON hook_event.id = decision_search.event_id \
+                 WHERE clone.project_id = ?1 AND clone.node_id = ?2 \
+                 AND decision_search.state IN ('due', 'failed') \
+                 ORDER BY clone.handle, hook_event.seq DESC",
+                (&project.id, node_id.to_string()),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )?;
+            let mut due: Vec<Unsearched> = Vec::new();
+            for (id, handle, state, reason) in searches {
+                let clone = Handle::new(handle);
+                if let Some(newer) = due.last_mut().filter(|newer| newer.clone == clone) {
+                    newer.reason = newer.reason.take().or(reason);
+                    continue;
+                }
+                if state == "failed" {
+                    set_state(changes, &id, "due", reason.clone())?;
+                }
+                due.push(Unsearched { clone, reason });
+            }
+            Ok(Ok(SearchResult {
+                project: project.name,
+                due,
+            }))
+        })
+        .await
+        .context("cannot try the failed searches for decisions again")
     }
 
     /// Records what became of due search `id` and what its turn used, and gives how many of the decisions it found were added as proposed: one that changes a decision which another proposed or rejected one would replace already is left out. A search that is done also covers the older ones of its clone that are due or failed, which become skipped.
@@ -266,7 +313,7 @@ fn due(connection: &Connection, node_id: Ulid) -> anyhow::Result<Option<DueSearc
 mod tests {
     use cloneyard_api::account::Provider;
     use cloneyard_api::clone::{Clone, State, Usage};
-    use cloneyard_api::decision::{Decision, Number, Status};
+    use cloneyard_api::decision::{Decision, ListError, Number, SearchResult, Status, Unsearched};
     use serde_json::json;
     use tempfile::TempDir;
     use ulid::Ulid;
@@ -493,6 +540,76 @@ mod tests {
             )
             .unwrap();
         assert_eq!((turns, cost), (2, 2_824));
+    }
+
+    #[tokio::test]
+    async fn a_retry_makes_the_last_failed_search_of_each_clone_due_and_keeps_why_it_failed() {
+        let dir = TempDir::new().unwrap();
+        let (store, fixture, clone) = with_clone(&dir).await;
+        let other = add_idle(&store, &fixture, "second").await;
+        let done = add_idle(&store, &fixture, "third").await;
+        let untried = add_idle(&store, &fixture, "fourth").await;
+        for (clone, at, ended) in [
+            (&clone, 1, failed("Not logged in")),
+            (&clone, 2, failed("no answer in 60 seconds")),
+            (&other, 3, failed("Not logged in")),
+            (&done, 4, SearchEnd::Done(Vec::new())),
+        ] {
+            end_session(&store, &fixture, clone, at).await;
+            end(&store, &fixture, ended).await;
+        }
+        end_session(&store, &fixture, &other, 5).await;
+        end_session(&store, &fixture, &untried, 6).await;
+
+        let retried = store.retry_searches(fixture.node, None).await.unwrap();
+
+        let waiting = |clone: &Clone, reason: Option<&str>| Unsearched {
+            clone: clone.handle,
+            reason: reason.map(str::to_owned),
+        };
+        assert_eq!(
+            retried,
+            Ok(SearchResult {
+                project: "app".to_owned(),
+                due: vec![
+                    waiting(&clone, Some("no answer in 60 seconds")),
+                    waiting(&other, Some("Not logged in")),
+                    waiting(&untried, None),
+                ],
+            })
+        );
+        let state = |at, state: &str, reason: Option<&str>| {
+            (at, state.to_owned(), reason.map(str::to_owned))
+        };
+        assert_eq!(
+            states(&dir),
+            [
+                state(1, "failed", Some("Not logged in")),
+                state(2, "due", Some("no answer in 60 seconds")),
+                state(3, "failed", Some("Not logged in")),
+                state(4, "done", None),
+                state(5, "due", None),
+                state(6, "due", None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_retry_in_a_project_that_does_not_exist_names_it() {
+        let dir = TempDir::new().unwrap();
+        let (store, fixture, _) = with_clone(&dir).await;
+
+        let retried = store
+            .retry_searches(fixture.node, Some("crm".to_owned()))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            retried,
+            Err(ListError::UnknownProject {
+                name: "crm".to_owned()
+            })
+        );
     }
 
     #[tokio::test]
