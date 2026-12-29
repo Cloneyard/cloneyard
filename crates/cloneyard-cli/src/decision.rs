@@ -33,7 +33,7 @@ fn propose_in_clone(
 }
 
 /// Refuses in a clone, as its user settles what it proposed; an unsandboxed one reaches the daemon.
-fn only_the_user() -> anyhow::Result<()> {
+pub(crate) fn only_the_user() -> anyhow::Result<()> {
     if spool().is_some() {
         bail!("a clone can't accept or reject a decision, only its user can");
     }
@@ -134,7 +134,7 @@ fn lines(listed: &ListResult, all: bool) -> Vec<String> {
     let mut lines = table(&rows, 0..0);
     if listed.proposed > 0 && !all {
         lines.push(format!(
-            "{} proposed: cy decisions --project {} --all",
+            "{} proposed: cy decisions review --project {}",
             listed.proposed, listed.project
         ));
     }
@@ -174,14 +174,14 @@ fn cells(decision: &Decision, all: bool) -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cloneyard_api::clone::Handle;
     use cloneyard_api::decision::{Decision, ListResult, Number, Status};
     use ulid::Ulid;
 
     use super::lines;
 
-    fn decision(number: u32, status: Status, text: &str) -> Decision {
+    pub(crate) fn decision(number: u32, status: Status, text: &str) -> Decision {
         Decision {
             id: Ulid::nil(),
             number: Number::new(number),
@@ -224,7 +224,7 @@ mod tests {
             [
                 "D-1  2026-12-28  you                Dates in the API are UTC.",
                 "D-4  2026-12-28  CT-0007  repo web  Forms check a field when it loses focus.",
-                "1 proposed: cy decisions --project app --all",
+                "1 proposed: cy decisions review --project app",
             ]
         );
         assert_eq!(

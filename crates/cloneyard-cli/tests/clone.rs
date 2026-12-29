@@ -3573,6 +3573,7 @@ fn a_clone_proposes_decisions_with_cy_from_its_path_and_only_its_user_accepts_th
             "cy decision supersede D-1 'Lists page by offset.'",
             "cy decision accept D-2",
             "cy decision reject D-1",
+            "cy decisions review --yes",
             "cy decision add --project app 'Tabs.'",
             "cy decision add ' '",
         ],
@@ -3587,6 +3588,8 @@ fn a_clone_proposes_decisions_with_cy_from_its_path_and_only_its_user_accepts_th
          exit 0\n\
          proposed the decision; it holds once your user accepts it\n\
          exit 0\n\
+         error: a clone can't accept or reject a decision, only its user can\n\
+         exit 1\n\
          error: a clone can't accept or reject a decision, only its user can\n\
          exit 1\n\
          error: a clone can't accept or reject a decision, only its user can\n\
@@ -3835,5 +3838,166 @@ fn a_search_that_the_daemons_stop_cuts_is_run_again_after_the_next_start() {
     assert_eq!(
         all_decisions(&node),
         ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
+}
+
+/// What `cy decisions review` prints without a terminal, the days of the proposals left out.
+fn review(node: &Node, args: &[&str]) -> String {
+    let mut review = node.cy("decisions");
+    review.arg("review").args(args).stdin(Stdio::null());
+    let printed = stdout_of_success(&review.output().unwrap());
+    printed
+        .lines()
+        .map(|line| {
+            let cells: Vec<&str> = line.split("  ").collect();
+            match cells[..] {
+                [number, _day, clone] if number.starts_with("D-") => {
+                    format!("{number}  {clone}\n")
+                }
+                _ => format!("{line}\n"),
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn a_review_with_yes_accepts_what_was_found_for_the_next_clone_and_one_without_a_terminal_lists_it()
+{
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    decision(&node, &["add", "Lists page by cursor."]);
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([{
+            "said": BY_OFFSET,
+            "settled": "here",
+            "decision": "Lists page by offset.",
+            "compared": "changed",
+            "of": "D-1",
+        }]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+    stop_when_idle(&node, "CT-0001");
+    wait_until("the search", || all_decisions(&node).len() == 2);
+
+    let listed = node.cy("decisions").output().unwrap();
+    let without_a_terminal = review(&node, &[]);
+    let with_yes = review(&node, &["--yes"]);
+    let after = review(&node, &["--project", "app"]);
+    stdout_of_success(&run(&node, "Add another list"));
+
+    assert!(
+        stdout_of_success(&listed).ends_with("\n1 proposed: cy decisions review --project app\n")
+    );
+    let proposal = format!(
+        "D-2  CT-0001\n\
+         \x20 Lists page by offset.\n\
+         \x20 you said   {BY_OFFSET}\n\
+         \x20 replaces   D-1  Lists page by cursor.\n"
+    );
+    assert_eq!(
+        without_a_terminal,
+        format!("1 proposed, which only a terminal or --yes settles:\n{proposal}")
+    );
+    assert_eq!(
+        with_yes,
+        format!("{proposal}accepted 1, rejected 0, skipped 0\n")
+    );
+    assert_eq!(after, "no proposed decisions\n");
+    assert_eq!(
+        started_with(&node, "CT-0002"),
+        ["D-2: Lists page by offset."]
+    );
+}
+
+#[test]
+fn a_search_waits_for_the_turn_of_another_clone_of_the_account_and_the_review_names_it() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(
+        &node,
+        BY_OFFSET,
+        "while [ -e \"$HOME/hold\" ]; do sleep 0.02; done",
+    );
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {"said": BY_OFFSET, "settled": "here", "decision": "Lists page by offset."},
+        ]),
+    );
+    stdout_of_success(&run(&node, "Add a list"));
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0001"), "state") == "idle"
+    });
+    let hold = node.home.path().join("hold");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run(&node, "Add another list"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let while_it_works = review(&node, &[]);
+    fs::remove_file(hold).unwrap();
+    wait_until("the turn to end", || {
+        field(&show(&node, "CT-0002"), "state") == "idle"
+    });
+    review(&node, &[]);
+    wait_until("the search", || !all_decisions(&node).is_empty());
+
+    assert_eq!(
+        while_it_works,
+        "no proposed decisions\nCT-0001 is still to be looked through\n"
+    );
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
+}
+
+#[test]
+fn a_review_names_a_failed_search_and_tries_it_again_and_usage_counts_both_turns() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    let refused = serde_json::json!({
+        "type": "result",
+        "is_error": true,
+        "terminal_reason": "api_error",
+        "result": "API Error: Overloaded",
+        "modelUsage": {"claude-haiku-5-5": {
+            "inputTokens": 1_000,
+            "outputTokens": 100,
+            "costUSD": 0.001,
+        }},
+    });
+    fs::write(node.home.path().join("search"), refused.to_string()).unwrap();
+    stdout_of_success(&run(&node, "Add a list"));
+    stop_when_idle(&node, "CT-0001");
+    let used = |by: &str| {
+        let usage = stdout_of_success(&node.cy("usage").output().unwrap());
+        let row = usage.lines().find(|line| line.contains(by));
+        row.unwrap_or_default().to_owned()
+    };
+    wait_until("the search to fail", || !used("decisions").is_empty());
+    let failed = used("decisions");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {"said": BY_OFFSET, "settled": "here", "decision": "Lists page by offset."},
+        ]),
+    );
+
+    let tried_again = review(&node, &[]);
+    wait_until("the search", || !all_decisions(&node).is_empty());
+
+    assert_eq!(
+        tried_again,
+        "no proposed decisions\n\
+         CT-0001 is still to be looked through, after it failed: api_error: API Error: Overloaded\n"
+    );
+    assert_eq!(failed, "app      decisions   1.0k  100      0  $0.0010");
+    assert_eq!(
+        used("decisions"),
+        "app      decisions  28.1k  1.2k  27.5k  $0.0098"
     );
 }

@@ -24,6 +24,7 @@ mod ping;
 mod project;
 mod property;
 mod repo;
+mod review;
 mod rpc;
 mod rules;
 mod url;
@@ -66,7 +67,10 @@ enum Command {
         command: DecisionCommand,
     },
     /// List the decisions of a project that hold, with who made them and when
+    #[command(args_conflicts_with_subcommands = true)]
     Decisions {
+        #[command(subcommand)]
+        command: Option<DecisionsCommand>,
         /// The project, which a node with one project can leave out
         #[arg(long)]
         project: Option<String>,
@@ -246,6 +250,19 @@ enum DecisionCommand {
 }
 
 #[derive(Debug, Subcommand)]
+enum DecisionsCommand {
+    /// Accept, reject or edit each decision that a clone proposed or that was found in its session
+    Review {
+        /// The project, which a node with one project can leave out
+        #[arg(long)]
+        project: Option<String>,
+        /// Accept them all without asking
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
 enum ProjectCommand {
     /// Add a project without a repo, or one with the git repo at a path or cloned from a URL, which is then scanned for the properties it proposes
     Add {
@@ -372,30 +389,19 @@ pub fn run() -> ExitCode {
         } => account::add(&name),
         Command::Accounts => account::list(),
         Command::Attach { handle } => attach::run(handle),
-        Command::Clone {
-            command:
-                CloneCommand::Run {
-                    project,
-                    repo,
-                    account,
-                    from,
-                    interactive,
-                    prompt,
-                },
-        } => clone::run(project, repo, account, from, interactive, prompt),
-        Command::Clone {
-            command: CloneCommand::Send { handle, message },
-        } => clone::send(handle, message),
-        Command::Clone {
-            command: CloneCommand::Show { handle },
-        } => clone::show(handle),
-        Command::Clone {
-            command: CloneCommand::Stop { handle },
-        } => clone::stop(handle),
+        Command::Clone { command } => run_clone(command),
         Command::Clones => clone::list(),
         Command::Daemon => cloneyard_daemon::run(),
         Command::Decision { command } => run_decision(command),
-        Command::Decisions { project, all } => decision::list(project, all),
+        Command::Decisions {
+            command: None,
+            project,
+            all,
+        } => decision::list(project, all),
+        Command::Decisions {
+            command: Some(DecisionsCommand::Review { project, yes }),
+            ..
+        } => review::review(project, yes),
         Command::Holder {
             socket,
             spool,
@@ -458,6 +464,22 @@ pub fn run() -> ExitCode {
             eprintln!("error: {error:#}");
             ExitCode::FAILURE
         }
+    }
+}
+
+fn run_clone(command: CloneCommand) -> anyhow::Result<()> {
+    match command {
+        CloneCommand::Run {
+            project,
+            repo,
+            account,
+            from,
+            interactive,
+            prompt,
+        } => clone::run(project, repo, account, from, interactive, prompt),
+        CloneCommand::Send { handle, message } => clone::send(handle, message),
+        CloneCommand::Show { handle } => clone::show(handle),
+        CloneCommand::Stop { handle } => clone::stop(handle),
     }
 }
 
