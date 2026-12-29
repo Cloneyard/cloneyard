@@ -85,7 +85,7 @@ The directory in a clone's own one where its hook events, and the states an inte
 _Avoid_: queue, inbox, outbox
 
 **Usage**:
-The tokens that a clone or a session took from the model, and their cost, as its provider's telemetry reports them; on a subscription, the cost is an estimate at API prices.
+The tokens that a clone, a session or a turn that Cloneyard runs itself, such as a handoff's, took from the model, and their cost, as the provider reports them; on a subscription, the cost is an estimate at API prices.
 _Avoid_: consumption, spend, billing
 
 **Tool call**:
@@ -105,7 +105,7 @@ Text you give Cloneyard for its clones to follow, in three layers: your profile'
 _Avoid_: instructions, prompt
 
 **Decision**:
-What was settled in a project, in one sentence that its later clones keep to; you add one or accept one that a clone proposed, and it holds until another supersedes it or you reject it.
+What was settled in a project, in one sentence that its later clones keep to; you add one or accept one that a clone proposed or Cloneyard found in a session, and it holds until another supersedes it or you reject it.
 _Avoid_: rule, choice, convention
 
 **Property**:
