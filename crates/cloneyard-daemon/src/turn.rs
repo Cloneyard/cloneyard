@@ -1,0 +1,167 @@
+//! The turns that Cloneyard runs itself over what a clone did: `claude` answers once in JSON, on the clone's account.
+
+use std::fs;
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use cloneyard_api::clone::Clone;
+use cloneyard_provider_claude::answer::{self, Answer};
+use cloneyard_provider_claude::digest::{digest, relative};
+use cloneyard_scan::text::plain;
+use tokio::io::AsyncWriteExt as _;
+use tokio::process::Command;
+
+use crate::node::Node;
+use crate::{clone, process, sandbox};
+
+/// How long a turn may take.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// A turn over the hook events of a clone.
+pub(crate) struct Turn<'a> {
+    clone: &'a Clone,
+    clone_dir: &'a Path,
+    /// `clone_dir` without symlinks, as Claude Code knows a folder by what `getcwd` gives it.
+    folder: String,
+    checkout: String,
+}
+
+impl<'a> Turn<'a> {
+    pub(crate) fn over(clone: &'a Clone) -> Result<Self, String> {
+        let clone_dir = Path::new(&clone.checkout)
+            .parent()
+            .ok_or_else(|| format!("{} has no parent", clone.checkout))?;
+        let folder = fs::canonicalize(clone_dir)
+            .map_err(|error| format!("cannot resolve {}: {error}", clone_dir.display()))?;
+        Ok(Self {
+            clone,
+            clone_dir,
+            checkout: folder.join("checkout").to_string_lossy().into_owned(),
+            folder: folder.to_string_lossy().into_owned(),
+        })
+    }
+
+    /// The log of `events`, each a hook with its payload, or `None` when nothing happened in them.
+    pub(crate) fn log(&self, events: &[(String, String)]) -> Option<String> {
+        let events = events
+            .iter()
+            .map(|(hook, payload)| (hook.as_str(), payload.as_str()));
+        digest(events, &self.checkout)
+    }
+
+    /// What `claude` answers to `input`, in the clone's directory and in its sandbox when it has one, or why it gives no answer.
+    pub(crate) async fn ask(
+        &self,
+        node: &Node,
+        system: &str,
+        schema: &str,
+        input: &str,
+    ) -> Result<Answer, String> {
+        let account_dir = clone::account_dir(node, self.clone).await?;
+        let account_dir = Path::new(&account_dir);
+        let mut claude = answer::command(account_dir, system, schema);
+        claude.current_dir(self.clone_dir);
+        if !self.clone.unsandboxed {
+            claude = sandbox::enter(node, self.clone_dir, account_dir, &[], claude).await?;
+        }
+        ask(claude, input, LIMIT).await
+    }
+
+    /// `text` of an answer as Cloneyard keeps it: plain, and with the paths of the clone relative.
+    pub(crate) fn text(&self, text: &str) -> String {
+        plain(&relative(&relative(text, &self.checkout), &self.folder))
+    }
+}
+
+/// What `claude` answers to `input`, or why it gives no answer within `limit`, after which it is killed, as when this is dropped.
+async fn ask(mut claude: Command, input: &str, limit: Duration) -> Result<Answer, String> {
+    let mut child = claude
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        // In the daemon's group, Ctrl+C would end the turn first, which would then be failed, not due.
+        .process_group(0)
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("cannot start claude: {error}"))?;
+    let stdin = child.stdin.take();
+    let write = async move {
+        if let Some(mut stdin) = stdin {
+            // A `claude` that ends before it has read everything says why itself.
+            let _ = stdin.write_all(input.as_bytes()).await;
+        }
+    };
+    let turn = async { tokio::join!(write, child.wait_with_output()).1 };
+    let output = tokio::time::timeout(limit, turn)
+        .await
+        .map_err(|_| format!("claude gave no answer within {} s", limit.as_secs()))?
+        .map_err(|error| format!("cannot read the answer of claude: {error}"))?;
+    answer::parse(&output.stdout).unwrap_or_else(|| {
+        let line = process::last_line_of(&output.stderr);
+        Err(process::cut_short(Ok(output.status), line.as_deref()))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use cloneyard_provider_claude::answer::Answer;
+    use serde_json::json;
+    use tokio::process::Command;
+
+    use super::ask;
+
+    fn sh(script: &str) -> Command {
+        let mut sh = Command::new("sh");
+        sh.args(["-c", script]);
+        sh
+    }
+
+    #[tokio::test]
+    async fn an_answer_is_read_after_the_input_went_to_stdin() {
+        let claude = sh(
+            r#"printf '{"type":"result","total_cost_usd":0.0014,"structured_output":{"got":"%s"}}' "$(cat)""#,
+        );
+
+        let answer = ask(claude, "The log.", Duration::from_secs(10)).await;
+
+        assert_eq!(
+            answer,
+            Ok(Answer {
+                output: json!({"got": "The log."}),
+                cost_usd_micros: 1_400,
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_ends_without_an_answer_gives_its_status_and_the_last_line_of_its_stderr()
+    {
+        // More than a pipe holds, which nobody reads.
+        let input = "x".repeat(200_000);
+
+        let answer = ask(
+            sh("echo starting >&2; echo no space left >&2; exit 3"),
+            &input,
+            Duration::from_secs(10),
+        )
+        .await;
+
+        assert_eq!(
+            answer,
+            Err("claude ended without a result (exit status: 3): no space left".to_owned())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_claude_that_takes_too_long_is_not_waited_for() {
+        let started = Instant::now();
+
+        let answer = ask(sh("exec sleep 30"), "", Duration::from_secs(1)).await;
+
+        assert_eq!(answer, Err("claude gave no answer within 1 s".to_owned()));
+        assert!(started.elapsed() < Duration::from_secs(10));
+    }
+}

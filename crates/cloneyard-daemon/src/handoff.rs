@@ -1,8 +1,5 @@
 //! Handoffs: what a clone's session leaves for the next one, which a turn of its own writes from the session's hook events.
 
-use std::fs;
-use std::path::Path;
-use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,23 +7,17 @@ use anyhow::Context as _;
 use cloneyard_api::clone::{Clone, Handle, HandleParams, HandoffError, HandoffResult, RunError};
 use cloneyard_api::handoff::State;
 use cloneyard_api::project::{Project, Repo};
-use cloneyard_provider_claude::answer::{self, Answer};
-use cloneyard_provider_claude::digest::{digest, relative};
+use cloneyard_provider_claude::answer::Answer;
 use cloneyard_scan::text::plain;
 use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt as _;
-use tokio::process::Command;
 use tokio::sync::{Notify, watch};
 use tokio::time::Instant;
 use ulid::Ulid;
 
 use crate::node::Node;
-use crate::{clone, process, sandbox};
-
-/// How long the turn may take.
-const TURN: Duration = Duration::from_secs(60);
+use crate::turn::Turn;
 
 /// How long a new clone waits for a handoff that is due.
 pub(crate) const WAIT: Duration = Duration::from_secs(60);
@@ -191,78 +182,31 @@ async fn write_newest(node: &Node) -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// The handoff `due` of `clone`, from a turn on the clone's account, in its directory and in its sandbox when it has one, or why there is none.
+/// The handoff `due` of `clone`, or why there is none.
 async fn write(node: &Node, clone: &Clone, due: &DueHandoff) -> Result<HandoffEnd, String> {
-    let clone_dir = Path::new(&clone.checkout)
-        .parent()
-        .ok_or_else(|| format!("{} has no parent", clone.checkout))?;
-    // Claude Code knows a folder by its path without symlinks, as `getcwd` gives it.
-    let folder = fs::canonicalize(clone_dir)
-        .map_err(|error| format!("cannot resolve {}: {error}", clone_dir.display()))?;
-    let checkout = folder.join("checkout");
-    let (folder, checkout) = (folder.to_string_lossy(), checkout.to_string_lossy());
-    let events = due
-        .events
-        .iter()
-        .map(|(hook, payload)| (hook.as_str(), payload.as_str()));
-    let Some(log) = digest(events, &checkout) else {
+    let turn = Turn::over(clone)?;
+    let Some(log) = turn.log(&due.events) else {
         return Ok(HandoffEnd::Skipped);
     };
     let open = due
         .previous
         .as_ref()
         .map_or_default(|(_, lists)| open_items(lists));
-    let account_dir = clone::account_dir(node, clone).await?;
-    let account_dir = Path::new(&account_dir);
-    let mut claude = answer::command(account_dir, &system(&open), &schema(&open));
-    claude.current_dir(clone_dir);
-    if !clone.unsandboxed {
-        claude = sandbox::enter(node, clone_dir, account_dir, &[], claude).await?;
-    }
     let Answer {
         output,
         cost_usd_micros,
-    } = ask(claude, &input(&open, &log), TURN).await?;
+    } = turn
+        .ask(node, &system(&open), &schema(&open), &input(&open, &log))
+        .await?;
     let lists = Lists::deserialize(output)
         .map_err(|error| format!("claude gave an answer that is no handoff: {error}"))?;
-    let lists = put_together(due, &open, lists, |text| {
-        plain(&relative(&relative(text, &checkout), &folder))
-    });
+    let lists = put_together(due, &open, lists, |text| turn.text(text));
     Ok(
         lists.map_or(HandoffEnd::Skipped, |lists| HandoffEnd::Written {
             lists,
             cost_usd_micros,
         }),
     )
-}
-
-/// What `claude` answers to `input`, or why it gives no answer within `limit`, after which it is killed, as when this is dropped.
-async fn ask(mut claude: Command, input: &str, limit: Duration) -> Result<Answer, String> {
-    let mut child = claude
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        // In the daemon's group, Ctrl+C would end the turn first and the handoff would be failed, not due.
-        .process_group(0)
-        .kill_on_drop(true)
-        .spawn()
-        .map_err(|error| format!("cannot start claude: {error}"))?;
-    let stdin = child.stdin.take();
-    let write = async move {
-        if let Some(mut stdin) = stdin {
-            // A `claude` that ends before it has read everything says why itself.
-            let _ = stdin.write_all(input.as_bytes()).await;
-        }
-    };
-    let turn = async { tokio::join!(write, child.wait_with_output()).1 };
-    let output = tokio::time::timeout(limit, turn)
-        .await
-        .map_err(|_| format!("claude gave no answer within {} s", limit.as_secs()))?
-        .map_err(|error| format!("cannot read the answer of claude: {error}"))?;
-    answer::parse(&output.stdout).unwrap_or_else(|| {
-        let line = process::last_line_of(&output.stderr);
-        Err(process::cut_short(Ok(output.status), line.as_deref()))
-    })
 }
 
 /// What the turn answers: its four lists, and the ids of the open items of the handoff before it that are settled.
@@ -386,22 +330,20 @@ mod tests {
     use std::fs;
     use std::path::PathBuf;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     use cloneyard_api::clone::{Handle, HandleParams, Handoff, HandoffError, RunError};
     use cloneyard_api::handoff::State;
     use cloneyard_api::project::Project;
-    use cloneyard_provider_claude::answer::Answer;
     use cloneyard_rpc::ClientError;
     use cloneyard_store::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists};
     use serde_json::json;
     use tempfile::TempDir;
-    use tokio::process::Command;
     use ulid::Ulid;
 
     use super::{
-        Lists, PREVIOUS, SYSTEM, ask, choose, input, open_items, plain, put_together, schema,
-        system, write_due, write_newest,
+        Lists, PREVIOUS, SYSTEM, choose, input, open_items, plain, put_together, schema, system,
+        write_due, write_newest,
     };
     use crate::node::Node;
     use crate::router::tests::{connect, new_repo, open_node};
@@ -565,58 +507,6 @@ mod tests {
             put_together(&settling, &open_items(before), settled, plain),
             Some(HandoffLists::default())
         );
-    }
-
-    fn sh(script: &str) -> Command {
-        let mut sh = Command::new("sh");
-        sh.args(["-c", script]);
-        sh
-    }
-
-    #[tokio::test]
-    async fn an_answer_is_read_after_the_input_went_to_stdin() {
-        let claude = sh(
-            r#"printf '{"type":"result","total_cost_usd":0.0014,"structured_output":{"got":"%s"}}' "$(cat)""#,
-        );
-
-        let answer = ask(claude, "The log.", Duration::from_secs(10)).await;
-
-        assert_eq!(
-            answer,
-            Ok(Answer {
-                output: json!({"got": "The log."}),
-                cost_usd_micros: 1_400,
-            })
-        );
-    }
-
-    #[tokio::test]
-    async fn a_claude_that_ends_without_an_answer_gives_its_status_and_the_last_line_of_its_stderr()
-    {
-        // More than a pipe holds, which nobody reads.
-        let input = "x".repeat(200_000);
-
-        let answer = ask(
-            sh("echo starting >&2; echo no space left >&2; exit 3"),
-            &input,
-            Duration::from_secs(10),
-        )
-        .await;
-
-        assert_eq!(
-            answer,
-            Err("claude ended without a result (exit status: 3): no space left".to_owned())
-        );
-    }
-
-    #[tokio::test]
-    async fn a_claude_that_takes_too_long_is_not_waited_for() {
-        let started = Instant::now();
-
-        let answer = ask(sh("exec sleep 30"), "", Duration::from_secs(1)).await;
-
-        assert_eq!(answer, Err("claude gave no answer within 1 s".to_owned()));
-        assert!(started.elapsed() < Duration::from_secs(10));
     }
 
     /// Ends session `session` of a new clone, in which the user wrote `prompt` when there is one, and gives the clone's directory.
