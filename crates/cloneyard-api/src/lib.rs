@@ -130,6 +130,7 @@ pub fn document() -> Document {
         method::<clone::Show>(&mut generator),
         method::<clone::Send>(&mut generator),
         method::<clone::Stop>(&mut generator),
+        method::<clone::Remove>(&mut generator),
         method::<clone::Attach>(&mut generator),
         method::<clone::Resize>(&mut generator),
         method::<clone::Events>(&mut generator),

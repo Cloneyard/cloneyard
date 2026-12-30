@@ -94,7 +94,7 @@ async fn run_newest(node: &Node) -> anyhow::Result<bool> {
     let handle = due.handle;
     let clone = node
         .store
-        .clone_by_handle(node.id, handle)
+        .clone_or_removed(node.id, handle)
         .await?
         .with_context(|| format!("no clone {handle}"))?;
     let (end, used) = search(node, &clone, &due)
@@ -120,7 +120,7 @@ fn failed(reason: &str) -> SearchEnd {
 
 /// What becomes of the search `due` in the session of `clone` and what its turn used, or why there was no turn.
 async fn search(node: &Node, clone: &Clone, due: &DueSearch) -> Result<(SearchEnd, Usage), String> {
-    let turn = Turn::over(clone)?;
+    let turn = Turn::over(node, clone)?;
     let Some(log) = turn.log(&due.events) else {
         return Ok((SearchEnd::Skipped, Usage::default()));
     };
@@ -287,8 +287,6 @@ fn keep(
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
-
     use cloneyard_api::clone::State;
     use cloneyard_api::decision::{Decision, Number, Status};
     use cloneyard_provider_claude::quote::Said;
@@ -301,7 +299,7 @@ mod tests {
         keep, plain, run_newest, schema, system,
     };
     use crate::decision::tests::decision;
-    use crate::handoff::tests::end_session;
+    use crate::handoff::tests::{end_session, no_turns};
     use crate::node::Node;
     use crate::paths;
     use crate::router::tests::open_node;
@@ -543,8 +541,8 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         end_session(&node, &dir, "s1", None).await;
-        let clone_dir = end_session(&node, &dir, "s2", Some("Page by offset.")).await;
-        fs::remove_dir_all(&clone_dir).unwrap();
+        end_session(&node, &dir, "s2", Some("Page by offset.")).await;
+        let turns = no_turns(&dir);
 
         let too_early = run_newest(&node).await.unwrap();
         settle(&node).await;
@@ -562,11 +560,25 @@ mod tests {
                 (
                     "failed".to_owned(),
                     Some(format!(
-                        "cannot resolve {}: No such file or directory (os error 2)",
-                        clone_dir.display()
+                        "cannot create {}: File exists (os error 17)",
+                        turns.display()
                     ))
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_due_search_of_a_removed_clone_still_runs() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let clone = end_session(&node, &dir, "s1", None).await;
+        settle(&node).await;
+        node.store.remove_clone(clone.id).await.unwrap().unwrap();
+
+        let looked = run_newest(&node).await.unwrap();
+
+        assert!(looked);
+        assert_eq!(states(&dir), [("skipped".to_owned(), None)]);
     }
 }

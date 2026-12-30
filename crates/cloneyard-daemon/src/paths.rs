@@ -52,6 +52,21 @@ pub fn socket(runtime_dir: &Path) -> PathBuf {
     runtime_dir.join("daemon.sock")
 }
 
+/// The directories of the clones, each named by its clone's id.
+pub(crate) fn clones(data_dir: &Path) -> PathBuf {
+    data_dir.join("clones")
+}
+
+/// The directory of the clone with `id`, with its checkout and its spool.
+pub(crate) fn clone(data_dir: &Path, id: Ulid) -> PathBuf {
+    clones(data_dir).join(id.to_string())
+}
+
+/// Where the turns that Cloneyard runs itself run; they have no tools, so they leave nothing there.
+pub(crate) fn turns(data_dir: &Path) -> PathBuf {
+    data_dir.join("turns")
+}
+
 /// The briefing of the clone with `id`, which the daemon writes at each of its starts: in the data dir, as the clone can write its own directory and a logout clears the runtime dir under an interactive clone.
 pub(crate) fn briefing(data_dir: &Path, id: Ulid) -> PathBuf {
     data_dir.join("briefings").join(format!("{id}.md"))

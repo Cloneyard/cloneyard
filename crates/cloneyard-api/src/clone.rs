@@ -230,6 +230,24 @@ const OTHER_PROJECT: ErrorCode = ErrorCode {
     message: "Clone is in another project",
 };
 
+const NOT_ENDED: ErrorCode = ErrorCode {
+    variant: "NotEnded",
+    code: 1219,
+    message: "Clone hasn't ended",
+};
+
+const UNSAVED: ErrorCode = ErrorCode {
+    variant: "Unsaved",
+    code: 1220,
+    message: "Clone has work that is nowhere else",
+};
+
+const UNCHECKED: ErrorCode = ErrorCode {
+    variant: "Unchecked",
+    code: 1221,
+    message: "Cannot tell whether the clone has work that is nowhere else",
+};
+
 pub struct List;
 
 impl Method for List {
@@ -330,6 +348,81 @@ pub enum StopError {
 
 impl MethodError for StopError {
     const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE, NOT_RUNNING];
+}
+
+pub struct Remove;
+
+impl Method for Remove {
+    const NAME: &'static str = "clone.remove";
+    const SUMMARY: Option<&'static str> = Some(
+        "Deletes the files of a clone that has ended and takes it off the list; its usage, handoffs and decisions stay",
+    );
+    type Params = RemoveParams;
+    type Result = ();
+    type Error = RemoveError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveParams {
+    pub handle: Handle,
+    /// Whether to remove the clone also when its checkout has work that is nowhere else.
+    #[serde(default)]
+    pub force: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum RemoveError {
+    #[error("no clone {handle}")]
+    UnknownClone { handle: Handle },
+    /// The clone is neither `stopped` nor `done`, so it still takes a message.
+    #[error("clone {handle} is {state}; end it first with cy clone stop {handle}")]
+    NotEnded { handle: Handle, state: State },
+    /// The checkout has commits that are neither in the repo nor pushed to a remote, or files that are changed or new.
+    #[error("clone {handle} has {}", unsaved(*commits, *files, names))]
+    Unsaved {
+        handle: Handle,
+        commits: u64,
+        /// How many files are changed or new, a new directory counting as one.
+        files: u64,
+        /// The first of those files.
+        names: Vec<String>,
+    },
+    #[error(
+        "cannot tell whether clone {handle} has work that is nowhere else: {reason}; \
+         --force removes it anyway"
+    )]
+    Unchecked { handle: Handle, reason: String },
+}
+
+impl MethodError for RemoveError {
+    const ERRORS: &'static [ErrorCode] = &[UNKNOWN_CLONE, NOT_ENDED, UNSAVED, UNCHECKED];
+}
+
+fn unsaved(commits: u64, files: u64, names: &[String]) -> String {
+    let count = |count: u64, what: &str| match count {
+        0 => None,
+        1 => Some(format!("1 {what}")),
+        _ => Some(format!("{count} {what}s")),
+    };
+    let work: Vec<String> = [count(commits, "commit"), count(files, "file")]
+        .into_iter()
+        .flatten()
+        .collect();
+    let (are, them) = if commits.saturating_add(files) == 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    let more = files.saturating_sub(names.len() as u64);
+    let list = match (names.join(", "), more) {
+        (first, _) if first.is_empty() => String::new(),
+        (first, 0) => format!(" ({first})"),
+        (first, more) => format!(" ({first} and {more} more)"),
+    };
+    format!(
+        "{} that {are} nowhere else{list}; --force removes {them} too",
+        work.join(" and ")
+    )
 }
 
 pub struct Attach;

@@ -90,11 +90,7 @@ pub(crate) async fn run(
     };
     let id = Ulid::generate();
     let _exclusive = node.processes.exclusive(id).await;
-    let checkout = node
-        .data_dir
-        .join("clones")
-        .join(id.to_string())
-        .join("checkout");
+    let checkout = paths::clone(&node.data_dir, id).join("checkout");
     let checkout = checkout
         .to_str()
         .with_context(|| format!("{} is not valid UTF-8", checkout.display()))?
@@ -695,11 +691,9 @@ pub(crate) async fn attach(
     }
     // Held only until the bridge starts, so a stop or a message never waits on an attached terminal.
     let exclusive = node.processes.exclusive(clone.id).await;
-    let clone = node
-        .store
-        .clone_by_handle(node.id, handle)
-        .await?
-        .with_context(|| format!("no clone {handle}"))?;
+    let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
+        return Ok(Err(AttachError::UnknownClone { handle }));
+    };
     if clone.state.ended() {
         return Ok(Err(AttachError::Ended {
             handle,
@@ -795,11 +789,9 @@ pub(crate) async fn stop(
         return Ok(Err(StopError::UnknownClone { handle }));
     };
     let _exclusive = node.processes.exclusive(clone.id).await;
-    let clone = node
-        .store
-        .clone_by_handle(node.id, handle)
-        .await?
-        .with_context(|| format!("no clone {handle}"))?;
+    let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
+        return Ok(Err(StopError::UnknownClone { handle }));
+    };
     if clone.state.ended() {
         return Ok(Err(StopError::NotRunning {
             handle,

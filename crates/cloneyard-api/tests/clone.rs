@@ -1,8 +1,8 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::clone::{
     AttachError, Clone, EventsError, EventsResult, Handle, HandleParams, HandoffError,
-    HandoffResult, HookEvent, Mode, ResizeError, RunError, RunParams, SendError, Session, State,
-    StopError, Usage,
+    HandoffResult, HookEvent, Mode, RemoveError, RemoveParams, ResizeError, RunError, RunParams,
+    SendError, Session, State, StopError, Usage,
 };
 use cloneyard_api::handoff::{self, Handoff, Item};
 use regex::Regex;
@@ -182,6 +182,24 @@ fn each_error_of_the_other_clone_methods_has_its_own_code_and_its_fields_as_data
             reason: "cannot start claude: No such file or directory (os error 2)".to_owned(),
         }
         .encode(),
+        RemoveError::UnknownClone { handle }.encode(),
+        RemoveError::NotEnded {
+            handle,
+            state: State::Idle,
+        }
+        .encode(),
+        RemoveError::Unsaved {
+            handle,
+            commits: 2,
+            files: 1,
+            names: vec!["notes.md".to_owned()],
+        }
+        .encode(),
+        RemoveError::Unchecked {
+            handle,
+            reason: "git took more than 60 s".to_owned(),
+        }
+        .encode(),
     ]
     .into_iter()
     .map(|encoded| {
@@ -210,8 +228,74 @@ fn each_error_of_the_other_clone_methods_has_its_own_code_and_its_fields_as_data
                     "reason": "cannot start claude: No such file or directory (os error 2)"
                 })
             ),
+            (1202, json!({"handle": "CT-0001"})),
+            (1219, json!({"handle": "CT-0001", "state": "idle"})),
+            (
+                1220,
+                json!({"handle": "CT-0001", "commits": 2, "files": 1, "names": ["notes.md"]})
+            ),
+            (
+                1221,
+                json!({"handle": "CT-0001", "reason": "git took more than 60 s"})
+            ),
         ]
     );
+}
+
+#[test]
+fn a_refused_removal_says_what_would_be_lost_and_how_to_remove_the_clone_anyway() {
+    let handle = Handle::new(42);
+    let unsaved = |commits, files, names: &[&str]| {
+        RemoveError::Unsaved {
+            handle,
+            commits,
+            files,
+            names: names.iter().map(|name| (*name).to_owned()).collect(),
+        }
+        .to_string()
+    };
+
+    let messages = [
+        RemoveError::NotEnded {
+            handle,
+            state: State::Idle,
+        }
+        .to_string(),
+        unsaved(2, 3, &["src/a.rs", "src/b.rs", "notes.md"]),
+        unsaved(1, 0, &[]),
+        unsaved(0, 1, &["notes.md"]),
+        unsaved(1, 1, &["notes.md"]),
+        unsaved(0, 12, &["a", "b", "c", "d", "e"]),
+        RemoveError::Unchecked {
+            handle,
+            reason: "git says fatal: not a git repository: '.git'".to_owned(),
+        }
+        .to_string(),
+    ];
+
+    assert_eq!(
+        messages,
+        [
+            "clone CT-0042 is idle; end it first with cy clone stop CT-0042",
+            "clone CT-0042 has 2 commits and 3 files that are nowhere else \
+             (src/a.rs, src/b.rs, notes.md); --force removes them too",
+            "clone CT-0042 has 1 commit that is nowhere else; --force removes it too",
+            "clone CT-0042 has 1 file that is nowhere else (notes.md); --force removes it too",
+            "clone CT-0042 has 1 commit and 1 file that are nowhere else (notes.md); \
+             --force removes them too",
+            "clone CT-0042 has 12 files that are nowhere else (a, b, c, d, e and 7 more); \
+             --force removes them too",
+            "cannot tell whether clone CT-0042 has work that is nowhere else: \
+             git says fatal: not a git repository: '.git'; --force removes it anyway",
+        ]
+    );
+}
+
+#[test]
+fn a_removal_is_not_forced_unless_it_says_so() {
+    let params: RemoveParams = serde_json::from_value(json!({"handle": "CT-0001"})).unwrap();
+
+    assert!(!params.force);
 }
 
 #[test]

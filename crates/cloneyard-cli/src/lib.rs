@@ -52,7 +52,7 @@ enum Command {
         /// The clone's handle, such as CT-0042 or ct-42
         handle: Handle,
     },
-    /// Run, message, show or stop a clone
+    /// Run, message, show, stop or remove a clone
     Clone {
         #[command(subcommand)]
         command: CloneCommand,
@@ -169,6 +169,15 @@ enum AccountCommand {
 
 #[derive(Debug, Subcommand)]
 enum CloneCommand {
+    /// Delete the files of clones that have ended and take them off the list; their usage, handoffs and decisions stay
+    Rm {
+        /// The clones' handles, such as CT-0042 or ct-42
+        #[arg(required = true, value_name = "HANDLE")]
+        handles: Vec<Handle>,
+        /// Remove them also with commits and files that are nowhere else, which are then lost
+        #[arg(long)]
+        force: bool,
+    },
     /// Start a clone on an account, in a checkout of a project's repo, and print its handle
     Run {
         /// The project whose repo the clone gets a checkout of
@@ -389,7 +398,7 @@ pub fn run() -> ExitCode {
         } => account::add(&name),
         Command::Accounts => account::list(),
         Command::Attach { handle } => attach::run(handle),
-        Command::Clone { command } => run_clone(command),
+        Command::Clone { command } => return run_clone(command),
         Command::Clones => clone::list(),
         Command::Daemon => cloneyard_daemon::run(),
         Command::Decision { command } => run_decision(command),
@@ -458,6 +467,11 @@ pub fn run() -> ExitCode {
             ..
         } => usage::tools(since, project),
     };
+    report(result)
+}
+
+/// Prints the error of a command that failed, and gives its exit code.
+fn report(result: anyhow::Result<()>) -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -467,8 +481,9 @@ pub fn run() -> ExitCode {
     }
 }
 
-fn run_clone(command: CloneCommand) -> anyhow::Result<()> {
-    match command {
+fn run_clone(command: CloneCommand) -> ExitCode {
+    report(match command {
+        CloneCommand::Rm { handles, force } => return clone::remove(handles, force),
         CloneCommand::Run {
             project,
             repo,
@@ -480,7 +495,7 @@ fn run_clone(command: CloneCommand) -> anyhow::Result<()> {
         CloneCommand::Send { handle, message } => clone::send(handle, message),
         CloneCommand::Show { handle } => clone::show(handle),
         CloneCommand::Stop { handle } => clone::stop(handle),
-    }
+    })
 }
 
 fn run_decision(command: DecisionCommand) -> anyhow::Result<()> {

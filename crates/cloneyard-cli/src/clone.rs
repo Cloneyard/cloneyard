@@ -1,15 +1,16 @@
+use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::bail;
 use cloneyard_api::clone::{
-    self, Events, EventsParams, Handle, HandleParams, HookEvent, List, Mode, Run, RunParams,
-    SendParams, Show, State, Stop, Usage,
+    self, Events, EventsParams, Handle, HandleParams, HookEvent, List, Mode, Remove, RemoveParams,
+    Run, RunParams, SendParams, Show, State, Stop, Usage,
 };
 use cloneyard_api::handoff::{self, Handoff, Item};
 use cloneyard_scan::text::{self, plain};
 
-use crate::connection;
 use crate::output::{cost, table, tokens};
+use crate::{connection, report};
 
 // The daemon waits up to 60 s for the handoff the clone starts from, and the checkout of a large repo takes a while.
 const RUN_TIMEOUT: Duration = Duration::from_secs(180);
@@ -19,6 +20,9 @@ const STOP_TIMEOUT: Duration = Duration::from_secs(30);
 
 // The daemon may first end a process that no longer takes a message.
 const SEND_TIMEOUT: Duration = STOP_TIMEOUT;
+
+// The daemon gives each of its three looks for work 60 s, which only a stuck git takes, and then deletes the files.
+const REMOVE_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// How many of a clone's last events `cy clone show` prints.
 const LAST_EVENTS: u32 = 10;
@@ -266,6 +270,23 @@ pub(crate) fn stop(handle: Handle) -> anyhow::Result<()> {
     })?;
     println!("{} {}", clone.state, clone.handle);
     Ok(())
+}
+
+/// Removes the clones one after another, the next one also when one is refused, and fails when one was.
+pub(crate) fn remove(handles: Vec<Handle>, force: bool) -> ExitCode {
+    let mut code = ExitCode::SUCCESS;
+    for handle in handles {
+        let removed = connection::with_client_within(REMOVE_TIMEOUT, async |client| {
+            Ok(client
+                .request::<Remove>(RemoveParams { handle, force })
+                .await?)
+        });
+        match removed {
+            Ok(()) => println!("removed {handle}"),
+            Err(error) => code = report(Err(error)),
+        }
+    }
+    code
 }
 
 #[cfg(test)]

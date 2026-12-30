@@ -26,7 +26,7 @@ use tokio::io::unix::AsyncFd;
 use tokio::sync::Notify;
 use ulid::Ulid;
 
-use crate::decision;
+use crate::{decision, paths};
 
 /// The variable that tells `cy hook` the spool of its clone.
 pub const VARIABLE: &str = "CLONEYARD_SPOOL";
@@ -168,6 +168,14 @@ impl Spools {
         self.passed.notify_one();
     }
 
+    /// Takes what the spool of clone `clone`, which has ended, still holds in its directory `clone_dir`, and stops watching it.
+    pub(crate) async fn take_rest(&self, store: &Store, clone: Ulid, clone_dir: &Path) {
+        self.unwatch(store, clone).await;
+        let _passing = self.passing.lock().await;
+        pass(store, clone, &dir(clone_dir)).await;
+        self.passed.notify_one();
+    }
+
     /// Takes what the watched spool of clone `clone` holds now.
     pub(crate) async fn pass_watched(&self, store: &Store, clone: Ulid) {
         let spool = self
@@ -235,7 +243,7 @@ impl Spools {
 
 /// Takes the events that the spools of all clones in `data_dir` hold, as the daemon does at start.
 pub(crate) async fn pass_all(store: &Store, data_dir: &Path) {
-    let clones = data_dir.join("clones");
+    let clones = paths::clones(data_dir);
     let entries = match fs::read_dir(&clones) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return,

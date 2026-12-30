@@ -15,6 +15,7 @@ mod process;
 mod project;
 mod property;
 mod proposal;
+mod removal;
 mod repo;
 mod router;
 mod rules;

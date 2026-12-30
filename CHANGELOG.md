@@ -57,6 +57,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When a clone's session ends or is compacted, a second short turn of Haiku looks through it for what you settled in your own words and proposes it as a decision with that quote ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
 - `cy decisions review` asks about each proposed decision, to accept, reject, edit or skip it, `--yes` accepts them all, and a search that failed is tried again ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
 - `cy usage` prints the tokens and the cost of each project over `--since`: its clones, their handoffs and the searches for decisions ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
+- `cy clone rm <handle>...` deletes the files of clones that have ended and takes them off `cy clones`, while their usage, handoffs and decisions stay; a clone with commits or files that are nowhere else needs `--force` ([#96](https://github.com/Cloneyard/cloneyard/issues/96)).
 
 ### Fixed
 

@@ -3,6 +3,7 @@
 use std::env;
 use std::ffi::OsStr;
 use std::fs::DirBuilder;
+use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
@@ -90,9 +91,23 @@ pub(crate) async fn enter(
     provider::inside_sandbox(&mut claude);
     use_caches(&mut claude, &node.data_dir);
     sign_nothing(&mut claude, env::var("GIT_CONFIG_COUNT").ok().as_deref());
-    cloneyard_sandbox::command(Path::new(ENTER), &policy, claude.as_std())
-        .map(Command::from)
-        .map_err(|error| format!("cannot start claude: {error}"))
+    within(&policy, &claude).map_err(|error| format!("cannot start claude: {error}"))
+}
+
+/// `command` in the sandbox that `policy` describes.
+pub(crate) fn within(policy: &Policy, command: &Command) -> io::Result<Command> {
+    cloneyard_sandbox::command(Path::new(ENTER), policy, command.as_std()).map(Command::from)
+}
+
+/// The sandbox of git that looks at the checkout in `clone_dir`, whose git config the clone wrote: the clone's own, with the `objects` that the checkout borrows and without an account, the caches and `/tmp`.
+pub(crate) async fn around_checkout(
+    node: &Node,
+    clone_dir: &Path,
+    objects: PathBuf,
+) -> anyhow::Result<Policy> {
+    let hidden = hidden(node, env::home_dir().as_deref()).await?;
+    let writable = vec![clone_dir.to_owned(), PathBuf::from("/dev")];
+    Ok(Policy::new(hidden, vec![objects], writable)?)
 }
 
 async fn policy(
@@ -117,7 +132,7 @@ struct Paths {
     writable: Vec<PathBuf>,
 }
 
-/// A clone can't read the secrets in `home`, the data dir, the holders' directory, the accounts or the repos of the node, apart from its own directory, its account's, the daemon's binary and what is at the paths in `read`, and it writes only in its own directory, its account's, the caches, `/tmp` and `/dev`.
+/// A clone can't read what is [`hidden`], apart from its own directory, its account's, the daemon's binary and what is at the paths in `read`, and it writes only in its own directory, its account's, the caches, `/tmp` and `/dev`.
 async fn paths(
     node: &Node,
     home: Option<&Path>,
@@ -125,6 +140,25 @@ async fn paths(
     account_dir: &Path,
     read: &[PathBuf],
 ) -> anyhow::Result<Paths> {
+    let mut visible = read.to_vec();
+    // The hooks run it, and it may sit in the `target/` of a repo that is hidden.
+    visible.push(PathBuf::from(&node.program));
+    let writable = vec![
+        clone_dir.to_owned(),
+        account_dir.to_owned(),
+        caches(&node.data_dir)?,
+        PathBuf::from("/tmp"),
+        PathBuf::from("/dev"),
+    ];
+    Ok(Paths {
+        hidden: hidden(node, home).await?,
+        visible,
+        writable,
+    })
+}
+
+/// The secrets in `home`, the data dir, the holders' directory, the accounts and the repos of the node.
+async fn hidden(node: &Node, home: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
     let mut hidden: Vec<PathBuf> = home
         .into_iter()
         .flat_map(|home| SECRETS.iter().map(|secret| home.join(secret)))
@@ -146,29 +180,20 @@ async fn paths(
             .flat_map(|project| project.repos)
             .map(|repo| PathBuf::from(repo.path)),
     );
-    let mut visible = read.to_vec();
-    // The hooks run it, and it may sit in the `target/` of a repo that is hidden.
-    visible.push(PathBuf::from(&node.program));
-    let writable = vec![
-        clone_dir.to_owned(),
-        account_dir.to_owned(),
-        caches(&node.data_dir)?,
-        PathBuf::from("/tmp"),
-        PathBuf::from("/dev"),
-    ];
-    Ok(Paths {
-        hidden,
-        visible,
-        writable,
-    })
+    Ok(hidden)
+}
+
+/// The clone's repo.
+pub(crate) async fn repo_dir(node: &Node, clone: &Clone) -> anyhow::Result<PathBuf> {
+    let repo = rules::repo_of(node, &clone.project, &clone.repo)
+        .await?
+        .with_context(|| format!("repo {} has no path on this node", clone.repo))?;
+    Ok(PathBuf::from(repo.path))
 }
 
 /// The objects of the clone's repo, which its checkout borrows; not as `objects/info/alternates` in the checkout names them, since the clone can write that file.
 pub(crate) async fn borrowed_objects(node: &Node, clone: &Clone) -> anyhow::Result<PathBuf> {
-    let repo = rules::repo_of(node, &clone.project, &clone.repo)
-        .await?
-        .with_context(|| format!("repo {} has no path on this node", clone.repo))?;
-    objects_of(Path::new(&repo.path)).await
+    objects_of(&repo_dir(node, clone).await?).await
 }
 
 /// The directory that `git clone --shared` of `repo` borrows objects from, which for a linked worktree is in the repo it belongs to.

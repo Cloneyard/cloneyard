@@ -2000,7 +2000,7 @@ fn clone_show_prints_why_a_handoff_failed_without_control_characters() {
 }
 
 #[test]
-fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its_directory_and_sandbox()
+fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_apart_from_it_and_sandboxed()
  {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
@@ -2008,15 +2008,20 @@ fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its
 
     stop_when_idle(&node, "CT-0001");
 
-    let checkout = PathBuf::from(field(&show(&node, "CT-0001"), "checkout"));
-    let clone_dir = checkout.parent().unwrap().to_str().unwrap();
     let turn = |name| recorded(&node, "handoff", name);
     assert_eq!(
         turn("input"),
         "<session>\nUser: Say pong\nAssistant: pong\n</session>\n\nWrite the handoff of this session."
     );
     assert!(turn("args").starts_with("-p\n--model\nhaiku\n"));
-    assert_eq!(turn("cwd").trim_end(), clone_dir);
+    assert_eq!(
+        turn("cwd").trim_end(),
+        node.home
+            .path()
+            .join("data/cloneyard/turns")
+            .to_str()
+            .unwrap()
+    );
     let denied = turn("read-error");
     assert!(denied.contains("Permission denied"), "{denied}");
     let env = turn("env");
@@ -2137,6 +2142,160 @@ fn a_clone_run_right_after_a_stop_waits_for_the_handoff_and_starts_from_it_after
             )),
         "{shown}"
     );
+}
+
+fn rm(node: &Node, args: &[&str]) -> std::process::Output {
+    node.cy("clone").arg("rm").args(args).output().unwrap()
+}
+
+/// The checkout of the clone with `handle`.
+fn checkout_of(node: &Node, handle: &str) -> PathBuf {
+    PathBuf::from(field(&show(node, handle), "checkout"))
+}
+
+#[test]
+fn clone_rm_keeps_a_clone_with_work_until_it_is_forced_and_goes_on_with_the_other_clones() {
+    let (node, repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    for _ in 0..3 {
+        stdout_of_success(&run(&node, "Say pong"));
+    }
+    stop_when_idle(&node, "CT-0001");
+    stop_when_idle(&node, "CT-0002");
+    wait_until("the third turn to end", || {
+        field(&show(&node, "CT-0003"), "state") == "idle"
+    });
+    let [first, second] = ["CT-0001", "CT-0002"].map(|handle| checkout_of(&node, handle));
+    let briefing = briefing_of(&node, "CT-0001");
+    git(
+        &first,
+        &["commit", "--quiet", "--allow-empty", "-m", "work"],
+    );
+    fs::write(first.join("notes.md"), "").unwrap();
+
+    let refused = rm(&node, &["ct-1", "ct-2", "ct-3", "ct-9"]);
+    let kept = first.exists() && briefing.exists();
+    let forced = rm(&node, &["CT-0001", "--force"]);
+
+    assert_eq!(refused.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(refused.stdout).unwrap(),
+        "removed CT-0002\n"
+    );
+    assert_eq!(
+        String::from_utf8(refused.stderr).unwrap(),
+        "error: clone CT-0001 has 1 commit and 1 file that are nowhere else (notes.md); \
+         --force removes them too\n\
+         error: clone CT-0003 is idle; end it first with cy clone stop CT-0003\n\
+         error: no clone CT-0009\n"
+    );
+    assert!(kept);
+    assert_eq!(stdout_of_success(&forced), "removed CT-0001\n");
+    for gone in [&first, &second] {
+        assert!(!gone.parent().unwrap().exists(), "{}", gone.display());
+    }
+    assert!(!briefing.exists());
+    assert_eq!(
+        clones(&node),
+        "CT-0003  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000\n"
+    );
+    assert_eq!(git(&repo, &["status", "--porcelain"]), "");
+}
+
+#[test]
+fn a_removed_clone_leaves_its_usage_and_its_handoff_and_no_other_command_knows_it() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            "{HAND_OFF}\n{RECORD}\n{HOOK}\n{END_SESSION}\n{SEND_TELEMETRY}\n\
+             hook UserPromptSubmit ',\"prompt\":\"Say pong\"'\nhook Stop\n{ANSWER}"
+        ),
+    );
+    hand_off(&node, "Said pong.", "Say ping.");
+    let usage = || {
+        let usage = node.cy("usage").args(["--since", "36500d"]).output();
+        stdout_of_success(&usage.unwrap())
+    };
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+    let before = usage();
+
+    let removed = rm(&node, &["CT-0001"]);
+
+    assert_eq!(stdout_of_success(&removed), "removed CT-0001\n");
+    assert!(before.contains("app      total     9.1k  160"), "{before}");
+    assert_eq!(usage(), before);
+    let shown = node.cy("clone").args(["show", "CT-0001"]).output().unwrap();
+    assert_eq!(stderr_of_failure(&shown), "error: no clone CT-0001\n");
+    let from = run_in(&node, "app", "app", Some("CT-0001"));
+    assert_eq!(stdout_of_success(&from), "CT-0002\n");
+    assert_eq!(
+        String::from_utf8(from.stderr).unwrap(),
+        "starts from the handoff of CT-0001\n"
+    );
+}
+
+#[test]
+fn a_clone_removed_before_its_handoff_is_written_still_hands_off_and_its_decisions_are_found() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_is_told(&node, BY_OFFSET, "");
+    hand_off(&node, "Added the list.", "Test it.");
+    find_decisions(
+        &node,
+        &serde_json::json!([
+            {"said": BY_OFFSET, "settled": "here", "decision": "Lists page by offset."},
+        ]),
+    );
+    let hold = node.home.path().join("hold-handoff");
+    fs::write(&hold, "").unwrap();
+    stdout_of_success(&run(&node, "Add a list"));
+    stop_when_idle(&node, "CT-0001");
+    recorded(&node, "handoff", "pid");
+
+    let removed = rm(&node, &["CT-0001"]);
+    fs::remove_file(hold).unwrap();
+
+    assert_eq!(stdout_of_success(&removed), "removed CT-0001\n");
+    wait_until("the search", || !all_decisions(&node).is_empty());
+    assert_eq!(
+        all_decisions(&node),
+        ["D-1  CT-0001  proposed  Lists page by offset."]
+    );
+    assert_eq!(
+        String::from_utf8(run(&node, "Go on").stderr).unwrap(),
+        "starts from the handoff of CT-0001\n"
+    );
+}
+
+#[test]
+fn a_program_that_the_git_config_of_a_checkout_names_runs_in_the_sandbox_when_the_clone_is_removed()
+{
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_that_hands_off(&node);
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    let checkout = checkout_of(&node, "CT-0001");
+    let clean = r#"{ env > env; cat "$HOME/app/README.md"; touch "$HOME/planted"; } 2> denied; echo changed"#;
+    git(&checkout, &["config", "filter.own.clean", clean]);
+    fs::write(checkout.join(".git/info/attributes"), "* filter=own\n").unwrap();
+    fs::write(checkout.join(".git/info/exclude"), "env\ndenied\n").unwrap();
+    // Of the same size, so git has to read it, through the filter.
+    fs::write(checkout.join("README.md"), "ppa\n").unwrap();
+
+    let refused = stderr_of_failure(&rm(&node, &["CT-0001"]));
+
+    assert_eq!(
+        refused,
+        "error: clone CT-0001 has 1 file that is nowhere else (README.md); \
+         --force removes it too\n"
+    );
+    let denied = fs::read_to_string(checkout.join("denied")).unwrap();
+    assert_eq!(denied.matches("Permission denied").count(), 2, "{denied}");
+    assert!(!node.home.path().join("planted").exists());
+    let env = fs::read_to_string(checkout.join("env")).unwrap();
+    assert!(env.contains("HOME=") && !env.contains("\nCY="), "{env}");
 }
 
 /// `cy clone run` in `repo` of `project`, from the handoff of clone `from` when there is one.
