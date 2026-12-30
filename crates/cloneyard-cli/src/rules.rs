@@ -1,8 +1,12 @@
 use std::env;
 use std::fs;
-use std::process::Command;
+use std::path::Path;
+use std::process::ExitStatus;
 
 use anyhow::{Context as _, bail};
+use tokio::process::Command;
+use tokio::signal::unix::{SignalKind, signal};
+
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::rules::{Briefing, Layer, Set, SetParams, Show, ShowParams};
 use cloneyard_daemon::paths;
@@ -41,13 +45,7 @@ pub(crate) fn edit(project: Option<String>, repo: Option<String>) -> anyhow::Res
     let path = &dir.path().join("rules.md");
     fs::write(path, &before).with_context(|| format!("cannot write {}", path.display()))?;
     let editor = editor();
-    let status = Command::new("sh")
-        .arg("-c")
-        .arg(format!("{editor} \"$1\""))
-        .arg("sh")
-        .arg(path)
-        .status()
-        .with_context(|| format!("cannot run {editor}"))?;
+    let status = run_editor(&editor, path)?;
     if !status.success() {
         bail!("{editor} ended with {status}, so the rules are not saved");
     }
@@ -74,6 +72,26 @@ pub(crate) fn edit(project: Option<String>, repo: Option<String>) -> anyhow::Res
     );
     warn_over_budget(&saved);
     Ok(())
+}
+
+/// Runs `editor` on the file at `path` through `sh`.
+fn run_editor(editor: &str, path: &Path) -> anyhow::Result<ExitStatus> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .context("cannot start the tokio runtime")?;
+    runtime.block_on(async {
+        // Ctrl+C reaches the editor as well; with a handler in place, cy outlives it and removes the file.
+        let _interrupt = signal(SignalKind::interrupt()).context("cannot handle SIGINT")?;
+        Command::new("sh")
+            .arg("-c")
+            .arg(format!("{editor} \"$1\""))
+            .arg("sh")
+            .arg(path)
+            .status()
+            .await
+            .with_context(|| format!("cannot run {editor}"))
+    })
 }
 
 /// The layer that `cy rules edit` edits: the last one, of the repo, the project or the profile.

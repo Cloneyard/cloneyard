@@ -1,10 +1,12 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
 use common::{
     NO_DECISIONS, Node, committed_repo, entries, repo, stderr_of_failure, stdout_of_success,
+    wait_until,
 };
 
 mod common;
@@ -303,6 +305,51 @@ fn rules_edit_opens_a_file_in_a_private_directory_in_the_data_dir_and_not_the_te
         format!("700\n{}\n", node.work().display())
     );
     assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
+fn rules_edit_saves_nothing_and_removes_the_file_when_ctrl_c_ends_the_editor() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let started = node.home.path().join("editor-started");
+    let waiting = editor(
+        &node,
+        "waiting",
+        &format!(
+            "echo 'Answer in Polish.' > \"$file\"\ntouch '{}'\nexec sleep 30",
+            started.display()
+        ),
+    );
+    let cy = node
+        .cy("rules")
+        .arg("edit")
+        .env("EDITOR", &waiting)
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the editor to start", || started.exists());
+
+    let group = format!("-{}", cy.id());
+    let kill = Command::new("kill")
+        .args(["-INT", "--", &group])
+        .status()
+        .unwrap();
+    let output = cy.wait_with_output().unwrap();
+
+    assert!(kill.success());
+    let stderr = stderr_of_failure(&output);
+    assert!(
+        stderr.starts_with(&format!("error: {waiting} ended with ")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with(", so the rules are not saved\n"),
+        "{stderr}"
+    );
+    assert_eq!(stdout_of_success(&rules_show(&node, &[])), "no rules\n");
     assert_eq!(entries(&node.work()), Vec::<String>::new());
 }
 
