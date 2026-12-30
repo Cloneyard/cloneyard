@@ -124,13 +124,13 @@ mod tests {
 
     #[test]
     fn the_settings_let_the_clone_read_the_files_given_by_their_absolute_paths() {
-        let read = [PathBuf::from("/data/briefings/scans/01K.txt")];
+        let read = [PathBuf::from("/data/briefings/scans/01K/scan.txt")];
 
         let settings: Value = serde_json::from_str(&settings("/bin/cy", true, &read)).unwrap();
 
         assert_eq!(
             settings["permissions"]["allow"][2],
-            json!("Read(//data/briefings/scans/01K.txt)")
+            json!("Read(//data/briefings/scans/01K/scan.txt)")
         );
     }
 

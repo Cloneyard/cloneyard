@@ -267,7 +267,7 @@ mod tests {
         let clone_dir = dir.path().join("clones/01K");
         let objects = PathBuf::from("/code/app/.git/objects");
         let briefing = dir.path().join("briefings/01K.md");
-        let scan = dir.path().join("briefings/scans/01J.txt");
+        let scan = dir.path().join("briefings/scans/01J");
 
         let paths = paths(
             &node,
