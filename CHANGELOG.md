@@ -75,5 +75,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An interactive clone no longer stops at the dialog that offers the Claude in Chrome extension: it starts with `--no-chrome` ([#86](https://github.com/Cloneyard/cloneyard/issues/86)).
 - `cy clones` no longer times out on a node with hundreds of clones and tens of thousands of model requests ([#88](https://github.com/Cloneyard/cloneyard/issues/88)).
 - A number out of range in a clone's telemetry no longer makes `cy clones`, `cy clone show`, `cy clone stop`, `cy usage` and `cy usage tools` fail or keeps the daemon from starting ([#90](https://github.com/Cloneyard/cloneyard/issues/90)).
+- `cy repo scan` of a URL and `cy rules edit` keep their files in the data directory instead of `/tmp`, where every clone may write, and the next start of the daemon removes what a killed `cy` left there ([#91](https://github.com/Cloneyard/cloneyard/issues/91)).
+- `cy rules edit` no longer leaves its file behind when Ctrl+C ends the editor ([#91](https://github.com/Cloneyard/cloneyard/issues/91)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
