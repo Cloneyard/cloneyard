@@ -58,6 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy decisions review` asks about each proposed decision, to accept, reject, edit or skip it, `--yes` accepts them all, and a search that failed is tried again ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
 - `cy usage` prints the tokens and the cost of each project over `--since`: its clones, their handoffs and the searches for decisions ([#60](https://github.com/Cloneyard/cloneyard/issues/60)).
 - `cy clone rm <handle>...` deletes the files of clones that have ended and takes them off `cy clones`, while their usage, handoffs and decisions stay; a clone with commits or files that are nowhere else needs `--force` ([#96](https://github.com/Cloneyard/cloneyard/issues/96)).
+- Clones open only seven devices instead of all of `/dev`, such as `/dev/null`, `/dev/urandom` and `/dev/shm` ([#92](https://github.com/Cloneyard/cloneyard/issues/92)).
+- `[sandbox] devices` in `node.toml` lets clones open more, such as `/dev/kvm` ([#92](https://github.com/Cloneyard/cloneyard/issues/92)).
 
 ### Fixed
 

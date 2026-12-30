@@ -111,9 +111,16 @@ pub(crate) mod tests {
 
     pub(crate) async fn open_node(dir: &TempDir) -> Arc<Node> {
         let runtime_dir = dir.path().join("run");
-        Node::open(dir.path(), &runtime_dir, Sandboxing::On, 0)
-            .await
-            .unwrap()
+        Node::open(
+            dir.path(),
+            &runtime_dir,
+            Sandboxing::On {
+                devices: Vec::new(),
+            },
+            0,
+        )
+        .await
+        .unwrap()
     }
 
     pub(crate) fn new_repo(name: &str, path: &str) -> NewRepo {

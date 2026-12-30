@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rustix::termios::LocalModes;
+use rustix::termios::{LocalModes, ttyname};
 
 use common::{
     Daemon, LOG_IN, NO_DECISIONS, NODE_TOML, Node, account_add, add_crm, bin_path, claude_dir,
@@ -50,6 +50,12 @@ printf '%s' "$briefing" > "$out/briefing-path""#;
 const SCAN: &str = r#"scan=$(sed -n 's/^.* Read \(.*\) for its stack.*$/\1/p' "$briefing")
 cat "$scan" > "$out/scan-$$" 2>&1
 { echo planted >> "$scan"; } 2> "$out/scan-write-error-$$""#;
+
+/// `try <path>` says in `devices` whether the clone can open `path` to read and write.
+const TRY: &str = r#"try() {
+    if error=$({ true <> "$1"; } 2>&1); then error=ok; fi
+    echo "$1: ${error##*: }" >> "$out/devices"
+}"#;
 
 const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 
@@ -1549,6 +1555,104 @@ echo $? > "$out/push"
     );
     assert!(ping.contains("Permission denied"), "{ping}");
     assert_eq!(git(&repo, &["for-each-ref"]), refs);
+}
+
+#[test]
+fn a_clone_opens_the_devices_on_the_list_and_neither_a_terminal_of_its_own_nor_one_of_another_session()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    let (_pty, pts) = pty_process::blocking::open().unwrap();
+    let terminal = ttyname(&pts, Vec::new()).unwrap().into_string().unwrap();
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+{TRY}
+for device in null zero full random urandom tty ptmx; do try "/dev/$device"; done
+try {terminal}
+echo shared > "/dev/shm/$session" && mv "/dev/shm/$session" "$out/shm"
+{ANSWER}"#
+        ),
+    );
+
+    stdout_of_success(&run(&node, "Open the devices"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(
+        recorded(&node, &session, "devices"),
+        format!(
+            "/dev/null: ok\n\
+             /dev/zero: ok\n\
+             /dev/full: ok\n\
+             /dev/random: ok\n\
+             /dev/urandom: ok\n\
+             /dev/tty: No such device or address\n\
+             /dev/ptmx: Permission denied\n\
+             {terminal}: Permission denied\n"
+        )
+    );
+    assert_eq!(recorded(&node, &session, "shm"), "shared\n");
+}
+
+/// A project and an account on a node whose `node.toml` gives the sandbox `devices`, a TOML array.
+fn node_with_devices(devices: &str) -> (Node, Daemon) {
+    let node = Node::new();
+    fake_claude(&node, LOG_IN);
+    fs::write(
+        node.home.path().join("config/cloneyard/node.toml"),
+        format!("{NODE_TOML}[sandbox]\ndevices = {devices}\n"),
+    )
+    .unwrap();
+    let repo = repo_with_commit(&node.home.path().join("app"));
+    let daemon = start_daemon(&node);
+    stdout_of_success(&project_add(&node, &repo));
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    (node, daemon)
+}
+
+#[test]
+fn a_clone_opens_the_devices_in_node_toml_too() {
+    let (node, _daemon) = node_with_devices(r#"["/dev/ptmx", "/dev/pts"]"#);
+    let (_pty, pts) = pty_process::blocking::open().unwrap();
+    let terminal = ttyname(&pts, Vec::new()).unwrap().into_string().unwrap();
+    fake_headless(
+        &node,
+        &format!("{RECORD}\n{TRY}\ntry /dev/null\ntry /dev/ptmx\ntry {terminal}\n{ANSWER}"),
+    );
+
+    stdout_of_success(&run(&node, "Open a terminal"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(
+        recorded(&node, &session, "devices"),
+        format!("/dev/null: ok\n/dev/ptmx: ok\n{terminal}: ok\n")
+    );
+}
+
+#[test]
+fn a_clone_is_error_with_the_name_of_a_device_in_node_toml_that_is_missing() {
+    let (node, _daemon) = node_with_devices(r#"["/dev/cloneyard-missing"]"#);
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
+    );
+
+    assert_eq!(
+        field(&show(&node, "CT-0001"), "reason"),
+        "claude ended without a result (exit status: 1): \
+         error: cannot open /dev/cloneyard-missing: No such file or directory (os error 2)"
+    );
 }
 
 #[test]
