@@ -247,7 +247,7 @@ mod tests {
     async fn refuses_a_name_that_another_project_has() {
         let dir = TempDir::new().unwrap();
         let first = repo(&dir.path().join("code").join("app"));
-        let second = repo(&dir.path().join("work").join("app"));
+        let second = repo(&dir.path().join("fork").join("app"));
         let mut client = client(&dir).await;
         add(&mut client, &first).await;
 

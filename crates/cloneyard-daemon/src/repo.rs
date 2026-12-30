@@ -407,7 +407,7 @@ pub(crate) mod tests {
         let ssh = "git@github.com:acme/crm-backend.git";
         let backend = repo(&dir.path().join("crm-backend"), Some(ssh));
         let second = repo(
-            &dir.path().join("work").join("crm-backend"),
+            &dir.path().join("fork").join("crm-backend"),
             Some("https://github.com/acme/crm-backend"),
         );
         let other = repo(&dir.path().join("other").join("crm-backend"), None);

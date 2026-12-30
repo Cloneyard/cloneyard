@@ -281,6 +281,43 @@ fn repo_scan_of_a_url_removes_the_clone_when_ctrl_c_stops_it() {
 }
 
 #[test]
+fn the_next_start_of_the_daemon_removes_the_clone_of_a_killed_repo_scan() {
+    let node = Node::new();
+    let daemon = node.start_daemon();
+    let origin = node.home.path().join("origin");
+    committed_repo(&origin, &[]);
+    let started = node.home.path().join("clone-started");
+    fake_ssh(
+        &node,
+        &origin,
+        &format!("touch '{}'\nsleep 30", started.display()),
+    );
+    let mut cy = node
+        .cy("repo")
+        .args(["scan", "ssh://git@example.com/acme/app.git"])
+        .process_group(0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    common::wait_until("the clone to start", || started.exists());
+    let group = format!("-{}", cy.id());
+    let kill = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .status()
+        .unwrap();
+    cy.wait().unwrap();
+    let left = entries(&node.work()).len();
+
+    daemon.terminate();
+    let _daemon = node.start_daemon();
+
+    assert!(kill.success());
+    assert_eq!(left, 1);
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
 fn repo_scan_of_a_url_says_that_it_was_interrupted_when_ctrl_c_has_ended_git_first() {
     let node = Node::new();
     let _daemon = node.start_daemon();

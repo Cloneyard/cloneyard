@@ -354,6 +354,45 @@ fn rules_edit_saves_nothing_and_removes_the_file_when_ctrl_c_ends_the_editor() {
 }
 
 #[test]
+fn rules_edit_saves_the_rules_when_the_daemon_restarts_under_the_editor() {
+    let node = Node::new();
+    let daemon = node.start_daemon();
+    let started = node.home.path().join("editor-started");
+    let go = node.home.path().join("go");
+    let waiting = editor(
+        &node,
+        "waiting",
+        &format!(
+            "touch '{}'\nuntil [ -e '{}' ]; do sleep 0.01; done\necho 'Answer in Polish.' >> \"$file\"",
+            started.display(),
+            go.display()
+        ),
+    );
+    let cy = node
+        .cy("rules")
+        .arg("edit")
+        .env("EDITOR", &waiting)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the editor to start", || started.exists());
+
+    daemon.terminate();
+    let _daemon = node.start_daemon();
+    let kept = entries(&node.work()).len();
+    fs::write(&go, "").unwrap();
+    let output = cy.wait_with_output().unwrap();
+
+    assert_eq!(kept, 1);
+    assert_eq!(
+        stdout_of_success(&output),
+        "saved the rules of your profile (5 tokens)\n"
+    );
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
 fn rules_edit_opens_the_rules_as_they_are() {
     let node = Node::new();
     let _daemon = node.start_daemon();
