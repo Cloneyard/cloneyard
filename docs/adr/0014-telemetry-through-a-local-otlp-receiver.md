@@ -6,6 +6,8 @@ Each clone gets a random token at start, which it sends as a bearer token from `
 
 The receiver keeps `api_request`, `api_error`, `tool_result` and `tool_decision`, each in an append-only table of [ADR 0008](0008-entity-change-log.md), with only the attributes Cloneyard counts, so `user.email`, `user.account_uuid` and `organization.id` never reach the database. Claude Code sends an export again when it gets no answer, so each table is unique per clone by `request_id` or `tool_use_id`; `event.sequence` counts per process and can't serve. A record of another clone's session is dropped while the rest of its export is kept, and the answer counts the dropped records as `partialSuccess`. A database error gets 503, which Claude Code retries.
 
+A token count, cost, size or duration counts only from 0 to 10^12, far above any real one. Every read of a clone adds up its telemetry, also at the daemon's start, so the sums stop at the largest integer instead of failing, whatever a database already holds.
+
 ## Considered options
 
 - **A Unix socket**: Claude Code's exporter sends only to an HTTP URL, and the sandbox of [ADR 0012](0012-clone-sandbox-of-landlock-and-seccomp.md) blocks Unix stream sockets.
@@ -15,6 +17,7 @@ The receiver keeps `api_request`, `api_error`, `tool_result` and `tool_decision`
 - **A port per clone**: as many listeners as clones, which still need to tell a clone from any other process on localhost.
 - **The token in `--settings`**: other clones would read it from the command line.
 - **A free port at each start**: a clone that outlives the daemon keeps the endpoint it started with. Port 0 still takes one, for tests that run side by side.
+- **A `CHECK` on the columns**: SQLite adds one only by rebuilding the table, which fails on a database that holds such a number.
 - **Tokens in the database**: a running clone doesn't outlive the daemon yet, so neither does its token.
 
 ## Consequences

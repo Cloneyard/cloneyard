@@ -70,6 +70,8 @@ A row is a tool and what its calls were about. For `Bash` that is the program an
 
 Nothing else of an event reaches the database: not your account's e-mail, nor the ids of your account and organization. Claude Code's prompts and tool input stay out of its telemetry, as Cloneyard leaves `OTEL_LOG_USER_PROMPTS` and `OTEL_LOG_TOOL_DETAILS` off. An export that Claude Code sends again adds nothing.
 
+A token count, cost, size or duration counts only from 0 to 1,000,000,000,000; the daemon leaves out any other and keeps the rest of the event.
+
 ## The port
 
 When another program holds the port, the daemon doesn't start:

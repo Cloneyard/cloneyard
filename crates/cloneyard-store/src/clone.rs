@@ -8,14 +8,15 @@ use crate::hook::Refused;
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
 
-/// The sessions of a clone, each with the sums of what its model requests used.
-const SESSIONS: &str = "SELECT session.id, session.provider_id, \
-     COALESCE(SUM(api_request.input_tokens), 0), COALESCE(SUM(api_request.output_tokens), 0), \
-     COALESCE(SUM(api_request.cache_read_tokens), 0), \
-     COALESCE(SUM(api_request.cache_creation_tokens), 0), \
-     COALESCE(SUM(api_request.cost_usd_micros), 0) FROM session \
-     LEFT JOIN api_request ON api_request.session_id = session.id \
-     WHERE session.clone_id = ?1 GROUP BY session.id ORDER BY session.rowid";
+/// The SQL of the sessions of a clone, each with the sums of what its model requests used.
+fn sessions_sql() -> String {
+    format!(
+        "SELECT session.id, session.provider_id, {} FROM session \
+         LEFT JOIN api_request ON api_request.session_id = session.id \
+         WHERE session.clone_id = ?1 GROUP BY session.id ORDER BY session.rowid",
+        sums("api_request")
+    )
+}
 
 /// A clone to add, without its handle and its branch, which the node's next handle decides.
 #[derive(Debug, Clone)]
@@ -386,7 +387,7 @@ fn read(
             row.get::<_, Option<u32>>(11)?,
         ))
     })?;
-    let mut sessions = connection.prepare(SESSIONS)?;
+    let mut sessions = connection.prepare(&sessions_sql())?;
     rows.map(|row| {
         let (
             id,
@@ -421,7 +422,7 @@ fn read(
                 Ok(Session {
                     id: ulid(&id)?,
                     provider_id,
-                    usage: usage(sums)?,
+                    usage: usage(sums),
                 })
             })
             .collect::<anyhow::Result<_>>()?;
@@ -446,17 +447,35 @@ fn read(
     .collect()
 }
 
-/// The usage from the sums of the input, output, cache read and cache creation tokens and its cost.
-pub(crate) fn usage(sums: [i64; 5]) -> anyhow::Result<Usage> {
-    let [input, output, cache_read, cache_creation, cost] =
-        sums.map(|sum| u64::try_from(sum).with_context(|| format!("invalid usage {sum}")));
-    Ok(Usage {
-        input_tokens: input?,
-        output_tokens: output?,
-        cache_read_tokens: cache_read?,
-        cache_creation_tokens: cache_creation?,
-        cost_usd_micros: cost?,
-    })
+/// The SQL of the sums over the rows of `table` that `usage` takes; a cast of `TOTAL` stops at the largest integer, where `SUM` fails.
+pub(crate) fn sums(table: &str) -> String {
+    [
+        "input_tokens",
+        "output_tokens",
+        "cache_read_tokens",
+        "cache_creation_tokens",
+        "cost_usd_micros",
+    ]
+    .map(|column| format!("CAST(TOTAL({table}.{column}) AS INTEGER)"))
+    .join(", ")
+}
+
+/// The usage from its `sums`, where a negative one counts as none.
+pub(crate) fn usage(sums: [i64; 5]) -> Usage {
+    let [
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_creation_tokens,
+        cost_usd_micros,
+    ] = sums.map(|sum| u64::try_from(sum).unwrap_or(0));
+    Usage {
+        input_tokens,
+        output_tokens,
+        cache_read_tokens,
+        cache_creation_tokens,
+        cost_usd_micros,
+    }
 }
 
 pub(crate) fn mode_of(text: &str) -> anyhow::Result<Mode> {
@@ -475,7 +494,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::{NewClone, SESSIONS};
+    use super::{NewClone, sessions_sql};
     use crate::Store;
     use crate::hook::Refused;
     use crate::store::tests::{Logged, NOW, change_log, new_repo, open, open_at, sql};
@@ -917,7 +936,7 @@ pub(crate) mod tests {
         drop(open(&dir).await);
 
         let plan: Vec<String> = sql(&dir)
-            .prepare(&format!("EXPLAIN QUERY PLAN {SESSIONS}"))
+            .prepare(&format!("EXPLAIN QUERY PLAN {}", sessions_sql()))
             .unwrap()
             .query_map(["clone"], |row| row.get("detail"))
             .unwrap()

@@ -505,28 +505,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_negative_sum_in_the_database_is_named() {
+    async fn sums_out_of_range_in_the_database_stop_at_the_largest_number_or_count_as_none() {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
-        let clone = add(&store, &fixture, "first").await;
-        store
-            .add_telemetry(clone.id, vec![request("first", Some("req_1"), 2)])
-            .await
-            .unwrap();
+        let clone = add(&store, &fixture, "s1").await;
+        let requests = ["s1", "s1", "s2", "s2", "s3", "s3"]
+            .map(|session| request(session, None, i64::MAX))
+            .to_vec();
+        store.add_telemetry(clone.id, requests).await.unwrap();
         sql(&dir)
-            .execute("UPDATE api_request SET input_tokens = -5", [])
+            .execute("UPDATE api_request SET output_tokens = -5", [])
             .unwrap();
 
-        let error = store
+        let shown = store
             .clone_by_handle(fixture.node, clone.handle)
             .await
-            .unwrap_err();
+            .unwrap()
+            .unwrap();
+        let listed = store.clones(fixture.node).await.unwrap();
 
-        assert_eq!(
-            format!("{error:#}"),
-            "cannot read clone CT-0001: invalid usage -5: number too small to fit in target type"
-        );
+        let sums = |usage: Usage| (usage.input_tokens, usage.output_tokens);
+        let sessions: Vec<_> = shown
+            .sessions
+            .iter()
+            .map(|session| sums(session.usage))
+            .collect();
+        assert_eq!(sessions, [(i64::MAX.unsigned_abs(), 0); 3]);
+        assert_eq!(sums(shown.usage), (u64::MAX, 0));
+        assert_eq!(listed, [shown]);
     }
 
     #[tokio::test]

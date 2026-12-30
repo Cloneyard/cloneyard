@@ -7,6 +7,9 @@ use std::ffi::OsString;
 use serde::Deserialize;
 use tokio::process::Command;
 
+/// The largest count, cost, size or duration that counts: a trillion tokens, a million US dollars, a terabyte or 31 years.
+const MOST: i64 = 1_000_000_000_000;
+
 /// Sends `claude`'s OpenTelemetry events, and no metrics or traces, as OTLP/HTTP JSON to the receiver on port `port` of `127.0.0.1`, with `token` as the bearer token that tells the receiver which clone sent them.
 pub fn send_events(claude: &mut Command, port: u16, token: &str) {
     claude
@@ -171,12 +174,7 @@ pub fn parse(json: &[u8], now: i64) -> Result<Export, Invalid> {
 }
 
 fn api_request(attributes: &Attributes) -> ApiRequest {
-    let count = |key| {
-        attributes
-            .integer(key)
-            .filter(|count| *count >= 0)
-            .unwrap_or(0)
-    };
+    let count = |key| attributes.amount(key).unwrap_or(0);
     ApiRequest {
         request_id: attributes.owned("request_id"),
         model: attributes.owned("model"),
@@ -185,7 +183,7 @@ fn api_request(attributes: &Attributes) -> ApiRequest {
         cache_read_tokens: count("cache_read_tokens"),
         cache_creation_tokens: count("cache_creation_tokens"),
         cost_usd_micros: count("cost_usd_micros"),
-        duration_ms: attributes.integer("duration_ms"),
+        duration_ms: attributes.amount("duration_ms"),
     }
 }
 
@@ -196,7 +194,7 @@ fn api_error(attributes: &Attributes) -> ApiError {
         error: attributes.owned("error"),
         status_code: attributes.integer("status_code"),
         attempt: attributes.integer("attempt"),
-        duration_ms: attributes.integer("duration_ms"),
+        duration_ms: attributes.amount("duration_ms"),
     }
 }
 
@@ -205,10 +203,10 @@ fn tool_result(attributes: &Attributes) -> Result<ToolResult, &'static str> {
         tool_use_id: attributes.owned("tool_use_id"),
         tool_name: attributes.owned("tool_name").ok_or("tool_name")?,
         success: attributes.boolean("success").ok_or("success")?,
-        duration_ms: attributes.integer("duration_ms"),
+        duration_ms: attributes.amount("duration_ms"),
         error_type: attributes.owned("error_type"),
-        input_size_bytes: attributes.integer("tool_input_size_bytes"),
-        result_size_bytes: attributes.integer("tool_result_size_bytes"),
+        input_size_bytes: attributes.amount("tool_input_size_bytes"),
+        result_size_bytes: attributes.amount("tool_result_size_bytes"),
     })
 }
 
@@ -326,6 +324,12 @@ impl<'a> Attributes<'a> {
         }
     }
 
+    /// The integer of `key` when it is between 0 and `MOST`.
+    fn amount(&self, key: &str) -> Option<i64> {
+        self.integer(key)
+            .filter(|amount| (0..=MOST).contains(amount))
+    }
+
     fn boolean(&self, key: &str) -> Option<bool> {
         let value = self.0.get(key)?;
         match (value.boolean, value.text.as_deref()) {
@@ -345,8 +349,8 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::{
-        ApiError, ApiRequest, Event, Export, Record, ToolDecision, ToolResult, parse, send_events,
-        without_proxy,
+        ApiError, ApiRequest, Event, Export, MOST, Record, ToolDecision, ToolResult, parse,
+        send_events, without_proxy,
     };
 
     const NOW: i64 = 1_795_674_800_000;
@@ -611,30 +615,85 @@ mod tests {
     }
 
     #[test]
-    fn a_negative_count_is_taken_as_none() {
-        let body = export(&[record(
-            "api_request",
-            NOW,
-            &[
-                ("input_tokens", json!({"intValue": -5})),
-                ("cost_usd_micros", json!({"intValue": "-1"})),
-                ("output_tokens", json!({"intValue": 7})),
-            ],
-        )]);
+    fn a_number_below_zero_or_above_the_limit_counts_as_none() {
+        let numbers = [-1, MOST + 1, i64::MAX, MOST];
+        let records: Vec<Value> = numbers
+            .iter()
+            .flat_map(|number| {
+                let number = || json!({"intValue": number.to_string()});
+                [
+                    record(
+                        "api_request",
+                        NOW,
+                        &[
+                            ("input_tokens", number()),
+                            ("output_tokens", number()),
+                            ("cache_read_tokens", number()),
+                            ("cache_creation_tokens", number()),
+                            ("cost_usd_micros", number()),
+                            ("duration_ms", number()),
+                        ],
+                    ),
+                    record("api_error", NOW, &[("duration_ms", number())]),
+                    record(
+                        "tool_result",
+                        NOW,
+                        &[
+                            ("tool_name", json!({"stringValue": "Bash"})),
+                            ("success", json!({"boolValue": true})),
+                            ("duration_ms", number()),
+                            ("tool_input_size_bytes", number()),
+                            ("tool_result_size_bytes", number()),
+                        ],
+                    ),
+                ]
+            })
+            .collect();
 
-        let parsed = parse(&body, 0).unwrap();
+        let parsed = parse(&export(&records), 0).unwrap();
 
-        let Event::ApiRequest(request) = &parsed.records[0].event else {
-            panic!("{parsed:?}");
-        };
-        assert_eq!(
-            (
-                request.input_tokens,
-                request.output_tokens,
-                request.cost_usd_micros
-            ),
-            (0, 7, 0)
-        );
+        let events: Vec<Event> = parsed
+            .records
+            .into_iter()
+            .map(|record| record.event)
+            .collect();
+        let expected: Vec<Event> = [None, None, None, Some(MOST)]
+            .into_iter()
+            .flat_map(|amount| {
+                let count = amount.unwrap_or(0);
+                [
+                    Event::ApiRequest(ApiRequest {
+                        request_id: None,
+                        model: None,
+                        input_tokens: count,
+                        output_tokens: count,
+                        cache_read_tokens: count,
+                        cache_creation_tokens: count,
+                        cost_usd_micros: count,
+                        duration_ms: amount,
+                    }),
+                    Event::ApiError(ApiError {
+                        request_id: None,
+                        model: None,
+                        error: None,
+                        status_code: None,
+                        attempt: None,
+                        duration_ms: amount,
+                    }),
+                    Event::ToolResult(ToolResult {
+                        tool_use_id: None,
+                        tool_name: "Bash".to_owned(),
+                        success: true,
+                        duration_ms: amount,
+                        error_type: None,
+                        input_size_bytes: amount,
+                        result_size_bytes: amount,
+                    }),
+                ]
+            })
+            .collect();
+        assert_eq!(events, expected);
+        assert_eq!(parsed.dropped, Vec::<String>::new());
     }
 
     #[test]

@@ -536,16 +536,21 @@ pub struct Usage {
     pub cost_usd_micros: u64,
 }
 
+/// Stops at the largest number.
 impl std::ops::Add for Usage {
     type Output = Self;
 
     fn add(self, other: Self) -> Self {
         Self {
-            input_tokens: self.input_tokens + other.input_tokens,
-            output_tokens: self.output_tokens + other.output_tokens,
-            cache_read_tokens: self.cache_read_tokens + other.cache_read_tokens,
-            cache_creation_tokens: self.cache_creation_tokens + other.cache_creation_tokens,
-            cost_usd_micros: self.cost_usd_micros + other.cost_usd_micros,
+            input_tokens: self.input_tokens.saturating_add(other.input_tokens),
+            output_tokens: self.output_tokens.saturating_add(other.output_tokens),
+            cache_read_tokens: self
+                .cache_read_tokens
+                .saturating_add(other.cache_read_tokens),
+            cache_creation_tokens: self
+                .cache_creation_tokens
+                .saturating_add(other.cache_creation_tokens),
+            cost_usd_micros: self.cost_usd_micros.saturating_add(other.cost_usd_micros),
         }
     }
 }

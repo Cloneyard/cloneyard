@@ -116,7 +116,11 @@ fn project_lines(projects: &[ProjectUsage]) -> Vec<String> {
                         by.to_owned(),
                         tokens(usage.input_tokens),
                         tokens(usage.output_tokens),
-                        tokens(usage.cache_read_tokens + usage.cache_creation_tokens),
+                        tokens(
+                            usage
+                                .cache_read_tokens
+                                .saturating_add(usage.cache_creation_tokens),
+                        ),
                         cost(usage.cost_usd_micros),
                     ]
                 }),
@@ -321,6 +325,31 @@ mod tests {
             ]
         );
         assert_eq!(project_lines(&projects[2..]), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_projects_usage_adds_up_to_the_largest_number_at_most() {
+        let most = Usage {
+            cache_read_tokens: u64::MAX,
+            cache_creation_tokens: u64::MAX,
+            ..Usage::default()
+        };
+        let project = ProjectUsage {
+            project: "app".to_owned(),
+            clones: most,
+            handoffs: most,
+            decisions: Usage::default(),
+        };
+
+        assert_eq!(
+            project_lines(&[project]),
+            [
+                "project  used by   in  out              cache     cost",
+                "app      clones     0    0  18446744073709.5M  $0.0000",
+                "app      handoffs   0    0  18446744073709.5M  $0.0000",
+                "app      total      0    0  18446744073709.5M  $0.0000",
+            ]
+        );
     }
 
     #[test]

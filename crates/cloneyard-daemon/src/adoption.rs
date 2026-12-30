@@ -226,6 +226,7 @@ mod tests {
     use crate::node::Node;
     use crate::router::tests::open_node;
     use crate::spool::tests::add_clone_in;
+    use crate::usage::tests::add_out_of_range;
 
     /// Serves `hello` with `protocol` on `socket`, as a holder of that version would.
     fn greet(socket: &Path, protocol: u32) {
@@ -375,6 +376,31 @@ mod tests {
             ]
         );
         assert_eq!(names(&holders), ["CT-0005.sock", "CT-0005.token"]);
+    }
+
+    #[tokio::test]
+    async fn a_start_adopts_and_settles_holders_whatever_the_telemetry_of_their_clones_says() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let runtime_dir = dir.path().join("run");
+        let holders = runtime_dir.join("holders");
+        fs::create_dir_all(&holders).unwrap();
+        for _ in 0..2 {
+            let clone = interactive(&node, &dir, State::Idle).await;
+            add_out_of_range(&node, &clone).await;
+        }
+        greet(&holders.join("CT-0001.sock"), 1);
+        fs::write(holders.join("CT-0002.token"), "t2").unwrap();
+        fs::write(holders.join("CT-0002.exit"), "0\n").unwrap();
+
+        let found = find(&node.store, node.id, &runtime_dir).await.unwrap();
+        let adopted: Vec<Handle> = found.adopted.iter().map(|adopted| adopted.handle).collect();
+        settle(&node.store, node.id, &runtime_dir, &adopted, &[])
+            .await
+            .unwrap();
+
+        assert_eq!(adopted, [Handle::new(1)]);
+        assert_eq!(shown(&node, 2).await, (State::Done, None));
     }
 
     #[tokio::test]
