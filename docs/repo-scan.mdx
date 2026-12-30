@@ -80,12 +80,12 @@ The daemon keeps the last scan of a repo under its [remote](/cloneyard/projects#
 
 ## What a clone reads
 
-At each start of a clone, new or resumed, the daemon writes the last scan of its repo, as `cy repo scan` prints it, to `briefings/scans/<repo id>.txt` in the data directory, and the clone's [briefing](/cloneyard/rules#the-briefing) names the file:
+At each start of a clone, new or resumed, the daemon writes the last scan of its repo, as `cy repo scan` prints it, to `briefings/scans/<repo id>/scan.txt` in the data directory, and the clone's [briefing](/cloneyard/rules#the-briefing) names the file:
 
 ```md
 # Scan
 
-Cloneyard scanned repo web at commit 5c1e2aa on 2026-12-11. Read /home/you/.local/share/cloneyard/briefings/scans/01M9A7XK3D2QWJ5R8T4V6N0B1D.txt for its stack, commands, CI, lines of code, licence, history, docs and agent files.
+Cloneyard scanned repo web at commit 5c1e2aa on 2026-12-11. Read /home/you/.local/share/cloneyard/briefings/scans/01M9A7XK3D2QWJ5R8T4V6N0B1D/scan.txt for its stack, commands, CI, lines of code, licence, history, docs and agent files.
 ```
 
-The clone reads the file when it needs to, without asking for a permission, and can't write it, so the scan doesn't take up its system prompt. A scan made with `cy repo scan` reaches the clones that start after it. A repo without a scan, or whose last scan found no commit, gets neither the file nor the section.
+The clone reads the file when it needs to, without asking for a permission, and can't write it, so the scan doesn't take up its system prompt. A scan made with `cy repo scan` reaches the clones that start after it, and once one has, the running clones of the repo read it from the file too. A repo without a scan, or whose last scan found no commit, gets neither the file nor the section.
