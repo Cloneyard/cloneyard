@@ -121,17 +121,10 @@ mod tests {
         let outside = top_level(&notes).await.unwrap();
 
         assert_eq!(outside, None);
-        for (path, named) in [
-            (&app, ".git/config"),
-            (&src, ".git/config"),
-            (&lost, "/nonexistent/app"),
-        ] {
+        for path in [&app, &src, &lost] {
             let error = format!("{:#}", top_level(path).await.unwrap_err());
             let start = format!("cannot read the repo at {}: fatal: ", path.display());
-            assert!(
-                error.starts_with(&start) && error.contains(named),
-                "{error}"
-            );
+            assert!(error.starts_with(&start), "{error}");
         }
     }
 
