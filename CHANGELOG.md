@@ -73,5 +73,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An interactive clone that waits at one of Claude Code's start-up dialogs is `blocked` instead of `working` ([#86](https://github.com/Cloneyard/cloneyard/issues/86)).
 - An interactive clone no longer stops at the dialog that offers the Claude in Chrome extension: it starts with `--no-chrome` ([#86](https://github.com/Cloneyard/cloneyard/issues/86)).
 - `cy clones` no longer times out on a node with hundreds of clones and tens of thousands of model requests ([#88](https://github.com/Cloneyard/cloneyard/issues/88)).
+- A number out of range in a clone's telemetry no longer makes `cy clones`, `cy clone show`, `cy clone stop`, `cy usage` and `cy usage tools` fail or keeps the daemon from starting ([#90](https://github.com/Cloneyard/cloneyard/issues/90)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
