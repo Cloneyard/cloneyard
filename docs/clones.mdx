@@ -1,6 +1,6 @@
 ---
 title: Clones
-description: Headless and interactive clones, their states, cy attach, messages with cy clone send, cy clone stop, handoffs to the next clone, and daemon restarts.
+description: Headless and interactive clones, their states, cy attach, messages, stopping and removing clones, handoffs to the next clone, and daemon restarts.
 ---
 
 A clone lives for more than one turn: after an answer it waits for its next message, until you stop it. A headless clone runs `claude -p` from a prompt, and an interactive one runs Claude Code's own terminal interface, which you can attach to.
@@ -104,6 +104,29 @@ A message sent to an interactive clone while one of Claude Code's dialogs is up,
 ```text frame="terminal" title="cy clone send CT-0001"
 error: clone CT-0001 is stopped, so it takes no more messages
 ```
+
+## Removing
+
+`cy clone rm` deletes the checkout of a clone that is `stopped` or `done`, with everything else in its directory, and takes the clone off `cy clones`:
+
+```text frame="terminal" title="cy clone rm CT-0001 CT-0002"
+removed CT-0001
+removed CT-0002
+```
+
+A clone with work that is nowhere else is refused:
+
+```text frame="terminal" title="cy clone rm CT-0003"
+error: clone CT-0003 has 1 commit and 1 file that are nowhere else (notes.md); --force removes them too
+```
+
+- Files count when they are changed or new, and a new directory counts as one. Files that git ignores, such as `target/` or a `.env`, are deleted without a word.
+- Commits count on every branch, tag and stash of the checkout, unless the repo has them or the clone pushed them to a remote. A branch that was squash-merged and never pushed still counts.
+- `--force` deletes that work too, and also removes a clone when git can't read its checkout or its repo. It doesn't remove a clone that hasn't ended: stop it first.
+
+A clone that is refused doesn't keep the others named with it from being removed, and the command then exits with 1.
+
+What a removed clone used stays in [`cy usage`](/cloneyard/telemetry#per-project), and so do its [decisions](/cloneyard/decisions) and its [handoff](#handoffs), which the repo's next clone and `--from` still start from, also when it isn't written yet. For every other command the clone is gone, and no other clone gets its handle. Claude Code keeps the session's transcript in the account's directory.
 
 ## Handoffs
 
