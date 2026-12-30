@@ -42,7 +42,7 @@ pub(crate) fn tokens(count: u64) -> String {
             format!("{}.{}k", tenths / 10, tenths % 10)
         }
         _ => {
-            let tenths = (count + 50_000) / 100_000;
+            let tenths = count.saturating_add(50_000) / 100_000;
             format!("{}.{}M", tenths / 10, tenths % 10)
         }
     }
@@ -50,11 +50,11 @@ pub(crate) fn tokens(count: u64) -> String {
 
 /// A cost in millionths of a US dollar, to four places below a dollar and to the cent from one.
 pub(crate) fn cost(micros: u64) -> String {
-    let ten_thousandths = (micros + 50) / 100;
+    let ten_thousandths = micros.saturating_add(50) / 100;
     if ten_thousandths < 10_000 {
         return format!("$0.{ten_thousandths:04}");
     }
-    let cents = (micros + 5_000) / 10_000;
+    let cents = micros.saturating_add(5_000) / 10_000;
     format!("${}.{:02}", cents / 100, cents % 100)
 }
 
@@ -86,14 +86,32 @@ mod tests {
     #[test]
     fn tokens_read_as_a_count_then_thousands_then_millions() {
         let shown = [
-            0, 999, 1000, 34_249, 34_250, 999_949, 999_950, 1_449_999, 12_345_678,
+            0,
+            999,
+            1000,
+            34_249,
+            34_250,
+            999_949,
+            999_950,
+            1_449_999,
+            12_345_678,
+            u64::MAX,
         ]
         .map(tokens);
 
         assert_eq!(
             shown,
             [
-                "0", "999", "1.0k", "34.2k", "34.3k", "999.9k", "1.0M", "1.4M", "12.3M"
+                "0",
+                "999",
+                "1.0k",
+                "34.2k",
+                "34.3k",
+                "999.9k",
+                "1.0M",
+                "1.4M",
+                "12.3M",
+                "18446744073709.5M"
             ]
         );
     }
@@ -101,14 +119,30 @@ mod tests {
     #[test]
     fn a_cost_has_four_places_below_a_dollar_and_cents_from_one() {
         let shown = [
-            0, 49, 6_704, 452_349, 999_949, 999_950, 1_234_567, 12_300_000,
+            0,
+            49,
+            6_704,
+            452_349,
+            999_949,
+            999_950,
+            1_234_567,
+            12_300_000,
+            u64::MAX,
         ]
         .map(cost);
 
         assert_eq!(
             shown,
             [
-                "$0.0000", "$0.0000", "$0.0067", "$0.4523", "$0.9999", "$1.00", "$1.23", "$12.30"
+                "$0.0000",
+                "$0.0000",
+                "$0.0067",
+                "$0.4523",
+                "$0.9999",
+                "$1.00",
+                "$1.23",
+                "$12.30",
+                "$18446744073709.55"
             ]
         );
     }

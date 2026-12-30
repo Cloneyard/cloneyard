@@ -627,3 +627,16 @@ fn usages_add_up_field_by_field() {
     assert_eq!(total, usage(11));
     assert_eq!([].into_iter().sum::<Usage>(), Usage::default());
 }
+
+#[test]
+fn usages_add_up_to_the_largest_number_at_most() {
+    let most = Usage {
+        input_tokens: u64::MAX,
+        output_tokens: u64::MAX,
+        cache_read_tokens: u64::MAX,
+        cache_creation_tokens: u64::MAX,
+        cost_usd_micros: u64::MAX,
+    };
+
+    assert_eq!(most + most, most);
+}

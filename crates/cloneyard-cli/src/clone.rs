@@ -112,7 +112,11 @@ fn usage_cells(usage: &Usage) -> [String; 4] {
         format!("{} out", tokens(usage.output_tokens)),
         format!(
             "{} cache",
-            tokens(usage.cache_read_tokens + usage.cache_creation_tokens)
+            tokens(
+                usage
+                    .cache_read_tokens
+                    .saturating_add(usage.cache_creation_tokens)
+            )
         ),
         cost(usage.cost_usd_micros),
     ]
@@ -455,5 +459,16 @@ mod tests {
             usage_cells(&usage),
             ["2 in", "10 out", "34.2k cache", "$0.0067"]
         );
+    }
+
+    #[test]
+    fn the_cache_tokens_add_up_to_the_largest_number_at_most() {
+        let usage = Usage {
+            cache_read_tokens: u64::MAX,
+            cache_creation_tokens: 1,
+            ..Usage::default()
+        };
+
+        assert_eq!(usage_cells(&usage)[2], "18446744073709.5M cache");
     }
 }

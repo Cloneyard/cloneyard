@@ -6,7 +6,7 @@ use cloneyard_api::clone::Usage;
 use cloneyard_api::usage::{ProjectUsage, ToolUsage};
 use ulid::Ulid;
 
-use crate::clone::usage;
+use crate::clone::{sums, usage};
 use crate::store::Store;
 
 /// One tool call with what the counts need of it.
@@ -52,7 +52,7 @@ impl Store {
         project_id: Option<Ulid>,
     ) -> anyhow::Result<Vec<ProjectUsage>> {
         self.call(move |connection| {
-            let mut statement = connection.prepare(
+            let mut statement = connection.prepare(&format!(
                 "WITH used AS ( \
                      SELECT 'clone' AS kind, clone_id, at, input_tokens, output_tokens, \
                      cache_read_tokens, cache_creation_tokens, cost_usd_micros FROM api_request \
@@ -60,15 +60,14 @@ impl Store {
                      SELECT kind, clone_id, at, input_tokens, output_tokens, \
                      cache_read_tokens, cache_creation_tokens, cost_usd_micros FROM own_turn \
                  ) \
-                 SELECT project.name, used.kind, SUM(used.input_tokens), SUM(used.output_tokens), \
-                 SUM(used.cache_read_tokens), SUM(used.cache_creation_tokens), \
-                 SUM(used.cost_usd_micros) FROM used \
+                 SELECT project.name, used.kind, {} FROM used \
                  JOIN clone ON clone.id = used.clone_id \
                  JOIN project ON project.id = clone.project_id \
                  WHERE clone.node_id = ?1 AND used.at >= ?2 \
                  AND (?3 IS NULL OR project.id = ?3) \
                  GROUP BY project.id, used.kind",
-            )?;
+                sums("used")
+            ))?;
             let sums = statement
                 .query_map(
                     (
@@ -104,7 +103,7 @@ impl Store {
                     "decisions" => &mut used.decisions,
                     _ => bail!("invalid kind {kind:?} of a turn"),
                 };
-                *used = usage(sums)?;
+                *used = usage(sums);
             }
             Ok(projects.into_values().collect())
         })
@@ -116,7 +115,7 @@ impl Store {
     ///
     /// # Errors
     ///
-    /// When the database can't be read or holds a negative result size.
+    /// When the database can't be read.
     pub async fn tool_usage(
         &self,
         node_id: Ulid,
@@ -174,7 +173,7 @@ impl Store {
                     },
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            tally(calls)
+            Ok(tally(calls))
         })
         .await
         .context("cannot count the tool calls")
@@ -182,7 +181,7 @@ impl Store {
 }
 
 /// Counts `calls`, which come in the order they ran within each session.
-fn tally(calls: Vec<Call>) -> anyhow::Result<Vec<ToolUsage>> {
+fn tally(calls: Vec<Call>) -> Vec<ToolUsage> {
     let mut rows: HashMap<Row, Tally> = HashMap::new();
     let mut failed_last: HashMap<(String, Row), bool> = HashMap::new();
     for call in calls {
@@ -201,11 +200,12 @@ fn tally(calls: Vec<Call>) -> anyhow::Result<Vec<ToolUsage>> {
         tally.errors += u64::from(error);
         tally.denials += u64::from(call.denied);
         tally.retries += u64::from(failed_before == Some(true));
-        if let Some(bytes) = call.result_bytes {
-            let bytes =
-                u64::try_from(bytes).with_context(|| format!("invalid result size {bytes}"))?;
+        if let Some(bytes) = call
+            .result_bytes
+            .and_then(|bytes| u64::try_from(bytes).ok())
+        {
             tally.sized += 1;
-            tally.result_bytes += bytes;
+            tally.result_bytes = tally.result_bytes.saturating_add(bytes);
         }
     }
     let mut rows: Vec<(Row, Tally)> = rows.into_iter().collect();
@@ -215,20 +215,19 @@ fn tally(calls: Vec<Call>) -> anyhow::Result<Vec<ToolUsage>> {
             .cmp(&tally.result_bytes)
             .then_with(|| row.cmp(other_row))
     });
-    Ok(rows
-        .into_iter()
+    rows.into_iter()
         .map(|(row, tally)| ToolUsage {
             tool: row.tool,
             command: row.command,
             path: row.path,
             calls: tally.calls,
             average_result_tokens: (tally.sized > 0)
-                .then(|| (tally.result_bytes + 2 * tally.sized) / (4 * tally.sized)),
+                .then(|| tally.result_bytes.saturating_add(2 * tally.sized) / (4 * tally.sized)),
             errors: tally.errors,
             retries: tally.retries,
             denials: tally.denials,
         })
-        .collect())
+        .collect()
 }
 
 /// The program of `command` and its first argument unless that is an option or a path, after leading `NAME=value` words and `cd <dir> &&`.
@@ -292,7 +291,7 @@ mod tests {
     use super::{command_start, in_checkout};
     use crate::clone::tests::{Fixture, add, fixture};
     use crate::hook::tests::event;
-    use crate::store::tests::{new_repo, open, open_at};
+    use crate::store::tests::{new_repo, open, open_at, sql};
     use crate::{
         ApiRequest, HandoffEnd, NewHookEvent, NewTelemetry, SearchEnd, Store, TelemetryEvent,
         ToolDecision, ToolResult,
@@ -648,19 +647,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_negative_result_size_in_the_database_is_named() {
+    async fn result_sizes_out_of_range_in_the_database_stop_at_the_largest_number_or_count_as_none()
+    {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
         let clone = add(&store, &fixture, "s").await;
-        call(&store, &clone, ("s", 0), bash("ls"), Ran(Some(-5))).await;
+        for (offset, command, bytes) in [
+            (0, "make", i64::MAX),
+            (10, "make", i64::MAX),
+            (20, "make", i64::MAX),
+            (30, "ls", -5),
+        ] {
+            call(
+                &store,
+                &clone,
+                ("s", offset),
+                bash(command),
+                Ran(Some(bytes)),
+            )
+            .await;
+        }
 
-        let error = store.tool_usage(fixture.node, T, None).await.unwrap_err();
+        let counted = store.tool_usage(fixture.node, T, None).await.unwrap();
 
         assert_eq!(
-            format!("{error:#}"),
-            "cannot count the tool calls: invalid result size -5: number too small to fit in target type"
+            counted,
+            [
+                row(
+                    ("Bash", Some("make"), None),
+                    3,
+                    Some(u64::MAX / 12),
+                    [0, 0, 0]
+                ),
+                row(("Bash", Some("ls"), None), 1, None, [0, 0, 0]),
+            ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_projects_sums_out_of_range_stop_at_the_largest_number_or_count_as_none() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let clone = add(&store, &fixture, "s").await;
+        for count in [1, 2] {
+            request(&store, &clone, T, count).await;
+        }
+        sql(&dir)
+            .execute(
+                "UPDATE api_request SET input_tokens = ?1, output_tokens = -5",
+                [i64::MAX],
+            )
+            .unwrap();
+
+        let projects = store.project_usage(fixture.node, T, None).await.unwrap();
+
+        let clones = Usage {
+            input_tokens: i64::MAX.unsigned_abs(),
+            output_tokens: 0,
+            ..used(3)
+        };
+        assert_eq!(projects[0].clones, clones);
     }
 
     #[test]

@@ -47,18 +47,100 @@ async fn project_id(
 }
 
 #[cfg(test)]
-mod tests {
-    use cloneyard_api::clone::Usage;
+pub(crate) mod tests {
+    use cloneyard_api::clone::{Clone, HandleParams, List, Show, State, Stop, Usage};
     use cloneyard_api::usage::{
         ProjectUsage, Projects, ProjectsError, ProjectsParams, ProjectsResult, Tools, ToolsError,
         ToolsParams, ToolsResult,
     };
     use cloneyard_rpc::ClientError;
-    use cloneyard_store::HandoffEnd;
+    use cloneyard_store::{ApiRequest, HandoffEnd, NewTelemetry, TelemetryEvent, ToolResult};
     use tempfile::TempDir;
 
     use crate::handoff::tests::end_session;
+    use crate::node::Node;
     use crate::router::tests::{connect, new_repo, open_node};
+    use crate::spool::tests::add_clone;
+
+    /// Adds telemetry of `clone` as a database from before the receiver's limit can hold it: requests in three sessions whose tokens overflow every sum, and a tool result of a negative size.
+    pub(crate) async fn add_out_of_range(node: &Node, clone: &Clone) {
+        let first = &clone.sessions[0].provider_id;
+        let requests = (0..6).map(|number| NewTelemetry {
+            session: format!("{first}{}", ["", "-2", "-3"][number / 2]),
+            at: 1,
+            event: TelemetryEvent::ApiRequest(ApiRequest {
+                request_id: None,
+                model: None,
+                input_tokens: i64::MAX,
+                output_tokens: i64::MAX,
+                cache_read_tokens: i64::MAX,
+                cache_creation_tokens: i64::MAX,
+                cost_usd_micros: i64::MAX,
+                duration_ms: None,
+            }),
+        });
+        let result = NewTelemetry {
+            session: first.clone(),
+            at: 1,
+            event: TelemetryEvent::ToolResult(ToolResult {
+                tool_use_id: None,
+                tool_name: "Bash".to_owned(),
+                success: true,
+                duration_ms: None,
+                error_type: None,
+                input_size_bytes: None,
+                result_size_bytes: Some(-1),
+            }),
+        };
+        let records = requests.chain([result]).collect();
+        let refused = node.store.add_telemetry(clone.id, records).await.unwrap();
+        assert_eq!(refused, []);
+    }
+
+    #[tokio::test]
+    async fn the_clones_and_the_usage_answer_whatever_numbers_the_database_holds() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, _) = add_clone(&node, dir.path(), "s1").await;
+        add_out_of_range(&node, &clone).await;
+        let mut client = connect(node);
+        let handle = HandleParams {
+            handle: clone.handle,
+        };
+
+        let listed = client.request::<List>(()).await.unwrap().clones;
+        let shown = client.request::<Show>(handle.clone()).await.unwrap();
+        let projects = client
+            .request::<Projects>(ProjectsParams {
+                since: 0,
+                project: None,
+            })
+            .await
+            .unwrap()
+            .projects;
+        let tools = client
+            .request::<Tools>(ToolsParams {
+                since: 0,
+                project: None,
+            })
+            .await
+            .unwrap()
+            .tools;
+        let stopped = client.request::<Stop>(handle).await.unwrap();
+
+        let all = |tokens| Usage {
+            input_tokens: tokens,
+            output_tokens: tokens,
+            cache_read_tokens: tokens,
+            cache_creation_tokens: tokens,
+            cost_usd_micros: tokens,
+        };
+        assert_eq!(shown.usage, all(u64::MAX));
+        assert_eq!(listed, [shown]);
+        assert_eq!(projects[0].clones, all(i64::MAX.unsigned_abs()));
+        assert_eq!((tools[0].calls, tools[0].average_result_tokens), (1, None));
+        assert_eq!(stopped.state, State::Stopped);
+    }
 
     #[tokio::test]
     async fn projects_counts_a_failed_handoff_and_names_a_project_it_does_not_know() {
