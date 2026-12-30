@@ -20,7 +20,7 @@ const TERMINAL: &[&str] = &[
     "WT_SESSION",
 ];
 
-/// `claude` for the account in `dir`, on `session` with `settings` and the system prompt that `briefing` appends, with `prompt`, when there is one, as its first message; on a 256-colour terminal of its own, and in the account's own permission mode.
+/// `claude` for the account in `dir`, on `session` with `settings` and the system prompt that `briefing` appends, with `prompt`, when there is one, as its first message; on a 256-colour terminal of its own, without Claude in Chrome and in the account's own permission mode.
 #[must_use]
 pub fn command(
     dir: &Path,
@@ -34,7 +34,8 @@ pub fn command(
         Session::New(id) => claude.arg("--session-id").arg(id.to_string()),
         Session::Resume(id) => claude.args(["--resume", id]),
     };
-    claude.args(["--settings", settings]);
+    // Without `--no-chrome` it may stop at a dialog that offers the browser extension.
+    claude.args(["--no-chrome", "--settings", settings]);
     claude.arg("--append-system-prompt-file").arg(briefing);
     if let Some(prompt) = prompt {
         // A prompt that starts with `-` would be read as an option.
@@ -87,6 +88,7 @@ mod tests {
             [
                 "--session-id",
                 &session,
+                "--no-chrome",
                 "--settings",
                 r#"{"hooks":{}}"#,
                 "--append-system-prompt-file",
@@ -100,6 +102,7 @@ mod tests {
             [
                 "--session-id",
                 &session,
+                "--no-chrome",
                 "--settings",
                 r#"{"hooks":{}}"#,
                 "--append-system-prompt-file",
@@ -118,6 +121,7 @@ mod tests {
             [
                 "--resume",
                 "2f6c",
+                "--no-chrome",
                 "--settings",
                 r#"{"hooks":{}}"#,
                 "--append-system-prompt-file",
@@ -131,6 +135,7 @@ mod tests {
             [
                 "--resume",
                 "2f6c",
+                "--no-chrome",
                 "--settings",
                 r#"{"hooks":{}}"#,
                 "--append-system-prompt-file",

@@ -2701,7 +2701,7 @@ fn an_interactive_clone_runs_claude_on_its_session_in_its_trusted_checkout_and_s
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
-            "--session-id\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
+            "--session-id\n{session}\n--no-chrome\n--settings\n{}\n--append-system-prompt-file\n{}\n",
             settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
@@ -3152,7 +3152,7 @@ fn clone_send_to_an_interactive_clone_whose_claude_ended_between_its_turns_resum
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
-            "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n--\nAgain\n",
+            "--resume\n{session}\n--no-chrome\n--settings\n{}\n--append-system-prompt-file\n{}\n--\nAgain\n",
             settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
@@ -3359,7 +3359,7 @@ fn cy_attach_starts_a_clone_without_a_process_on_its_session_and_says_when_it_en
     assert_eq!(
         recorded(&node, &session, "args"),
         format!(
-            "--resume\n{session}\n--settings\n{}\n--append-system-prompt-file\n{}\n",
+            "--resume\n{session}\n--no-chrome\n--settings\n{}\n--append-system-prompt-file\n{}\n",
             settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
