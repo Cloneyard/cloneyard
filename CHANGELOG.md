@@ -79,5 +79,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A number out of range in a clone's telemetry no longer makes `cy clones`, `cy clone show`, `cy clone stop`, `cy usage` and `cy usage tools` fail or keeps the daemon from starting ([#90](https://github.com/Cloneyard/cloneyard/issues/90)).
 - `cy repo scan` of a URL and `cy rules edit` keep their files in the data directory instead of `/tmp`, where every clone may write, and the next start of the daemon removes what a killed `cy` left there ([#91](https://github.com/Cloneyard/cloneyard/issues/91)).
 - `cy rules edit` no longer leaves its file behind when Ctrl+C ends the editor ([#91](https://github.com/Cloneyard/cloneyard/issues/91)).
+- `cy project add`, `cy repo add` and `cy repo scan` of a repo that git can't read print git's message, and no longer say that the path is not in a git working tree ([#100](https://github.com/Cloneyard/cloneyard/issues/100)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
