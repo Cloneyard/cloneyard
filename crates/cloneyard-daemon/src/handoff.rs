@@ -201,7 +201,7 @@ async fn write(
     clone: &Clone,
     due: &DueHandoff,
 ) -> Result<(HandoffEnd, Usage), String> {
-    let turn = Turn::over(clone)?;
+    let turn = Turn::over(node, clone)?;
     let Some(log) = turn.log(&due.events) else {
         return Ok((HandoffEnd::Skipped, Usage::default()));
     };
@@ -343,7 +343,9 @@ pub(crate) mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use cloneyard_api::clone::{Handle, HandleParams, Handoff, HandoffError, RunError, Usage};
+    use cloneyard_api::clone::{
+        Clone, Handle, HandleParams, Handoff, HandoffError, RunError, Usage,
+    };
     use cloneyard_api::handoff::State;
     use cloneyard_api::project::Project;
     use cloneyard_rpc::ClientError;
@@ -520,13 +522,20 @@ pub(crate) mod tests {
         );
     }
 
-    /// Ends session `session` of a new clone, in which the user wrote `prompt` when there is one, and gives the clone's directory.
+    /// Puts a file where the turns run, so none can start, and gives its path.
+    pub(crate) fn no_turns(dir: &TempDir) -> PathBuf {
+        let turns = paths::turns(dir.path());
+        fs::write(&turns, "").unwrap();
+        turns
+    }
+
+    /// Ends session `session` of a new clone, in which the user wrote `prompt` when there is one, and gives the clone.
     pub(crate) async fn end_session(
         node: &Node,
         dir: &TempDir,
         session: &str,
         prompt: Option<&str>,
-    ) -> PathBuf {
+    ) -> Clone {
         let (clone, clone_dir) = add_clone(node, dir.path(), session).await;
         let spool = node.spools.watch(clone.id, &clone_dir).unwrap();
         if let Some(prompt) = prompt {
@@ -536,7 +545,7 @@ pub(crate) mod tests {
         let payload = json!({"session_id": session}).to_string();
         spool::write(&spool, "SessionEnd", payload.as_bytes()).unwrap();
         node.spools.unwatch(&node.store, clone.id).await;
-        clone_dir
+        clone
     }
 
     /// The state and the reason of each handoff, by the handle of its clone.
@@ -590,8 +599,8 @@ pub(crate) mod tests {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         end_session(&node, &dir, "s1", None).await;
-        let clone_dir = end_session(&node, &dir, "s2", Some("Add the export.")).await;
-        fs::remove_dir_all(&clone_dir).unwrap();
+        end_session(&node, &dir, "s2", Some("Add the export.")).await;
+        let turns = no_turns(&dir);
 
         let mut written = Vec::new();
         for _ in 0..3 {
@@ -606,8 +615,8 @@ pub(crate) mod tests {
                 (
                     "failed".to_owned(),
                     Some(format!(
-                        "cannot resolve {}: No such file or directory (os error 2)",
-                        clone_dir.display()
+                        "cannot create {}: File exists (os error 17)",
+                        turns.display()
                     ))
                 ),
             ]
@@ -715,8 +724,8 @@ pub(crate) mod tests {
     async fn a_failed_handoff_is_written_again_for_the_clone_that_asks_for_it() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
-        let clone_dir = end_session(&node, &dir, "s1", Some("Add the export.")).await;
-        fs::remove_dir_all(clone_dir).unwrap();
+        end_session(&node, &dir, "s1", Some("Add the export.")).await;
+        no_turns(&dir);
         write_newest(&node).await.unwrap();
         let (state, first_reason) = states(&dir).remove(0);
         let app = project(&node, "app").await;

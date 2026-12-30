@@ -90,11 +90,7 @@ pub(crate) async fn run(
     };
     let id = Ulid::generate();
     let _exclusive = node.processes.exclusive(id).await;
-    let checkout = node
-        .data_dir
-        .join("clones")
-        .join(id.to_string())
-        .join("checkout");
+    let checkout = paths::clone(&node.data_dir, id).join("checkout");
     let checkout = checkout
         .to_str()
         .with_context(|| format!("{} is not valid UTF-8", checkout.display()))?

@@ -1,6 +1,7 @@
 //! The turns that Cloneyard runs itself over what a clone did: `claude` answers once in JSON, on the clone's account.
 
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::os::unix::fs::DirBuilderExt as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
@@ -15,7 +16,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use crate::node::Node;
-use crate::{clone, process, sandbox};
+use crate::{clone, paths, process, sandbox};
 
 /// How long a turn may take.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -31,22 +32,19 @@ pub(crate) struct Answer {
 /// A turn over the hook events of a clone.
 pub(crate) struct Turn<'a> {
     clone: &'a Clone,
-    clone_dir: &'a Path,
-    /// `clone_dir` without symlinks, as Claude Code knows a folder by what `getcwd` gives it.
+    /// The clone's directory without symlinks, as Claude Code knows a folder by what `getcwd` gives it.
     folder: String,
     checkout: String,
 }
 
 impl<'a> Turn<'a> {
-    pub(crate) fn over(clone: &'a Clone) -> Result<Self, String> {
-        let clone_dir = Path::new(&clone.checkout)
-            .parent()
-            .ok_or_else(|| format!("{} has no parent", clone.checkout))?;
-        let folder = fs::canonicalize(clone_dir)
-            .map_err(|error| format!("cannot resolve {}: {error}", clone_dir.display()))?;
+    pub(crate) fn over(node: &Node, clone: &'a Clone) -> Result<Self, String> {
+        let clones = paths::clones(&node.data_dir);
+        let folder = fs::canonicalize(&clones)
+            .map_err(|error| format!("cannot resolve {}: {error}", clones.display()))?
+            .join(clone.id.to_string());
         Ok(Self {
             clone,
-            clone_dir,
             checkout: folder.join("checkout").to_string_lossy().into_owned(),
             folder: folder.to_string_lossy().into_owned(),
         })
@@ -57,7 +55,7 @@ impl<'a> Turn<'a> {
         digest(pairs(events), &self.checkout)
     }
 
-    /// What `claude` answers to `input`, in the clone's directory and in its sandbox when it has one.
+    /// What `claude` answers to `input`, in a sandbox like the clone's when that has one.
     pub(crate) async fn ask(&self, node: &Node, system: &str, schema: &str, input: &str) -> Answer {
         match self.result(node, system, schema, input).await {
             Ok(answer::Answer { output, usage }) => Answer {
@@ -86,10 +84,17 @@ impl<'a> Turn<'a> {
     ) -> Result<answer::Answer, String> {
         let account_dir = clone::account_dir(node, self.clone).await?;
         let account_dir = Path::new(&account_dir);
+        // Not the clone's directory, as a removed clone has none.
+        let dir = paths::turns(&node.data_dir);
+        DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)
+            .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         let mut claude = answer::command(account_dir, system, schema);
-        claude.current_dir(self.clone_dir);
+        claude.current_dir(&dir);
         if !self.clone.unsandboxed {
-            claude = sandbox::enter(node, self.clone_dir, account_dir, &[], claude).await?;
+            claude = sandbox::enter(node, &dir, account_dir, &[], claude).await?;
         }
         ask(claude, input, LIMIT).await
     }

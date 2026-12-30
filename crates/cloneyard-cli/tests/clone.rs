@@ -2000,7 +2000,7 @@ fn clone_show_prints_why_a_handoff_failed_without_control_characters() {
 }
 
 #[test]
-fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its_directory_and_sandbox()
+fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_apart_from_it_and_sandboxed()
  {
     let (node, _repo, _daemon) = node_with_project_and_account();
     fake_that_hands_off(&node);
@@ -2008,15 +2008,20 @@ fn a_stopped_clone_is_handed_off_by_a_turn_over_its_events_on_its_account_in_its
 
     stop_when_idle(&node, "CT-0001");
 
-    let checkout = PathBuf::from(field(&show(&node, "CT-0001"), "checkout"));
-    let clone_dir = checkout.parent().unwrap().to_str().unwrap();
     let turn = |name| recorded(&node, "handoff", name);
     assert_eq!(
         turn("input"),
         "<session>\nUser: Say pong\nAssistant: pong\n</session>\n\nWrite the handoff of this session."
     );
     assert!(turn("args").starts_with("-p\n--model\nhaiku\n"));
-    assert_eq!(turn("cwd").trim_end(), clone_dir);
+    assert_eq!(
+        turn("cwd").trim_end(),
+        node.home
+            .path()
+            .join("data/cloneyard/turns")
+            .to_str()
+            .unwrap()
+    );
     let denied = turn("read-error");
     assert!(denied.contains("Permission denied"), "{denied}");
     let env = turn("env");
