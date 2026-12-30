@@ -283,6 +283,7 @@ mod tests {
     use std::sync::atomic::{AtomicI64, Ordering};
 
     use cloneyard_api::clone::{Clone, State, Usage};
+    use cloneyard_api::handoff;
     use cloneyard_api::usage::{ProjectUsage, ToolUsage};
     use tempfile::TempDir;
     use ulid::Ulid;
@@ -293,8 +294,8 @@ mod tests {
     use crate::hook::tests::event;
     use crate::store::tests::{new_repo, open, open_at, sql};
     use crate::{
-        ApiRequest, HandoffEnd, NewHookEvent, NewTelemetry, SearchEnd, Store, TelemetryEvent,
-        ToolDecision, ToolResult,
+        ApiRequest, HandoffEnd, HandoffsOf, NewHookEvent, NewTelemetry, Proposal, SearchEnd, Store,
+        TelemetryEvent, ToolDecision, ToolResult,
     };
 
     const T: i64 = 1_764_000_000_000;
@@ -644,6 +645,52 @@ mod tests {
         }
 
         assert_eq!(counted, [used(33), used(30)]);
+    }
+
+    #[tokio::test]
+    async fn a_removed_clone_keeps_its_usage_its_handoff_and_its_decisions() {
+        let dir = TempDir::new().unwrap();
+        let store = open_at(&dir, &Arc::new(AtomicI64::new(T))).await;
+        let app = fixture(&store).await;
+        let clone = add(&store, &app, "s1").await;
+        request(&store, &clone, T, 10).await;
+        call(&store, &clone, ("s1", 0), bash("cargo test"), Ran(Some(20))).await;
+        fail_to_hand_off(&store, app.node, &clone, 200).await;
+        store
+            .propose_decision(Proposal {
+                clone_id: clone.id,
+                file: "1-decision.json".to_owned(),
+                at: T,
+                text: "Lists page by offset.".to_owned(),
+                repo: None,
+                supersedes: None,
+            })
+            .await
+            .unwrap()
+            .unwrap();
+        store
+            .set_clone_state(clone.id, State::Done, None)
+            .await
+            .unwrap();
+        let kept = async || {
+            (
+                store.project_usage(app.node, T, None).await.unwrap(),
+                store.tool_usage(app.node, T, None).await.unwrap(),
+                store
+                    .last_handoff(HandoffsOf::Clone(clone.id), &[handoff::State::Failed])
+                    .await
+                    .unwrap(),
+                store.decisions(app.node, None, true).await.unwrap(),
+            )
+        };
+        let before = kept().await;
+
+        store.remove_clone(clone.id).await.unwrap().unwrap();
+
+        assert_eq!((before.0.len(), before.1.len()), (1, 1));
+        assert!(before.2.is_some());
+        assert_eq!(before.3.as_ref().unwrap().decisions.len(), 1);
+        assert_eq!(kept().await, before);
     }
 
     #[tokio::test]

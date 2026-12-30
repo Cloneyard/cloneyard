@@ -237,18 +237,70 @@ impl Store {
         .with_context(|| format!("cannot add a session to clone {clone_id}"))
     }
 
-    /// The clones of node `node_id`, sorted by handle.
+    /// Marks clone `id` as removed when it has ended, so that `clones` and `clone_by_handle` leave it out, and gives the state it is in when it hasn't.
+    ///
+    /// # Errors
+    ///
+    /// When there is no such clone, or the database can't be read or written.
+    pub async fn remove_clone(&self, id: Ulid) -> anyhow::Result<Result<(), State>> {
+        self.write(move |changes| {
+            let state: Option<String> = changes
+                .query_row(
+                    "SELECT state FROM clone WHERE id = ?1",
+                    [id.to_string()],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let state = state_of(&state.with_context(|| format!("no clone {id}"))?)?;
+            if !state.ended() {
+                return Ok(Err(state));
+            }
+            let now = changes.now();
+            changes.update(
+                Entity::Clone,
+                &[("id", json!(id)), ("removed_at", json!(now))],
+            )?;
+            Ok(Ok(()))
+        })
+        .await
+        .with_context(|| format!("cannot remove clone {id}"))
+    }
+
+    /// The ids of the removed clones of node `node_id`.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or holds an invalid id.
+    pub async fn removed_clones(&self, node_id: Ulid) -> anyhow::Result<Vec<Ulid>> {
+        self.call(move |connection| {
+            let mut statement = connection.prepare(
+                "SELECT id FROM clone WHERE node_id = ?1 AND removed_at IS NOT NULL ORDER BY handle",
+            )?;
+            let ids = statement.query_map([node_id.to_string()], |row| row.get::<_, String>(0))?;
+            ids.map(|id| ulid(&id?)).collect()
+        })
+        .await
+        .context("cannot list the removed clones")
+    }
+
+    /// The clones of node `node_id` that aren't removed, sorted by handle.
     ///
     /// # Errors
     ///
     /// When the database can't be read or holds an invalid value.
     pub async fn clones(&self, node_id: Ulid) -> anyhow::Result<Vec<Clone>> {
-        self.call(move |connection| read(connection, "clone.node_id = ?1", [node_id.to_string()]))
-            .await
-            .context("cannot list the clones")
+        self.call(move |connection| {
+            read(
+                connection,
+                "clone.node_id = ?1 AND clone.removed_at IS NULL",
+                [node_id.to_string()],
+            )
+        })
+        .await
+        .context("cannot list the clones")
     }
 
-    /// The clone of node `node_id` with `handle`, or `None` when it has none.
+    /// The clone of node `node_id` with `handle`, or `None` when it has none or the clone is removed.
     ///
     /// # Errors
     ///
@@ -258,10 +310,33 @@ impl Store {
         node_id: Ulid,
         handle: Handle,
     ) -> anyhow::Result<Option<Clone>> {
+        self.with_handle(node_id, handle, " AND clone.removed_at IS NULL")
+            .await
+    }
+
+    /// The clone of node `node_id` with `handle`, also when it is removed, or `None` when the node never had it: for what outlives the clone's files, such as its handoff.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read or holds an invalid value.
+    pub async fn clone_or_removed(
+        &self,
+        node_id: Ulid,
+        handle: Handle,
+    ) -> anyhow::Result<Option<Clone>> {
+        self.with_handle(node_id, handle, "").await
+    }
+
+    async fn with_handle(
+        &self,
+        node_id: Ulid,
+        handle: Handle,
+        condition: &'static str,
+    ) -> anyhow::Result<Option<Clone>> {
         self.call(move |connection| {
             read(
                 connection,
-                "clone.node_id = ?1 AND clone.handle = ?2",
+                &format!("clone.node_id = ?1 AND clone.handle = ?2{condition}"),
                 (node_id.to_string(), handle.number()),
             )
         })
@@ -970,6 +1045,104 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(found, None);
+    }
+
+    #[tokio::test]
+    async fn a_removed_clone_is_found_only_when_asked_for_and_its_handle_is_not_given_out_again() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let kept = add(&store, &fixture, "s1").await;
+        let removed = add(&store, &fixture, "s2").await;
+        store
+            .set_clone_state(removed.id, State::Done, None)
+            .await
+            .unwrap();
+
+        store.remove_clone(removed.id).await.unwrap().unwrap();
+
+        let next = add(&store, &fixture, "s3").await;
+        let by_handle = store.clone_by_handle(fixture.node, removed.handle).await;
+        let asked_for = store.clone_or_removed(fixture.node, removed.handle).await;
+        let elsewhere = store.removed_clones(Ulid::generate()).await.unwrap();
+        assert_eq!(next.handle, Handle::new(3));
+        assert_eq!(store.clones(fixture.node).await.unwrap(), [kept, next]);
+        assert_eq!(by_handle.unwrap(), None);
+        assert_eq!(
+            asked_for.unwrap(),
+            Some(Clone {
+                state: State::Done,
+                ..removed.clone()
+            })
+        );
+        assert_eq!(
+            (store.removed_clones(fixture.node).await.unwrap(), elsewhere),
+            (vec![removed.id], Vec::new())
+        );
+    }
+
+    #[tokio::test]
+    async fn only_an_ended_clone_is_removed_and_any_other_gives_its_state() {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let fixture = fixture(&store).await;
+        let mut removed = Vec::new();
+        for (session, state) in [
+            ("a", State::Working),
+            ("b", State::Blocked),
+            ("c", State::Idle),
+            ("d", State::Error),
+            ("e", State::Done),
+            ("f", State::Stopped),
+        ] {
+            let clone = add(&store, &fixture, session).await;
+            store.set_clone_state(clone.id, state, None).await.unwrap();
+            removed.push(store.remove_clone(clone.id).await.unwrap());
+        }
+
+        let unknown = Ulid::generate();
+        let error = store.remove_clone(unknown).await.unwrap_err();
+
+        assert_eq!(
+            removed,
+            [
+                Err(State::Working),
+                Err(State::Blocked),
+                Err(State::Idle),
+                Err(State::Error),
+                Ok(()),
+                Ok(()),
+            ]
+        );
+        assert_eq!(store.clones(fixture.node).await.unwrap().len(), 4);
+        assert_eq!(
+            format!("{error:#}"),
+            format!("cannot remove clone {unknown}: no clone {unknown}")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removal_logs_the_time_it_happened_and_no_delete() {
+        let dir = TempDir::new().unwrap();
+        let store = open_at(&dir, &Arc::new(AtomicI64::new(NOW))).await;
+        let fixture = fixture(&store).await;
+        let clone = add(&store, &fixture, "2f6c").await;
+        store
+            .set_clone_state(clone.id, State::Stopped, None)
+            .await
+            .unwrap();
+
+        store.remove_clone(clone.id).await.unwrap().unwrap();
+
+        let last = change_log(&dir).pop().unwrap();
+        assert_eq!(
+            (last.entity.as_str(), last.op.as_str(), last.fields),
+            (
+                "clone",
+                "upsert",
+                json!({"id": clone.id, "removed_at": NOW})
+            )
+        );
     }
 
     #[tokio::test]
