@@ -63,8 +63,8 @@ const DEVICES: &[&str] = &[
 /// How the daemon starts its clones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sandboxing {
-    /// In the sandbox.
-    On,
+    /// In the sandbox, where they also open the `devices` that `node.toml` names.
+    On { devices: Vec<PathBuf> },
     /// Without it, as `node.toml` says `unsandboxed = true`.
     Off,
     /// Not at all, as the kernel has no Landlock and `node.toml`, at `config_file`, doesn't say `unsandboxed = true`.
@@ -72,13 +72,13 @@ pub enum Sandboxing {
 }
 
 impl Sandboxing {
-    /// `Off` when `unsandboxed`, otherwise `On` on a kernel with Landlock and `Unavailable` on one without.
+    /// `Off` when `unsandboxed`, otherwise `On` with `devices` on a kernel with Landlock and `Unavailable` on one without.
     #[must_use]
-    pub fn new(unsandboxed: bool, config_file: &Path) -> Self {
+    pub fn new(unsandboxed: bool, devices: Vec<PathBuf>, config_file: &Path) -> Self {
         if unsandboxed {
             Self::Off
         } else if cloneyard_sandbox::supported() {
-            Self::On
+            Self::On { devices }
         } else {
             Self::Unavailable {
                 config_file: config_file.to_owned(),
@@ -144,7 +144,7 @@ struct Paths {
     writable: Vec<PathBuf>,
 }
 
-/// A clone can't read what is [`hidden`], apart from its own directory, its account's, the daemon's binary and what is at the paths in `read`, and it writes only in its own directory, its account's, the caches, `/tmp` and [`DEVICES`].
+/// A clone can't read what is [`hidden`], apart from its own directory, its account's, the daemon's binary and what is at the paths in `read`, and it writes only in its own directory, its account's, the caches, `/tmp`, [`DEVICES`] and the devices that `node.toml` names.
 async fn paths(
     node: &Node,
     home: Option<&Path>,
@@ -162,6 +162,9 @@ async fn paths(
         PathBuf::from("/tmp"),
     ];
     writable.extend(DEVICES.iter().map(PathBuf::from));
+    if let Sandboxing::On { devices } = &node.sandboxing {
+        writable.extend_from_slice(devices);
+    }
     Ok(Paths {
         hidden: hidden(node, home).await?,
         visible,

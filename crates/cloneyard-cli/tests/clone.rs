@@ -1598,6 +1598,63 @@ echo shared > "/dev/shm/$session" && mv "/dev/shm/$session" "$out/shm"
     assert_eq!(recorded(&node, &session, "shm"), "shared\n");
 }
 
+/// A project and an account on a node whose `node.toml` gives the sandbox `devices`, a TOML array.
+fn node_with_devices(devices: &str) -> (Node, Daemon) {
+    let node = Node::new();
+    fake_claude(&node, LOG_IN);
+    fs::write(
+        node.home.path().join("config/cloneyard/node.toml"),
+        format!("{NODE_TOML}[sandbox]\ndevices = {devices}\n"),
+    )
+    .unwrap();
+    let repo = repo_with_commit(&node.home.path().join("app"));
+    let daemon = start_daemon(&node);
+    stdout_of_success(&project_add(&node, &repo));
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    (node, daemon)
+}
+
+#[test]
+fn a_clone_opens_the_devices_in_node_toml_too() {
+    let (node, _daemon) = node_with_devices(r#"["/dev/ptmx", "/dev/pts"]"#);
+    let (_pty, pts) = pty_process::blocking::open().unwrap();
+    let terminal = ttyname(&pts, Vec::new()).unwrap().into_string().unwrap();
+    fake_headless(
+        &node,
+        &format!("{RECORD}\n{TRY}\ntry /dev/null\ntry /dev/ptmx\ntry {terminal}\n{ANSWER}"),
+    );
+
+    stdout_of_success(&run(&node, "Open a terminal"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(
+        recorded(&node, &session, "devices"),
+        format!("/dev/null: ok\n/dev/ptmx: ok\n{terminal}: ok\n")
+    );
+}
+
+#[test]
+fn a_clone_is_error_with_the_name_of_a_device_in_node_toml_that_is_missing() {
+    let (node, _daemon) = node_with_devices(r#"["/dev/cloneyard-missing"]"#);
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
+    );
+
+    assert_eq!(
+        field(&show(&node, "CT-0001"), "reason"),
+        "claude ended without a result (exit status: 1): \
+         error: cannot open /dev/cloneyard-missing: No such file or directory (os error 2)"
+    );
+}
+
 #[test]
 fn with_unsandboxed_in_node_toml_a_clone_runs_in_its_trusted_checkout_without_the_sandbox_and_clones_says_so()
  {

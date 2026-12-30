@@ -18,9 +18,9 @@ pub fn run() -> anyhow::Result<()> {
     let config_file = paths::config_file()?;
     let config = Config::load(&config_file)?;
     init_logging(&config.log)?;
-    let sandboxing = Sandboxing::new(config.unsandboxed, &config_file);
+    let sandboxing = Sandboxing::new(config.unsandboxed, config.sandbox.devices, &config_file);
     match &sandboxing {
-        Sandboxing::On => {}
+        Sandboxing::On { .. } => {}
         Sandboxing::Off => tracing::warn!(
             "clones run without the sandbox, as {} says unsandboxed = true",
             config_file.display()

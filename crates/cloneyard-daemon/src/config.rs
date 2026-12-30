@@ -1,6 +1,6 @@
 use std::error::Error as _;
 use std::iter;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 use std::{fs, io};
 
 use anyhow::Context as _;
@@ -13,8 +13,33 @@ use tracing_subscriber::EnvFilter;
 pub struct Config {
     /// Runs clones without the sandbox, also on a kernel without Landlock, where they don't start otherwise.
     pub unsandboxed: bool,
+    pub sandbox: Sandbox,
     pub log: Log,
     pub telemetry: Telemetry,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Sandbox {
+    /// Paths in `/dev` that clones open besides the ones they always do, such as `/dev/kvm`.
+    #[serde(deserialize_with = "devices")]
+    pub devices: Vec<PathBuf>,
+}
+
+fn devices<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+    let devices = Vec::<PathBuf>::deserialize(deserializer)?;
+    for device in &devices {
+        let inside = device
+            .strip_prefix("/dev")
+            .is_ok_and(|rest| rest != Path::new(""));
+        if !inside || device.components().any(|part| part == Component::ParentDir) {
+            return Err(serde::de::Error::custom(format!(
+                "{} is not a path in /dev",
+                device.display()
+            )));
+        }
+    }
+    Ok(devices)
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -88,6 +113,7 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use std::fs;
+    use std::path::{Path, PathBuf};
 
     use tempfile::TempDir;
 
@@ -132,6 +158,28 @@ mod tests {
     fn reads_unsandboxed_and_leaves_it_off_by_default() {
         assert!(load("unsandboxed = true\n").unwrap().unsandboxed);
         assert!(!Config::default().unsandboxed);
+    }
+
+    #[test]
+    fn reads_the_devices_of_the_sandbox_and_adds_none_by_default() {
+        let config = load("[sandbox]\ndevices = [\"/dev/kvm\", \"/dev/dri\"]\n").unwrap();
+        assert_eq!(
+            config.sandbox.devices,
+            [Path::new("/dev/kvm"), Path::new("/dev/dri")]
+        );
+        assert_eq!(Config::default().sandbox.devices, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn rejects_a_device_outside_dev_and_all_of_dev() {
+        for path in ["/home/me/.ssh", "/dev", "/dev/", "/dev/../etc", "kvm"] {
+            let error = error_of(&format!("[sandbox]\ndevices = [\"{path}\"]\n"));
+            assert!(error.contains("line 2"), "{error}");
+            assert!(
+                error.contains(&format!("{path} is not a path in /dev")),
+                "{error}"
+            );
+        }
     }
 
     #[test]

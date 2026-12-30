@@ -14,6 +14,10 @@ use tokio::net::{TcpStream, UnixStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
+const SANDBOXED: Sandboxing = Sandboxing::On {
+    devices: Vec::new(),
+};
+
 struct Dirs {
     temp: TempDir,
     runtime: PathBuf,
@@ -41,7 +45,7 @@ struct Running {
 }
 
 async fn start(dirs: &Dirs) -> Running {
-    let daemon = Daemon::bind(&dirs.runtime, &dirs.data, Sandboxing::On, 0)
+    let daemon = Daemon::bind(&dirs.runtime, &dirs.data, SANDBOXED, 0)
         .await
         .unwrap();
     let socket = daemon.socket().to_owned();
@@ -212,7 +216,7 @@ async fn refuses_to_start_on_a_telemetry_port_in_use_and_names_the_setting() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();
 
-    let Err(error) = Daemon::bind(&dirs.runtime, &dirs.data, Sandboxing::On, port).await else {
+    let Err(error) = Daemon::bind(&dirs.runtime, &dirs.data, SANDBOXED, port).await else {
         panic!("the daemon started on a port in use");
     };
 
@@ -231,7 +235,7 @@ async fn refuses_a_second_daemon_on_the_same_data_dir() {
     let first = start(&dirs).await;
     let other_runtime = dirs.temp.path().join("other").join("cloneyard");
 
-    let Err(error) = Daemon::bind(&other_runtime, &dirs.data, Sandboxing::On, 0).await else {
+    let Err(error) = Daemon::bind(&other_runtime, &dirs.data, SANDBOXED, 0).await else {
         panic!("a second daemon opened the same data dir");
     };
 
@@ -248,7 +252,7 @@ async fn refuses_a_second_instance() {
     let dirs = Dirs::new();
     let first = start(&dirs).await;
 
-    let Err(error) = Daemon::bind(&dirs.runtime, &dirs.data, Sandboxing::On, 0).await else {
+    let Err(error) = Daemon::bind(&dirs.runtime, &dirs.data, SANDBOXED, 0).await else {
         panic!("a second daemon started");
     };
 
