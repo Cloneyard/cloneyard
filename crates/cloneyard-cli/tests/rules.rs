@@ -1,9 +1,13 @@
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::process::CommandExt as _;
 use std::path::Path;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 
-use common::{NO_DECISIONS, Node, committed_repo, repo, stderr_of_failure, stdout_of_success};
+use common::{
+    NO_DECISIONS, Node, committed_repo, entries, repo, stderr_of_failure, stdout_of_success,
+    wait_until,
+};
 
 mod common;
 
@@ -266,6 +270,126 @@ fn rules_edit_saves_nothing_when_the_editor_leaves_the_text_or_fails() {
         assert_eq!(file.extension(), Some("md".as_ref()), "{}", file.display());
         assert!(!file.exists(), "{} is left behind", file.display());
     }
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
+fn rules_edit_opens_a_file_in_a_private_directory_in_the_data_dir_and_not_the_temporary_one() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let tmp = node.home.path().join("tmp");
+    fs::create_dir(&tmp).unwrap();
+    let seen = node.home.path().join("seen");
+    let looking = editor(
+        &node,
+        "looking",
+        &format!(
+            "dir=$(dirname \"$file\")\n\
+             touch \"$dir/.rules.md.swp\"\n\
+             {{ ls -A \"$TMPDIR\"; stat -c %a \"$dir\"; dirname \"$dir\"; }} > '{}'",
+            seen.display()
+        ),
+    );
+
+    let output = node
+        .cy("rules")
+        .arg("edit")
+        .env("EDITOR", looking)
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+
+    assert_eq!(stdout_of_success(&output), "rules unchanged\n");
+    assert_eq!(
+        fs::read_to_string(seen).unwrap(),
+        format!("700\n{}\n", node.work().display())
+    );
+    assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
+fn rules_edit_saves_nothing_and_removes_the_file_when_ctrl_c_ends_the_editor() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let started = node.home.path().join("editor-started");
+    let waiting = editor(
+        &node,
+        "waiting",
+        &format!(
+            "echo 'Answer in Polish.' > \"$file\"\ntouch '{}'\nexec sleep 30",
+            started.display()
+        ),
+    );
+    let cy = node
+        .cy("rules")
+        .arg("edit")
+        .env("EDITOR", &waiting)
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the editor to start", || started.exists());
+
+    let group = format!("-{}", cy.id());
+    let kill = Command::new("kill")
+        .args(["-INT", "--", &group])
+        .status()
+        .unwrap();
+    let output = cy.wait_with_output().unwrap();
+
+    assert!(kill.success());
+    let stderr = stderr_of_failure(&output);
+    assert!(
+        stderr.starts_with(&format!("error: {waiting} ended with ")),
+        "{stderr}"
+    );
+    assert!(
+        stderr.ends_with(", so the rules are not saved\n"),
+        "{stderr}"
+    );
+    assert_eq!(stdout_of_success(&rules_show(&node, &[])), "no rules\n");
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
+fn rules_edit_saves_the_rules_when_the_daemon_restarts_under_the_editor() {
+    let node = Node::new();
+    let daemon = node.start_daemon();
+    let started = node.home.path().join("editor-started");
+    let go = node.home.path().join("go");
+    let waiting = editor(
+        &node,
+        "waiting",
+        &format!(
+            "touch '{}'\nuntil [ -e '{}' ]; do sleep 0.01; done\necho 'Answer in Polish.' >> \"$file\"",
+            started.display(),
+            go.display()
+        ),
+    );
+    let cy = node
+        .cy("rules")
+        .arg("edit")
+        .env("EDITOR", &waiting)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the editor to start", || started.exists());
+
+    daemon.terminate();
+    let _daemon = node.start_daemon();
+    let kept = entries(&node.work()).len();
+    fs::write(&go, "").unwrap();
+    let output = cy.wait_with_output().unwrap();
+
+    assert_eq!(kept, 1);
+    assert_eq!(
+        stdout_of_success(&output),
+        "saved the rules of your profile (5 tokens)\n"
+    );
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
 }
 
 #[test]

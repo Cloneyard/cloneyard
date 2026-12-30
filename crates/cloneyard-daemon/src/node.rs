@@ -19,7 +19,7 @@ use crate::sandbox::Sandboxing;
 use crate::scope::Holders;
 use crate::search::Searches;
 use crate::spool::{self, Spools};
-use crate::{adoption, leftover, removal, repo};
+use crate::{adoption, leftover, removal, repo, work};
 
 /// The state of the node that the handlers share: its id, its database, its data dir, how it sandboxes its clones, their processes, the program their hooks run and where their telemetry goes.
 pub(crate) struct Node {
@@ -60,7 +60,7 @@ impl Node {
             .await
     }
 
-    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing; adopts the holders in `runtime_dir` that still run and speak a protocol it does, ends the other clone processes that `runtime_dir` records as left behind, deletes what is left of removed clones, takes the hook events the clones' spools hold, records how the holders that ended meanwhile left their clones and then cuts the turns that are still open, but those of the adopted clones, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
+    /// Opens the database in `data_dir` and reads the node id from it, creating both if they are missing; adopts the holders in `runtime_dir` that still run and speak a protocol it does, ends the other clone processes that `runtime_dir` records as left behind, deletes what is left of removed clones and of killed `cy` commands, takes the hook events the clones' spools hold, records how the holders that ended meanwhile left their clones and then cuts the turns that are still open, but those of the adopted clones, for clones whose telemetry goes to `telemetry_port`; call it inside a tokio runtime.
     pub(crate) async fn open(
         data_dir: &Path,
         runtime_dir: &Path,
@@ -86,6 +86,7 @@ impl Node {
             );
         }
         removal::finish(&store, id, data_dir).await?;
+        clear_work(data_dir).await?;
         // The spools go first, as a `Stop` in one says that its clone's turn ended.
         spool::pass_all(&store, data_dir).await;
         let adopted: Vec<Handle> = found.adopted.iter().map(|adopted| adopted.handle).collect();
@@ -118,6 +119,19 @@ impl Node {
         adoption::adopt(&node, found.adopted).await;
         Ok(node)
     }
+}
+
+/// Removes the working files that killed `cy` commands left in `data_dir`; a failure is only logged, as the daemon needs none of them gone.
+async fn clear_work(data_dir: &Path) -> anyhow::Result<()> {
+    let data_dir = data_dir.to_owned();
+    let cleared = tokio::task::spawn_blocking(move || work::clear(&data_dir)).await?;
+    if let Err(error) = cleared {
+        tracing::warn!(
+            error = format!("{error:#}"),
+            "cannot clear the working files of cy"
+        );
+    }
+    Ok(())
 }
 
 /// Links `cy` in `bin` to `program`, the daemon's own binary, in place of the link of the daemon before.

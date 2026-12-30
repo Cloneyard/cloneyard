@@ -4,7 +4,7 @@ use std::os::unix::process::CommandExt as _;
 use std::path::Path;
 use std::process::Command;
 
-use common::{Node, committed_repo, stderr_of_failure, stdout_of_success};
+use common::{Node, committed_repo, entries, stderr_of_failure, stdout_of_success};
 
 mod common;
 
@@ -137,61 +137,35 @@ fn repo_scan_names_the_path_outside_a_git_working_tree() {
     );
 }
 
-/// An empty directory in the node's home for `TMPDIR`.
-fn temporary_dir(node: &Node) -> std::path::PathBuf {
-    let tmp = node.home.path().join("tmp");
-    fs::create_dir(&tmp).unwrap();
-    tmp
-}
-
-fn entries(dir: &Path) -> Vec<String> {
-    fs::read_dir(dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .collect()
-}
-
 #[test]
 fn repo_scan_of_a_url_scans_a_clone_and_removes_it() {
     let node = Node::new();
     let _daemon = node.start_daemon();
     let origin = node.home.path().join("origin");
     committed_repo(&origin, &[("CLAUDE.md", "# App\n")]);
-    let tmp = temporary_dir(&node);
     let url = format!("file://{}", origin.display());
 
-    let output = node
-        .cy("repo")
-        .args(["scan", &url])
-        .env("TMPDIR", &tmp)
-        .output()
-        .unwrap();
+    let output = node.cy("repo").args(["scan", &url]).output().unwrap();
 
     let stdout = stdout_of_success(&output);
     assert!(stdout.starts_with(&format!("{url} at main ")), "{stdout}");
     assert!(stdout.ends_with("Agent files  CLAUDE.md\n"), "{stdout}");
-    assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
 }
 
 #[test]
 fn repo_scan_of_a_url_removes_the_clone_that_failed() {
     let node = Node::new();
     let _daemon = node.start_daemon();
-    let tmp = temporary_dir(&node);
     let url = format!("file://{}", node.home.path().join("missing").display());
 
-    let output = node
-        .cy("repo")
-        .args(["scan", &url])
-        .env("TMPDIR", &tmp)
-        .output()
-        .unwrap();
+    let output = node.cy("repo").args(["scan", &url]).output().unwrap();
 
     assert_eq!(
         stderr_of_failure(&output).lines().last().unwrap(),
         format!("error: cannot clone {url}: git clone exit status: 128")
     );
-    assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
 }
 
 /// Makes `ssh` in the node's git config run `ssh` in its home, a script that serves `origin` whatever repo it is asked for, after `before`.
@@ -217,13 +191,23 @@ fn fake_ssh(node: &Node, origin: &Path, before: &str) {
 }
 
 #[test]
-fn repo_scan_of_a_url_with_a_remote_heads_the_scan_with_the_remote_it_is_kept_under() {
+fn repo_scan_of_a_url_clones_into_a_private_directory_in_the_data_dir_and_not_the_temporary_one() {
     let node = Node::new();
     let _daemon = node.start_daemon();
     let origin = node.home.path().join("origin");
-    committed_repo(&origin, &[("README.md", "# App\n")]);
-    fake_ssh(&node, &origin, "");
-    let tmp = temporary_dir(&node);
+    committed_repo(&origin, &[]);
+    let tmp = node.home.path().join("tmp");
+    fs::create_dir(&tmp).unwrap();
+    let seen = node.home.path().join("seen");
+    fake_ssh(
+        &node,
+        &origin,
+        &format!(
+            "{{ ls -A \"$TMPDIR\"; stat -c %a '{work}' '{work}'/scan-*; ls '{work}'/scan-*; }} > '{}'",
+            seen.display(),
+            work = node.work().display()
+        ),
+    );
 
     let output = node
         .cy("repo")
@@ -232,12 +216,31 @@ fn repo_scan_of_a_url_with_a_remote_heads_the_scan_with_the_remote_it_is_kept_un
         .output()
         .unwrap();
 
+    stdout_of_success(&output);
+    assert_eq!(fs::read_to_string(seen).unwrap(), "700\n700\nrepo\n");
+    assert_eq!(entries(&tmp), Vec::<String>::new());
+}
+
+#[test]
+fn repo_scan_of_a_url_with_a_remote_heads_the_scan_with_the_remote_it_is_kept_under() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let origin = node.home.path().join("origin");
+    committed_repo(&origin, &[("README.md", "# App\n")]);
+    fake_ssh(&node, &origin, "");
+
+    let output = node
+        .cy("repo")
+        .args(["scan", "ssh://git@example.com/acme/app.git"])
+        .output()
+        .unwrap();
+
     let stdout = stdout_of_success(&output);
     assert!(
         stdout.starts_with("example.com/acme/app at main "),
         "{stdout}"
     );
-    assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
 }
 
 #[test]
@@ -252,11 +255,9 @@ fn repo_scan_of_a_url_removes_the_clone_when_ctrl_c_stops_it() {
         &origin,
         &format!("touch '{}'\nsleep 30", started.display()),
     );
-    let tmp = temporary_dir(&node);
     let cy = node
         .cy("repo")
         .args(["scan", "ssh://git@example.com/acme/app.git"])
-        .env("TMPDIR", &tmp)
         .process_group(0)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
@@ -276,7 +277,44 @@ fn repo_scan_of_a_url_removes_the_clone_when_ctrl_c_stops_it() {
         stderr_of_failure(&output).lines().last().unwrap(),
         "error: interrupted, so ssh://git@example.com/acme/app.git was not scanned"
     );
-    assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
+fn the_next_start_of_the_daemon_removes_the_clone_of_a_killed_repo_scan() {
+    let node = Node::new();
+    let daemon = node.start_daemon();
+    let origin = node.home.path().join("origin");
+    committed_repo(&origin, &[]);
+    let started = node.home.path().join("clone-started");
+    fake_ssh(
+        &node,
+        &origin,
+        &format!("touch '{}'\nsleep 30", started.display()),
+    );
+    let mut cy = node
+        .cy("repo")
+        .args(["scan", "ssh://git@example.com/acme/app.git"])
+        .process_group(0)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    common::wait_until("the clone to start", || started.exists());
+    let group = format!("-{}", cy.id());
+    let kill = Command::new("kill")
+        .args(["-KILL", "--", &group])
+        .status()
+        .unwrap();
+    cy.wait().unwrap();
+    let left = entries(&node.work()).len();
+
+    daemon.terminate();
+    let _daemon = node.start_daemon();
+
+    assert!(kill.success());
+    assert_eq!(left, 1);
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
 }
 
 #[test]
@@ -286,12 +324,10 @@ fn repo_scan_of_a_url_says_that_it_was_interrupted_when_ctrl_c_has_ended_git_fir
     let origin = node.home.path().join("origin");
     committed_repo(&origin, &[]);
     fake_ssh(&node, &origin, "kill -INT $PPID");
-    let tmp = temporary_dir(&node);
 
     let output = node
         .cy("repo")
         .args(["scan", "ssh://git@example.com/acme/app.git"])
-        .env("TMPDIR", &tmp)
         .output()
         .unwrap();
 
@@ -299,5 +335,5 @@ fn repo_scan_of_a_url_says_that_it_was_interrupted_when_ctrl_c_has_ended_git_fir
         stderr_of_failure(&output).lines().last().unwrap(),
         "error: interrupted, so ssh://git@example.com/acme/app.git was not scanned"
     );
-    assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
 }

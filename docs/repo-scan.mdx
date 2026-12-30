@@ -64,7 +64,7 @@ The scan reads the files of the commit at `HEAD` through git, not the files in t
 cy repo scan https://github.com/Cloneyard/cloneyard
 ```
 
-`cy` clones the repo with your git, which shows its progress and asks for credentials in your terminal, into a `cloneyard-scan-*` directory in the system's temporary directory. The clone holds the commits of the default branch and only the files of its last commit, and is removed afterwards, also after a failure and on Ctrl+C.
+`cy` clones the repo with your git, which shows its progress and asks for credentials in your terminal, into a `work/scan-*` directory in the data directory, which clones can't read or write. The clone holds the commits of the default branch and only the files of its last commit, and is removed afterwards, also after a failure and on Ctrl+C. What a killed `cy` leaves there goes at the next start of the daemon.
 
 ## What never runs
 
