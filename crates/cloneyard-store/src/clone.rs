@@ -8,6 +8,15 @@ use crate::hook::Refused;
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
 
+/// The sessions of a clone, each with the sums of what its model requests used.
+const SESSIONS: &str = "SELECT session.id, session.provider_id, \
+     COALESCE(SUM(api_request.input_tokens), 0), COALESCE(SUM(api_request.output_tokens), 0), \
+     COALESCE(SUM(api_request.cache_read_tokens), 0), \
+     COALESCE(SUM(api_request.cache_creation_tokens), 0), \
+     COALESCE(SUM(api_request.cost_usd_micros), 0) FROM session \
+     LEFT JOIN api_request ON api_request.session_id = session.id \
+     WHERE session.clone_id = ?1 GROUP BY session.id ORDER BY session.rowid";
+
 /// A clone to add, without its handle and its branch, which the node's next handle decides.
 #[derive(Debug, Clone)]
 pub struct NewClone {
@@ -377,15 +386,7 @@ fn read(
             row.get::<_, Option<u32>>(11)?,
         ))
     })?;
-    let mut sessions = connection.prepare(
-        "SELECT session.id, session.provider_id, \
-         COALESCE(SUM(api_request.input_tokens), 0), COALESCE(SUM(api_request.output_tokens), 0), \
-         COALESCE(SUM(api_request.cache_read_tokens), 0), \
-         COALESCE(SUM(api_request.cache_creation_tokens), 0), \
-         COALESCE(SUM(api_request.cost_usd_micros), 0) FROM session \
-         LEFT JOIN api_request ON api_request.session_id = session.id \
-         WHERE session.clone_id = ?1 GROUP BY session.id ORDER BY session.rowid",
-    )?;
+    let mut sessions = connection.prepare(SESSIONS)?;
     rows.map(|row| {
         let (
             id,
@@ -474,7 +475,7 @@ pub(crate) mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::NewClone;
+    use super::{NewClone, SESSIONS};
     use crate::Store;
     use crate::hook::Refused;
     use crate::store::tests::{Logged, NOW, change_log, new_repo, open, open_at, sql};
@@ -908,6 +909,33 @@ pub(crate) mod tests {
             .map(|session| session.provider_id.as_str())
             .collect();
         assert_eq!(sessions, ["first", "second", "third"]);
+    }
+
+    #[tokio::test]
+    async fn finds_the_sessions_of_a_clone_and_their_requests_by_index() {
+        let dir = TempDir::new().unwrap();
+        drop(open(&dir).await);
+
+        let plan: Vec<String> = sql(&dir)
+            .prepare(&format!("EXPLAIN QUERY PLAN {SESSIONS}"))
+            .unwrap()
+            .query_map(["clone"], |row| row.get("detail"))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+
+        let reads: Vec<&str> = plan
+            .iter()
+            .map(String::as_str)
+            .filter(|step| !step.starts_with("USE TEMP B-TREE"))
+            .collect();
+        assert_eq!(
+            reads,
+            [
+                "SEARCH session USING INDEX session_clone (clone_id=?)",
+                "SEARCH api_request USING INDEX api_request_session (session_id=?) LEFT-JOIN",
+            ]
+        );
     }
 
     #[tokio::test]
