@@ -1,5 +1,4 @@
 use std::path::Path;
-use std::process::Stdio;
 
 use anyhow::Context as _;
 use cloneyard_api::property::{
@@ -7,10 +6,9 @@ use cloneyard_api::property::{
 };
 use cloneyard_api::repo::{CommandKind, RepoCommand};
 use cloneyard_store::UnknownLayer;
-use tokio::process::Command;
 
 use crate::node::Node;
-use crate::property;
+use crate::{git, property};
 
 /// The keys a scan has values for, with the kind of command each takes.
 const PROPOSED: [(Key, Option<CommandKind>); 5] = [
@@ -74,7 +72,7 @@ struct Branches {
 
 impl Branches {
     async fn of(repo: &Path) -> anyhow::Result<Self> {
-        let tracking = git(
+        let tracking = ask(
             repo,
             &[
                 "symbolic-ref",
@@ -97,13 +95,13 @@ impl Branches {
                 "--end-of-options",
                 &branch,
             ];
-            if git(repo, &args).await?.is_some() {
+            if ask(repo, &args).await?.is_some() {
                 default = Some(local.to_owned());
             }
         }
-        let mut head = git(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
+        let mut head = ask(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await?;
         // A branch without a commit yet gives a clone nothing to start from.
-        if git(repo, &["rev-parse", "--verify", "--quiet", "HEAD"])
+        if ask(repo, &["rev-parse", "--verify", "--quiet", "HEAD"])
             .await?
             .is_none()
         {
@@ -113,21 +111,12 @@ impl Branches {
     }
 }
 
-/// What `git -C <repo> <args>` prints when it succeeds, without its last newline, or `None` when it fails.
-async fn git(repo: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+/// What git prints about a branch of `repo`, or `None` when there is no such branch.
+async fn ask(repo: &Path, args: &[&str]) -> anyhow::Result<Option<String>> {
+    let printed = git::find(repo, args, 1)
         .await
-        .with_context(|| format!("cannot run git in {}", repo.display()))?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let printed = String::from_utf8_lossy(&output.stdout);
-    Ok(Some(printed.trim_end().to_owned()).filter(|printed| !printed.is_empty()))
+        .with_context(|| format!("cannot read the branches of {}", repo.display()))?;
+    Ok(printed.map(|printed| String::from_utf8_lossy(&printed).into_owned()))
 }
 
 /// A proposal for each key of `PROPOSED` that `properties` has no value for and that `commands` or `branches` give one.
@@ -255,7 +244,7 @@ mod tests {
     use tempfile::TempDir;
 
     use super::{Branches, proposals};
-    use crate::repo::tests::commit;
+    use crate::repo::tests::{break_config, commit};
     use crate::router::tests::{TestClient, connect, open_node};
 
     use CommandKind::{Build, Install, Lint, Test};
@@ -586,6 +575,23 @@ mod tests {
                 named(None, None),
                 named(None, None),
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_to_read_the_branches_names_the_repo() {
+        let dir = TempDir::new().unwrap();
+        let app = dir.path().join("app");
+        origin(&app, &[]);
+        break_config(&app);
+
+        let error = Branches::of(&app).await.unwrap_err();
+
+        let message = format!("{error:#}");
+        let start = format!("cannot read the branches of {}: fatal: ", app.display());
+        assert!(
+            message.starts_with(&start) && message.contains(".git/config"),
+            "{message}"
         );
     }
 
