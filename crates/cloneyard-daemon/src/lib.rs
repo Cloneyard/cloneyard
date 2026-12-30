@@ -6,6 +6,7 @@ mod clone;
 mod config;
 mod daemon;
 pub mod decision;
+mod git;
 mod handoff;
 mod leftover;
 mod node;

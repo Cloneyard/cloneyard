@@ -7,16 +7,15 @@ use std::io;
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use cloneyard_api::clone::Clone;
 use cloneyard_provider_claude as provider;
 use cloneyard_sandbox::Policy;
 use tokio::process::Command;
 
 use crate::node::Node;
-use crate::{paths, rules};
+use crate::{git, paths, rules};
 
 /// The program that enters the sandbox: the daemon's own binary, through `cy sandbox`.
 const ENTER: &str = "/proc/self/exe";
@@ -214,24 +213,12 @@ pub(crate) async fn borrowed_objects(node: &Node, clone: &Clone) -> anyhow::Resu
 
 /// The directory that `git clone --shared` of `repo` borrows objects from, which for a linked worktree is in the repo it belongs to.
 pub(crate) async fn objects_of(repo: &Path) -> anyhow::Result<PathBuf> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        // Without it git would take a repo around one that lost its `.git`.
-        .args(["--git-dir", ".git", "rev-parse", "--git-common-dir"])
-        .stdin(Stdio::null())
-        .output()
+    // Without `--git-dir` git would take a repo around one that lost its `.git`.
+    let args = ["--git-dir", ".git", "rev-parse", "--git-common-dir"];
+    let dir = git::run(repo, &args)
         .await
-        .context("cannot run git")?;
-    if !output.status.success() {
-        bail!(
-            "cannot find the objects of {}: {}",
-            repo.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
-    let printed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-    Ok(repo.join(OsStr::from_bytes(printed)).join("objects"))
+        .with_context(|| format!("cannot find the objects of {}", repo.display()))?;
+    Ok(repo.join(OsStr::from_bytes(&dir)).join("objects"))
 }
 
 /// `caches` in the data dir, which the clones share, so none writes a cache that runs outside the sandbox.
@@ -436,10 +423,12 @@ mod tests {
         let lost_its = objects_of(&lost).await.unwrap_err();
 
         assert_eq!(unknown.to_string(), "repo web has no path on this node");
+        let lost_its = format!("{lost_its:#}");
         assert!(
-            lost_its
-                .to_string()
-                .starts_with(&format!("cannot find the objects of {}: ", lost.display())),
+            lost_its.starts_with(&format!(
+                "cannot find the objects of {}: fatal: ",
+                lost.display()
+            )),
             "{lost_its}"
         );
     }
