@@ -185,16 +185,14 @@ mod tests {
         fs::create_dir(&notes).unwrap();
         let mut client = client(&dir).await;
 
-        for path in [notes.clone(), notes.join("missing")] {
-            let error = error_of(&mut client, params(&path, None)).await;
+        let error = error_of(&mut client, params(&notes, None)).await;
 
-            assert_eq!(
-                error,
-                AddError::NotInWorkTree {
-                    path: path.to_str().unwrap().to_owned()
-                }
-            );
-        }
+        assert_eq!(
+            error,
+            AddError::NotInWorkTree {
+                path: notes.to_str().unwrap().to_owned()
+            }
+        );
     }
 
     #[tokio::test]

@@ -462,6 +462,38 @@ fn project_add_names_the_path_that_is_not_in_a_git_working_tree() {
 }
 
 #[test]
+fn project_add_repo_add_and_repo_scan_print_what_git_says_about_a_repo_it_cannot_read() {
+    let node = Node::new();
+    let app = repo(&node.home.path().join("app"));
+    let config = app.join(".git/config");
+    let valid = fs::read_to_string(&config).unwrap();
+    fs::write(config, valid + "[core\n").unwrap();
+    let _daemon = node.start_daemon();
+    add_crm(&node);
+    let mut repo_add = node.cy("repo");
+    repo_add.args(["add", "crm"]).arg(&app);
+    let mut repo_scan = node.cy("repo");
+    repo_scan.arg("scan").arg(&app);
+
+    let messages = [
+        stderr_of_failure(&project_add(&node, &app)),
+        stderr_of_failure(&repo_add.output().unwrap()),
+        stderr_of_failure(&repo_scan.output().unwrap()),
+    ];
+
+    let start = format!(
+        "error: Internal error (-32603): cannot read the repo at {}: fatal: ",
+        app.display()
+    );
+    for message in messages {
+        assert!(
+            message.starts_with(&start) && message.contains(".git/config"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
 fn project_add_names_the_project_that_has_the_repo_already() {
     let node = Node::new();
     let app = repo(&node.home.path().join("app"));
@@ -532,7 +564,7 @@ fn project_add_fails_as_an_internal_error_when_the_daemon_finds_no_git() {
     assert_eq!(
         stderr,
         format!(
-            "error: Internal error (-32603): cannot run git in {}: No such file or directory (os error 2)\n",
+            "error: Internal error (-32603): cannot read the repo at {}: cannot run git: No such file or directory (os error 2)\n",
             app.display()
         )
     );

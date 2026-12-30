@@ -1,15 +1,13 @@
 use std::ffi::OsStr;
-use std::os::unix::ffi::OsStrExt as _;
 use std::path::{Path, PathBuf};
-use std::process::Stdio;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use cloneyard_api::project::Repo;
 use cloneyard_api::repo::{AddError, AddParams, ScanError, ScanParams, ScanResult, normalize};
 use cloneyard_store::{NewRepo, Store};
-use tokio::process::Command;
 use ulid::Ulid;
 
+use crate::git;
 use crate::node::Node;
 
 /// Adds the repo whose working tree holds the path to the project, at its top level with symlinks resolved.
@@ -67,7 +65,7 @@ pub(crate) async fn find(path: &str) -> anyhow::Result<Result<NewRepo, NotFound>
     if !Path::new(path).is_absolute() {
         return Ok(Err(NotFound::PathNotAbsolute));
     }
-    let Some(canonical) = top_level(Path::new(path)).await? else {
+    let Some(canonical) = git::top_level(Path::new(path)).await? else {
         return Ok(Err(NotFound::NotInWorkTree));
     };
     let top_level = canonical
@@ -120,49 +118,15 @@ pub(crate) async fn fill_remotes(store: &Store, node_id: Ulid) -> anyhow::Result
     Ok(())
 }
 
-/// The top level of the git working tree that holds `path`, or `None` when no working tree does.
-async fn top_level(path: &Path) -> anyhow::Result<Option<PathBuf>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(path)
-        .args(["rev-parse", "--show-toplevel"])
-        .stdin(Stdio::null())
-        .output()
-        .await
-        .with_context(|| format!("cannot run git in {}", path.display()))?;
-    if !output.status.success() {
-        return Ok(None);
-    }
-    let printed = output.stdout.strip_suffix(b"\n").unwrap_or(&output.stdout);
-    let top_level = Path::new(OsStr::from_bytes(printed));
-    let canonical = tokio::fs::canonicalize(top_level)
-        .await
-        .with_context(|| format!("cannot resolve {}", top_level.display()))?;
-    Ok(Some(canonical))
-}
-
 /// The remote of the repo at `top_level`: its `origin` in [`normalize`]d form, or `None` when it has no `origin` or only a local one.
 pub(crate) async fn remote(top_level: &Path) -> anyhow::Result<Option<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(top_level)
-        .args(["remote", "get-url", "origin"])
-        .stdin(Stdio::null())
-        .output()
+    let url = git::find(top_level, &["remote", "get-url", "origin"], 2)
         .await
-        .with_context(|| format!("cannot run git in {}", top_level.display()))?;
-    // git says so in the user's language, and with code 2.
-    if output.status.code() == Some(2) {
+        .with_context(|| format!("cannot read the origin of {}", top_level.display()))?;
+    let Some(url) = url else {
         return Ok(None);
-    }
-    if !output.status.success() {
-        bail!(
-            "cannot read the origin of {}: {}",
-            top_level.display(),
-            String::from_utf8_lossy(&output.stderr).trim_end()
-        );
-    }
-    let url = std::str::from_utf8(&output.stdout)
+    };
+    let url = std::str::from_utf8(&url)
         .with_context(|| format!("invalid origin of {}", top_level.display()))?;
     Ok(normalize(url.trim_end()))
 }
@@ -196,6 +160,13 @@ pub(crate) mod tests {
             git(&["-C", path.to_str().unwrap(), "remote", "add", "origin", url]);
         }
         path
+    }
+
+    /// Ends the config of the repo at `path` with a line that git can't read.
+    pub(crate) fn break_config(path: &Path) {
+        let config = path.join(".git/config");
+        let valid = fs::read_to_string(&config).unwrap();
+        fs::write(config, valid + "[core\n").unwrap();
     }
 
     fn git(args: &[&str]) {
@@ -282,11 +253,13 @@ pub(crate) mod tests {
 
         let error = remote(&notes).await.unwrap_err();
 
+        let message = format!("{error:#}");
         assert!(
-            error
-                .to_string()
-                .starts_with(&format!("cannot read the origin of {}: ", notes.display())),
-            "{error}"
+            message.starts_with(&format!(
+                "cannot read the origin of {}: fatal: ",
+                notes.display()
+            )),
+            "{message}"
         );
     }
 

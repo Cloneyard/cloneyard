@@ -9,7 +9,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 use cloneyard_api::account::Account;
 use cloneyard_api::clone::{
     AttachError, Clone, EventsError, EventsParams, EventsResult, HandleParams, ListResult, Mode,
@@ -36,7 +36,7 @@ use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::rules::Written;
 use crate::sandbox::{self, Sandboxing};
-use crate::{adoption, handoff, paths, property, rules, scope, spool};
+use crate::{adoption, git, handoff, paths, property, rules, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -220,28 +220,19 @@ async fn pick(
 /// The commit of the repo's local branch `branch`, or else of its remote-tracking one, if it has either; a shared clone sees only the repo's local branches, so the checkout starts from the commit.
 async fn commit_of(repo: &Path, branch: &str) -> anyhow::Result<Option<String>> {
     for refs in ["refs/heads", "refs/remotes"] {
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(repo)
-            .args(["rev-parse", "--verify", "--quiet", "--end-of-options"])
-            .arg(format!("{refs}/{branch}^{{commit}}"))
-            .stdin(Stdio::null())
-            .output()
+        let commit = format!("{refs}/{branch}^{{commit}}");
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "--end-of-options",
+            &commit,
+        ];
+        let found = git::find(repo, &args, 1)
             .await
-            .context("cannot run git")?;
-        match output.status.code() {
-            Some(0) => {
-                return Ok(Some(
-                    String::from_utf8_lossy(&output.stdout).trim().to_owned(),
-                ));
-            }
-            Some(1) => {}
-            _ => bail!(
-                "cannot read branch {branch} of {}: git rev-parse failed ({}): {}",
-                repo.display(),
-                output.status,
-                String::from_utf8_lossy(&output.stderr).trim()
-            ),
+            .with_context(|| format!("cannot read branch {branch} of {}", repo.display()))?;
+        if let Some(commit) = found {
+            return Ok(Some(String::from_utf8_lossy(&commit).into_owned()));
         }
     }
     Ok(None)
@@ -565,38 +556,19 @@ async fn make_checkout(
         clone.push(OsStr::new("--no-checkout"));
     }
     clone.extend([OsStr::new("--"), repo.as_os_str(), checkout.as_os_str()]);
-    git(&clone).await?;
+    git::run(dir, &clone)
+        .await
+        .with_context(|| format!("cannot clone {}", repo.display()))?;
     let mut switch = vec![
-        OsStr::new("-C"),
-        checkout.as_os_str(),
         OsStr::new("switch"),
         OsStr::new("--quiet"),
         OsStr::new("--create"),
         OsStr::new(branch),
     ];
     switch.extend(start_point.map(OsStr::new));
-    git(&switch).await
-}
-
-async fn git(args: &[&OsStr]) -> anyhow::Result<()> {
-    let output = Command::new("git")
-        .args(args)
-        .stdin(Stdio::null())
-        .output()
+    git::run(checkout, &switch)
         .await
-        .context("cannot run git")?;
-    if !output.status.success() {
-        let shown: Vec<String> = args
-            .iter()
-            .map(|arg| arg.to_string_lossy().into_owned())
-            .collect();
-        bail!(
-            "git {} failed ({}): {}",
-            shown.join(" "),
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        );
-    }
+        .with_context(|| format!("cannot make branch {branch} in {}", checkout.display()))?;
     Ok(())
 }
 
@@ -1500,9 +1472,7 @@ mod tests {
 
         let reason = clone.reason.clone().unwrap();
         assert!(
-            reason.starts_with(
-                "cannot create the checkout: git clone --shared --quiet -- /code/ [31mapp /"
-            ),
+            reason.starts_with("cannot create the checkout: cannot clone /code/ [31mapp : fatal: "),
             "{reason:?}"
         );
         assert!(!reason.contains(char::is_control), "{reason:?}");
@@ -1870,7 +1840,7 @@ mod tests {
         let message = format!("{error:#}");
         assert!(
             message.starts_with(&format!(
-                "cannot read branch main of {}: git rev-parse failed (exit status: 128): fatal: ",
+                "cannot read branch main of {}: fatal: ",
                 missing.display()
             )),
             "{message}"
@@ -1972,11 +1942,7 @@ mod tests {
 
         let message = format!("{error:#}");
         assert!(
-            message.starts_with(&format!(
-                "git clone --shared --quiet -- {} {} failed (exit status: 128): fatal: ",
-                missing.display(),
-                checkout.display()
-            )),
+            message.starts_with(&format!("cannot clone {}: fatal: ", missing.display())),
             "{message}"
         );
     }
