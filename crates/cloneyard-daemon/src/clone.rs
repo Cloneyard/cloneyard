@@ -691,11 +691,9 @@ pub(crate) async fn attach(
     }
     // Held only until the bridge starts, so a stop or a message never waits on an attached terminal.
     let exclusive = node.processes.exclusive(clone.id).await;
-    let clone = node
-        .store
-        .clone_by_handle(node.id, handle)
-        .await?
-        .with_context(|| format!("no clone {handle}"))?;
+    let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
+        return Ok(Err(AttachError::UnknownClone { handle }));
+    };
     if clone.state.ended() {
         return Ok(Err(AttachError::Ended {
             handle,
@@ -791,11 +789,9 @@ pub(crate) async fn stop(
         return Ok(Err(StopError::UnknownClone { handle }));
     };
     let _exclusive = node.processes.exclusive(clone.id).await;
-    let clone = node
-        .store
-        .clone_by_handle(node.id, handle)
-        .await?
-        .with_context(|| format!("no clone {handle}"))?;
+    let Some(clone) = node.store.clone_by_handle(node.id, handle).await? else {
+        return Ok(Err(StopError::UnknownClone { handle }));
+    };
     if clone.state.ended() {
         return Ok(Err(StopError::NotRunning {
             handle,

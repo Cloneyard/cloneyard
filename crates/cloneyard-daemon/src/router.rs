@@ -78,6 +78,7 @@ fn clones(router: Router, node: &Arc<Node>) -> Router {
         .handle::<clone::Show>(call!(node, crate::clone::show))
         .handle::<clone::Send>(call!(node, crate::clone::send))
         .handle::<clone::Stop>(call!(node, crate::clone::stop))
+        .handle::<clone::Remove>(call!(node, crate::removal::remove))
         .upgrade::<clone::Attach>(call!(node, crate::clone::attach))
         .handle::<clone::Resize>(call!(node, crate::clone::resize))
         .handle::<clone::Events>(call!(node, crate::clone::events))

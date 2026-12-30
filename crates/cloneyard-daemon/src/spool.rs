@@ -168,6 +168,14 @@ impl Spools {
         self.passed.notify_one();
     }
 
+    /// Takes what the spool of clone `clone`, which has ended, still holds in its directory `clone_dir`, and stops watching it.
+    pub(crate) async fn take_rest(&self, store: &Store, clone: Ulid, clone_dir: &Path) {
+        self.unwatch(store, clone).await;
+        let _passing = self.passing.lock().await;
+        pass(store, clone, &dir(clone_dir)).await;
+        self.passed.notify_one();
+    }
+
     /// Takes what the watched spool of clone `clone` holds now.
     pub(crate) async fn pass_watched(&self, store: &Store, clone: Ulid) {
         let spool = self

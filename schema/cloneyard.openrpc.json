@@ -2275,6 +2275,125 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "clone.remove",
+      "summary": "Deletes the files of a clone that has ended and takes it off the list; its usage, handoffs and decisions stay",
+      "params": [
+        {
+          "name": "force",
+          "schema": {
+            "description": "Whether to remove the clone also when its checkout has work that is nowhere else.",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        {
+          "name": "handle",
+          "required": true,
+          "schema": {
+            "$ref": "#/components/schemas/Handle"
+          }
+        }
+      ],
+      "result": {
+        "name": "null",
+        "schema": {
+          "type": "null"
+        }
+      },
+      "errors": [
+        {
+          "code": 1202,
+          "message": "No such clone",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              }
+            },
+            "required": [
+              "handle"
+            ]
+          }
+        },
+        {
+          "code": 1219,
+          "message": "Clone hasn't ended",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "state": {
+                "$ref": "#/components/schemas/State"
+              }
+            },
+            "required": [
+              "handle",
+              "state"
+            ]
+          }
+        },
+        {
+          "code": 1220,
+          "message": "Clone has work that is nowhere else",
+          "data": {
+            "type": "object",
+            "properties": {
+              "commits": {
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "files": {
+                "description": "How many files are changed or new, a new directory counting as one.",
+                "type": "integer",
+                "format": "uint64",
+                "minimum": 0
+              },
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "names": {
+                "description": "The first of those files.",
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "handle",
+              "commits",
+              "files",
+              "names"
+            ]
+          }
+        },
+        {
+          "code": 1221,
+          "message": "Cannot tell whether the clone has work that is nowhere else",
+          "data": {
+            "type": "object",
+            "properties": {
+              "handle": {
+                "$ref": "#/components/schemas/Handle"
+              },
+              "reason": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "handle",
+              "reason"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "clone.attach",
       "summary": "Attaches a terminal of the given size to an interactive clone, which starts again on its last session when it has no process",
       "description": "After the response the connection carries the raw bytes of the clone's terminal both ways, until either side closes it.",

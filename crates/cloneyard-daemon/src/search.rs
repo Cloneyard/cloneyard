@@ -94,7 +94,7 @@ async fn run_newest(node: &Node) -> anyhow::Result<bool> {
     let handle = due.handle;
     let clone = node
         .store
-        .clone_by_handle(node.id, handle)
+        .clone_or_removed(node.id, handle)
         .await?
         .with_context(|| format!("no clone {handle}"))?;
     let (end, used) = search(node, &clone, &due)
@@ -566,5 +566,19 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_due_search_of_a_removed_clone_still_runs() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let clone = end_session(&node, &dir, "s1", None).await;
+        settle(&node).await;
+        node.store.remove_clone(clone.id).await.unwrap().unwrap();
+
+        let looked = run_newest(&node).await.unwrap();
+
+        assert!(looked);
+        assert_eq!(states(&dir), [("skipped".to_owned(), None)]);
     }
 }

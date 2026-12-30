@@ -86,7 +86,7 @@ pub(crate) async fn choose(
 ) -> anyhow::Result<Result<Option<Ulid>, RunError>> {
     let of = match from {
         None => HandoffsOf::Repo(repo.id),
-        Some(handle) => match node.store.clone_by_handle(node.id, handle).await? {
+        Some(handle) => match node.store.clone_or_removed(node.id, handle).await? {
             None => return Ok(Err(RunError::UnknownClone { handle })),
             Some(clone) if clone.project != project.name => {
                 return Ok(Err(RunError::OtherProject {
@@ -168,7 +168,7 @@ async fn write_newest(node: &Node) -> anyhow::Result<bool> {
     let handle = due.handle;
     let clone = node
         .store
-        .clone_by_handle(node.id, handle)
+        .clone_or_removed(node.id, handle)
         .await?
         .with_context(|| format!("no clone {handle}"))?;
     let (end, used) = write(node, &clone, &due)
@@ -344,7 +344,7 @@ pub(crate) mod tests {
     use std::time::Duration;
 
     use cloneyard_api::clone::{
-        Clone, Handle, HandleParams, Handoff, HandoffError, RunError, Usage,
+        self, Clone, Handle, HandleParams, Handoff, HandoffError, RunError, Usage,
     };
     use cloneyard_api::handoff::State;
     use cloneyard_api::project::Project;
@@ -621,6 +621,34 @@ pub(crate) mod tests {
                 ),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn the_due_handoff_of_a_removed_clone_is_still_written_and_a_new_clone_starts_from_it() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        end_session(&node, &dir, "s1", None).await;
+        end_session(&node, &dir, "s2", Some("Add the export.")).await;
+        for clone in node.store.clones(node.id).await.unwrap() {
+            node.store
+                .set_clone_state(clone.id, clone::State::Done, None)
+                .await
+                .unwrap();
+            node.store.remove_clone(clone.id).await.unwrap().unwrap();
+        }
+        let left = write_one(&node).await;
+        let app = project(&node, "app").await;
+
+        let written = write_newest(&node).await.unwrap();
+        let from = Some(Handle::new(2));
+        let chosen = choose(&node, &app, &app.repos[0], from, MOMENT).await;
+
+        assert!(written);
+        assert_eq!(
+            states(&dir),
+            [("skipped".to_owned(), None), ("written".to_owned(), None)]
+        );
+        assert_eq!(chosen.unwrap(), Ok(Some(left)));
     }
 
     /// Writes the newest due handoff and gives its id.
