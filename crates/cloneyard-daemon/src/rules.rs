@@ -118,20 +118,20 @@ pub(crate) async fn repo_of(
 /// The files a clone reads at its start, outside its directory.
 pub(crate) struct Written {
     pub(crate) briefing: PathBuf,
-    /// The repo's last scan, when the briefing names it.
+    /// The repo's last scan, in a directory of its own, when the briefing names it.
     pub(crate) scan: Option<PathBuf>,
     /// The decisions that hold in the project, in a directory of their own.
     pub(crate) decisions: PathBuf,
 }
 
 impl Written {
-    /// What the sandbox shows: the directory of the decisions, as Landlock's rule on a file ends with the rename that replaces it.
+    /// What the sandbox shows: the directories of the scan and the decisions, as Landlock's rule on a file ends with the rename that replaces it.
     pub(crate) fn shown(&self) -> Vec<PathBuf> {
-        let decisions = self.decisions.parent().unwrap_or(&self.decisions);
-        iter::once(self.briefing.clone())
-            .chain(self.scan.clone())
-            .chain([decisions.to_owned()])
-            .collect()
+        let dirs = self
+            .named()
+            .into_iter()
+            .filter_map(|file| file.parent().map(Path::to_owned));
+        iter::once(self.briefing.clone()).chain(dirs).collect()
     }
 
     /// The files that the briefing names, which the clone reads with a tool.
@@ -547,7 +547,7 @@ mod tests {
     use tempfile::TempDir;
     use ulid::Ulid;
 
-    use super::{Above, BUDGET, Commands, Left, Scanned, briefing, compile, tidy, tokens};
+    use super::{Above, BUDGET, Commands, Left, Scanned, Written, briefing, compile, tidy, tokens};
     use crate::decision::tests::{decided_with, decision};
     use crate::paths;
     use crate::router::tests::{TestClient, connect, new_repo, open_node};
@@ -729,7 +729,7 @@ mod tests {
 
     #[test]
     fn puts_the_scan_between_the_commands_and_the_rules() {
-        let scanned = scanned(PathBuf::from("/data/briefings/scans/01K.txt"));
+        let scanned = scanned(PathBuf::from("/data/briefings/scans/01K/scan.txt"));
         let commands = Commands::of("web".to_owned(), &with_commands(&[(Key::Test, "npm test")]));
         let profile = vec![rules(LayerKind::Profile, None, "Answer in Polish.")];
 
@@ -738,7 +738,7 @@ mod tests {
         let section = "# Scan\n\
                        \n\
                        Cloneyard scanned repo web at commit d207c66 on 2026-11-05. \
-                       Read /data/briefings/scans/01K.txt for its stack, commands, CI, \
+                       Read /data/briefings/scans/01K/scan.txt for its stack, commands, CI, \
                        lines of code, licence, history, docs and agent files.\n";
         assert_eq!(scanned.section(), section);
         assert_eq!(
@@ -753,7 +753,7 @@ mod tests {
             (briefing.commands, briefing.scan),
             (tokens(&commands.section()), tokens(section))
         );
-        assert_eq!(briefing.scan, 47);
+        assert_eq!(briefing.scan, 48);
     }
 
     /// The handoff that clone CT-0002 of repo `web` left on 2026-11-05, for a clone of repo `repo`.
@@ -956,9 +956,31 @@ mod tests {
     }
 
     #[test]
+    fn shows_the_directories_of_its_own_scan_and_decisions_and_names_their_files() {
+        let scan = PathBuf::from("/data/briefings/scans/01K/scan.txt");
+        let decisions = PathBuf::from("/data/briefings/decisions/01P/decisions.jsonl");
+        let written = Written {
+            briefing: PathBuf::from("/data/briefings/01C.md"),
+            scan: Some(scan.clone()),
+            decisions: decisions.clone(),
+        };
+
+        assert_eq!(
+            written.shown(),
+            [
+                "/data/briefings/01C.md",
+                "/data/briefings/scans/01K",
+                "/data/briefings/decisions/01P",
+            ]
+            .map(PathBuf::from)
+        );
+        assert_eq!(written.named(), [scan, decisions]);
+    }
+
+    #[test]
     fn writes_the_scan_as_text_that_only_the_daemon_reads_in_place_of_the_last() {
         let dir = TempDir::new().unwrap();
-        let file = dir.path().join("briefings/scans/01K.txt");
+        let file = dir.path().join("briefings/scans/01K/scan.txt");
         let mut scanned = scanned(file.clone());
         scanned.write(Ulid::nil()).unwrap();
         scanned.scan.branch = None;

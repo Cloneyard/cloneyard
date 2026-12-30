@@ -375,26 +375,25 @@ fn briefing_of(node: &Node, handle: &str) -> PathBuf {
     data_dir.join("briefings").join(format!("{id}.md"))
 }
 
-/// The file with the last scan of the node's repo, which its clones read: the only one in `briefings/scans/` of the data dir.
-fn scan_file(node: &Node) -> PathBuf {
-    let scans = node.home.path().join("data/cloneyard/briefings/scans");
-    let files: Vec<PathBuf> = fs::read_dir(scans)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .collect();
-    assert_eq!(files.len(), 1, "{files:?}");
-    files[0].clone()
-}
-
-/// The file with the decisions of the node's project, which its clones read: the only one under `briefings/decisions/` of the data dir.
-fn decisions_file(node: &Node) -> PathBuf {
-    let projects = node.home.path().join("data/cloneyard/briefings/decisions");
-    let dirs: Vec<PathBuf> = fs::read_dir(projects)
+/// The only directory in `briefings/<of>/` of the node's data dir.
+fn only_dir(node: &Node, of: &str) -> PathBuf {
+    let briefings = node.home.path().join("data/cloneyard/briefings");
+    let dirs: Vec<PathBuf> = fs::read_dir(briefings.join(of))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
     assert_eq!(dirs.len(), 1, "{dirs:?}");
-    dirs[0].join("decisions.jsonl")
+    dirs[0].clone()
+}
+
+/// The file with the last scan of the node's repo, which its clones read.
+fn scan_file(node: &Node) -> PathBuf {
+    only_dir(node, "scans").join("scan.txt")
+}
+
+/// The file with the decisions of the node's project, which its clones read.
+fn decisions_file(node: &Node) -> PathBuf {
+    only_dir(node, "decisions").join("decisions.jsonl")
 }
 
 /// The `--settings` of the node's sandboxed clones.
@@ -1294,6 +1293,31 @@ fn a_clone_without_rules_starts_with_its_scan_and_how_to_propose_a_decision_and_
     for error in read("scan-write-error") {
         assert!(error.contains("Permission denied"), "{error}");
     }
+}
+
+#[test]
+fn a_running_clone_reads_the_scan_that_a_later_clone_started_with_but_cannot_write_it() {
+    let (node, repo, _daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!("{RECORD}\n{BRIEFING}\n{WAIT_FOR_GO}\n{SCAN}\n{ANSWER}"),
+    );
+    stdout_of_success(&run(&node, "First"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    recorded(&node, &session, "prompt");
+    fs::write(repo.join("CHANGELOG.md"), "# Changelog\n").unwrap();
+    git(&repo, &["add", "CHANGELOG.md"]);
+    git(&repo, &["commit", "--quiet", "-m", "second"]);
+    let scan = stdout_of_success(&node.cy("repo").arg("scan").arg(&repo).output().unwrap());
+    stdout_of_success(&run(&node, "Second"));
+
+    fs::write(node.home.path().join("go"), "").unwrap();
+
+    let pid = recorded(&node, &session, "pid");
+    let read = |name: &str| recorded(&node, &session, &format!("{name}-{}", pid.trim()));
+    let write_error = read("scan-write-error");
+    assert_eq!(read("scan"), scan);
+    assert!(write_error.contains("Permission denied"), "{write_error}");
 }
 
 #[test]

@@ -150,7 +150,7 @@ fn rules_show_of_a_scanned_repo_names_the_file_with_its_last_scan_and_its_size()
     let file = node
         .home
         .path()
-        .join(format!("data/cloneyard/briefings/scans/{id}.txt"));
+        .join(format!("data/cloneyard/briefings/scans/{id}/scan.txt"));
     let section = format!(
         "# Scan\n\
          \n\
