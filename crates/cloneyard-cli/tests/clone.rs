@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use rustix::termios::LocalModes;
+use rustix::termios::{LocalModes, ttyname};
 
 use common::{
     Daemon, LOG_IN, NO_DECISIONS, NODE_TOML, Node, account_add, add_crm, bin_path, claude_dir,
@@ -50,6 +50,12 @@ printf '%s' "$briefing" > "$out/briefing-path""#;
 const SCAN: &str = r#"scan=$(sed -n 's/^.* Read \(.*\) for its stack.*$/\1/p' "$briefing")
 cat "$scan" > "$out/scan-$$" 2>&1
 { echo planted >> "$scan"; } 2> "$out/scan-write-error-$$""#;
+
+/// `try <path>` says in `devices` whether the clone can open `path` to read and write.
+const TRY: &str = r#"try() {
+    if error=$({ true <> "$1"; } 2>&1); then error=ok; fi
+    echo "$1: ${error##*: }" >> "$out/devices"
+}"#;
 
 const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 
@@ -1549,6 +1555,47 @@ echo $? > "$out/push"
     );
     assert!(ping.contains("Permission denied"), "{ping}");
     assert_eq!(git(&repo, &["for-each-ref"]), refs);
+}
+
+#[test]
+fn a_clone_opens_the_devices_on_the_list_and_neither_a_terminal_of_its_own_nor_one_of_another_session()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    let (_pty, pts) = pty_process::blocking::open().unwrap();
+    let terminal = ttyname(&pts, Vec::new()).unwrap().into_string().unwrap();
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+{TRY}
+for device in null zero full random urandom tty ptmx; do try "/dev/$device"; done
+try {terminal}
+echo shared > "/dev/shm/$session" && mv "/dev/shm/$session" "$out/shm"
+{ANSWER}"#
+        ),
+    );
+
+    stdout_of_success(&run(&node, "Open the devices"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(
+        recorded(&node, &session, "devices"),
+        format!(
+            "/dev/null: ok\n\
+             /dev/zero: ok\n\
+             /dev/full: ok\n\
+             /dev/random: ok\n\
+             /dev/urandom: ok\n\
+             /dev/tty: No such device or address\n\
+             /dev/ptmx: Permission denied\n\
+             {terminal}: Permission denied\n"
+        )
+    );
+    assert_eq!(recorded(&node, &session, "shm"), "shared\n");
 }
 
 #[test]

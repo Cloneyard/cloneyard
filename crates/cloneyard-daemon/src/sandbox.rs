@@ -49,6 +49,17 @@ const SECRETS: &[&str] = &[
     ".config/composer/auth.json",
 ];
 
+/// What a clone opens in `/dev`; neither `ptmx` nor `pts`, as `pts` holds the terminals of every session.
+const DEVICES: &[&str] = &[
+    "/dev/null",
+    "/dev/zero",
+    "/dev/full",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/tty",
+    "/dev/shm",
+];
+
 /// How the daemon starts its clones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sandboxing {
@@ -99,14 +110,15 @@ pub(crate) fn within(policy: &Policy, command: &Command) -> io::Result<Command> 
     cloneyard_sandbox::command(Path::new(ENTER), policy, command.as_std()).map(Command::from)
 }
 
-/// The sandbox of git that looks at the checkout in `clone_dir`, whose git config the clone wrote: the clone's own, with the `objects` that the checkout borrows and without an account, the caches and `/tmp`.
+/// The sandbox of git that looks at the checkout in `clone_dir`, whose git config the clone wrote: the clone's own, with the `objects` that the checkout borrows and [`DEVICES`], and without an account, the caches and `/tmp`.
 pub(crate) async fn around_checkout(
     node: &Node,
     clone_dir: &Path,
     objects: PathBuf,
 ) -> anyhow::Result<Policy> {
     let hidden = hidden(node, env::home_dir().as_deref()).await?;
-    let writable = vec![clone_dir.to_owned(), PathBuf::from("/dev")];
+    let mut writable = vec![clone_dir.to_owned()];
+    writable.extend(DEVICES.iter().map(PathBuf::from));
     Ok(Policy::new(hidden, vec![objects], writable)?)
 }
 
@@ -132,7 +144,7 @@ struct Paths {
     writable: Vec<PathBuf>,
 }
 
-/// A clone can't read what is [`hidden`], apart from its own directory, its account's, the daemon's binary and what is at the paths in `read`, and it writes only in its own directory, its account's, the caches, `/tmp` and `/dev`.
+/// A clone can't read what is [`hidden`], apart from its own directory, its account's, the daemon's binary and what is at the paths in `read`, and it writes only in its own directory, its account's, the caches, `/tmp` and [`DEVICES`].
 async fn paths(
     node: &Node,
     home: Option<&Path>,
@@ -143,13 +155,13 @@ async fn paths(
     let mut visible = read.to_vec();
     // The hooks run it, and it may sit in the `target/` of a repo that is hidden.
     visible.push(PathBuf::from(&node.program));
-    let writable = vec![
+    let mut writable = vec![
         clone_dir.to_owned(),
         account_dir.to_owned(),
         caches(&node.data_dir)?,
         PathBuf::from("/tmp"),
-        PathBuf::from("/dev"),
     ];
+    writable.extend(DEVICES.iter().map(PathBuf::from));
     Ok(Paths {
         hidden: hidden(node, home).await?,
         visible,
@@ -157,12 +169,13 @@ async fn paths(
     })
 }
 
-/// The secrets in `home`, the data dir, the holders' directory, the accounts and the repos of the node.
+/// The secrets in `home`, `/dev`, the data dir, the holders' directory, the accounts and the repos of the node.
 async fn hidden(node: &Node, home: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
     let mut hidden: Vec<PathBuf> = home
         .into_iter()
         .flat_map(|home| SECRETS.iter().map(|secret| home.join(secret)))
         .collect();
+    hidden.push(PathBuf::from("/dev"));
     hidden.push(node.data_dir.clone());
     hidden.push(paths::holders(&node.runtime_dir));
     hidden.extend(
@@ -317,6 +330,7 @@ mod tests {
             "/accounts/work",
             "/code/app",
             "/code/web",
+            "/dev",
             dir.path().to_str().unwrap(),
             dir.path().join("run/holders").to_str().unwrap(),
         ] {
@@ -333,7 +347,13 @@ mod tests {
                 PathBuf::from("/accounts/personal"),
                 dir.path().join("caches"),
                 PathBuf::from("/tmp"),
-                PathBuf::from("/dev"),
+                PathBuf::from("/dev/null"),
+                PathBuf::from("/dev/zero"),
+                PathBuf::from("/dev/full"),
+                PathBuf::from("/dev/random"),
+                PathBuf::from("/dev/urandom"),
+                PathBuf::from("/dev/tty"),
+                PathBuf::from("/dev/shm"),
             ]
         );
     }
