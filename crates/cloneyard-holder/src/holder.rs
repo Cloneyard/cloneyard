@@ -19,6 +19,7 @@ use tokio::net::UnixListener;
 use tokio::process::Child;
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
+use tokio::time::{Instant, sleep_until};
 
 use crate::protocol::{Attach, Hello, HelloResult, Paste, PasteParams, Resize, VERSION};
 use crate::{Found, Report, Scanner, Size};
@@ -34,6 +35,9 @@ const ENTER_AFTER_PASTE: Duration = Duration::from_millis(400);
 
 /// How long a nudge keeps the terminal a row shorter; Claude Code repaints nothing when both changes come at once.
 const NUDGE: Duration = Duration::from_millis(100);
+
+/// How long a program may be silent after its first status probe before it counts as waiting at a dialog; Claude Code took up to 1.3 s with four starts on one core.
+const SILENCE: Duration = Duration::from_secs(3);
 
 /// How long the holder reads what the program printed last once it has ended.
 const DRAIN: Duration = Duration::from_secs(1);
@@ -53,6 +57,7 @@ pub struct Holder {
     reader: OwnedReadPty,
     shared: Arc<Shared>,
     exit: Option<PathBuf>,
+    silence: Duration,
 }
 
 struct Shared {
@@ -124,6 +129,7 @@ impl Holder {
                 }),
             }),
             exit: None,
+            silence: SILENCE,
         })
     }
 
@@ -136,7 +142,7 @@ impl Holder {
         }
     }
 
-    /// Serves the socket and hands each report the program makes about itself to `sink`, in order, until the program has ended and its output is drained; then removes the socket and gives how the program ended. Once `terminate` completes, the program's process group gets SIGTERM.
+    /// Serves the socket and hands each report the program makes about itself to `sink`, in order, after [`Report::at_dialog`] when none follows its first status probe within 3 s, until the program has ended and its output is drained; then removes the socket and gives how the program ended. Once `terminate` completes, the program's process group gets SIGTERM.
     ///
     /// # Errors
     ///
@@ -154,9 +160,10 @@ impl Holder {
             reader,
             shared,
             exit,
+            silence,
         } = self;
         let router = Arc::new(router(&shared));
-        let mut reading = tokio::spawn(read(reader, Arc::clone(&shared), sink));
+        let mut reading = tokio::spawn(read(reader, Arc::clone(&shared), silence, sink));
         let mut connections = JoinSet::new();
         let mut terminate = pin!(terminate);
         let mut terminated = false;
@@ -323,11 +330,28 @@ impl Shared {
     }
 }
 
-/// Reads the program's output until the PTY closes: answers the status probe, hands the reports to `sink` and sends each piece to the attached clients, dropping one that falls behind.
-async fn read(mut reader: OwnedReadPty, shared: Arc<Shared>, mut sink: impl FnMut(&Report)) {
+/// Reads the program's output until the PTY closes: answers the status probe, hands the reports to `sink`, after one of its own when none follows the first probe within `silence`, and sends each piece to the attached clients, dropping one that falls behind.
+async fn read(
+    mut reader: OwnedReadPty,
+    shared: Arc<Shared>,
+    silence: Duration,
+    mut sink: impl FnMut(&Report),
+) {
     let mut buffer = vec![0; 64 * 1024];
+    let mut reported = false;
+    let mut dialog_at: Option<Instant> = None;
     loop {
-        let read = match reader.read(&mut buffer).await {
+        let read = tokio::select! {
+            biased;
+            read = reader.read(&mut buffer) => read,
+            () = sleep_until(dialog_at.unwrap_or_else(Instant::now)), if dialog_at.is_some() => {
+                dialog_at = None;
+                reported = true;
+                sink(&Report::at_dialog());
+                continue;
+            }
+        };
+        let read = match read {
             // The PTY gives EIO once the program and everything it started have closed it.
             Ok(0) | Err(_) => return,
             Ok(read) => read,
@@ -345,8 +369,15 @@ async fn read(mut reader: OwnedReadPty, shared: Arc<Shared>, mut sink: impl FnMu
             match found {
                 Found::Probe => {
                     let _ = shared.write(PROBE_ANSWER).await;
+                    if !reported {
+                        dialog_at.get_or_insert_with(|| Instant::now() + silence);
+                    }
                 }
-                Found::Report(report) => sink(&report),
+                Found::Report(report) => {
+                    dialog_at = None;
+                    reported = true;
+                    sink(&report);
+                }
             }
         }
     }
@@ -406,7 +437,7 @@ mod tests {
     use tokio::sync::{mpsc, oneshot};
     use tokio::task::JoinHandle;
 
-    use super::{Holder, exit_code};
+    use super::{Holder, SILENCE, exit_code};
     use crate::{Report, Size, connect};
 
     const SIZE: Size = Size { cols: 80, rows: 24 };
@@ -440,12 +471,19 @@ mod tests {
 
     /// A holder of `sh -c script`, with `$DIR` set to `dir`.
     fn hold(dir: &TempDir, script: &str) -> Running {
+        hold_with(dir, script, SILENCE)
+    }
+
+    fn hold_with(dir: &TempDir, script: &str, silence: Duration) -> Running {
         let socket = dir.path().join("holder.sock");
         let mut sh = Command::new("sh");
         sh.arg("-c").arg(script).env("DIR", dir.path());
         let holder = {
             let _starting = STARTING.lock().unwrap_or_else(PoisonError::into_inner);
-            Holder::start(&socket, SIZE, sh).unwrap()
+            Holder {
+                silence,
+                ..Holder::start(&socket, SIZE, sh).unwrap()
+            }
         };
         let (reported, reports) = mpsc::unbounded_channel();
         let (terminate, terminated) = oneshot::channel::<()>();
@@ -546,6 +584,55 @@ printf '\033]7501;state=idle\007'",
             ]
         );
         running.ended().await;
+    }
+
+    #[tokio::test]
+    async fn a_program_that_probes_and_stays_silent_is_blocked_once_until_its_first_report() {
+        let dir = TempDir::new().unwrap();
+        let mut running = hold_with(
+            &dir,
+            r#"printf '\033]7501;?\007\033]7501;?\007'
+while [ ! -e "$DIR/answer" ]; do sleep 0.02; done
+printf '\033]7501;?\007'
+sleep 0.3
+printf '\033]7501;state=idle\007'"#,
+            Duration::from_millis(50),
+        );
+
+        let waiting = running.report().await;
+        std::fs::write(dir.path().join("answer"), "").unwrap();
+        let answered = running.report().await;
+
+        assert_eq!(
+            [waiting, answered],
+            [
+                report(&[("state", "blocked"), ("kind", "startup")]),
+                report(&[("state", "idle")]),
+            ]
+        );
+        running.ended().await;
+    }
+
+    #[tokio::test]
+    async fn a_program_that_reports_after_its_probe_or_never_probes_may_be_silent() {
+        for (script, reports) in [
+            (
+                r"printf '\033]7501;?\007\033]7501;state=working\007'; sleep 0.3",
+                vec![report(&[("state", "working")])],
+            ),
+            ("sleep 0.3", Vec::new()),
+        ] {
+            let dir = TempDir::new().unwrap();
+            let mut running = hold_with(&dir, script, Duration::from_millis(50));
+
+            let mut reported = Vec::new();
+            while let Some(report) = running.reports.recv().await {
+                reported.push(report);
+            }
+
+            assert_eq!(reported, reports, "{script}");
+            running.ended().await;
+        }
     }
 
     #[tokio::test]

@@ -2542,7 +2542,7 @@ Read(README.md)      1     500 tok       0        0        0
     assert_eq!(unknown, "error: no project nope\n");
 }
 
-/// An interactive `claude` on `sh`: it records its arguments and what the sandbox keeps it from, asks the terminal for its status, reports its states with OSC 7501, turns each line into a turn, which `$HOME/hold` keeps going, in which a line that says `permission` waits blocked for `$HOME/approve` and one that says `telemetry` sends an `api_request`, repaints on SIGWINCH and exits on `/exit`.
+/// An interactive `claude` on `sh`: it records its arguments and what the sandbox keeps it from, asks the terminal for its status, waits at a dialog while there is `$HOME/dialog`, reports its states with OSC 7501, turns each line into a turn, which `$HOME/hold` keeps going, in which a line that says `permission` waits blocked for `$HOME/approve` and one that says `telemetry` sends an `api_request`, repaints on SIGWINCH and exits on `/exit`.
 const INTERACTIVE: &str = r#"session=
 prompt=
 previous=
@@ -2577,6 +2577,7 @@ stty -echo -icanon min 1
 printf '\033]7501;?\007'
 dd bs=1 count=10 of="$out/probe" 2> /dev/null
 stty icanon
+while [ -e "$HOME/dialog" ]; do sleep 0.02; done
 hook SessionStart
 draw
 report idle
@@ -2676,6 +2677,24 @@ fn clone_run_interactive_prints_the_handle_and_clones_follows_it_through_working
         recorded(&node, &session, "messages"),
         "Ask for permission\n"
     );
+}
+
+#[test]
+fn an_interactive_clone_that_waits_at_a_dialog_is_blocked_until_the_answer_and_then_takes_its_prompt()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    let dialog = node.home.path().join("dialog");
+    fs::write(&dialog, "").unwrap();
+
+    stdout_of_success(&run_interactive(&node, Some("Work")));
+    wait_for_state(&node, &interactive("blocked"));
+    fs::remove_file(dialog).unwrap();
+    wait_for_state(&node, &interactive("idle"));
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    wait_until("the turn", || record(&node, &session, "messages").exists());
+    assert_eq!(recorded(&node, &session, "messages"), "Work\n");
 }
 
 #[test]

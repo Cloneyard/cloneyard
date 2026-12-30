@@ -4107,7 +4107,7 @@
           },
           {
             "const": "blocked",
-            "description": "It waits for a permission.",
+            "description": "It waits for a permission, or for the answer to a dialog at its start.",
             "type": "string"
           },
           {

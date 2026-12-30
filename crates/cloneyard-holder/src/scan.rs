@@ -26,6 +26,15 @@ pub enum Found {
 pub struct Report(pub BTreeMap<String, String>);
 
 impl Report {
+    /// The holder's own report on a program that is silent at its start, as Claude Code is while a dialog waits for an answer.
+    #[must_use]
+    pub fn at_dialog() -> Self {
+        Self(BTreeMap::from(
+            [("state", "blocked"), ("kind", "startup")]
+                .map(|(key, value)| (key.to_owned(), value.to_owned())),
+        ))
+    }
+
     /// The program's state, such as `working`, `blocked`, `idle`, `done` or `clear`.
     #[must_use]
     pub fn state(&self) -> Option<&str> {
