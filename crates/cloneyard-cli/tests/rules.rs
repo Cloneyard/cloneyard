@@ -3,7 +3,9 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use common::{NO_DECISIONS, Node, committed_repo, repo, stderr_of_failure, stdout_of_success};
+use common::{
+    NO_DECISIONS, Node, committed_repo, entries, repo, stderr_of_failure, stdout_of_success,
+};
 
 mod common;
 
@@ -266,6 +268,42 @@ fn rules_edit_saves_nothing_when_the_editor_leaves_the_text_or_fails() {
         assert_eq!(file.extension(), Some("md".as_ref()), "{}", file.display());
         assert!(!file.exists(), "{} is left behind", file.display());
     }
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
+}
+
+#[test]
+fn rules_edit_opens_a_file_in_a_private_directory_in_the_data_dir_and_not_the_temporary_one() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let tmp = node.home.path().join("tmp");
+    fs::create_dir(&tmp).unwrap();
+    let seen = node.home.path().join("seen");
+    let looking = editor(
+        &node,
+        "looking",
+        &format!(
+            "dir=$(dirname \"$file\")\n\
+             touch \"$dir/.rules.md.swp\"\n\
+             {{ ls -A \"$TMPDIR\"; stat -c %a \"$dir\"; dirname \"$dir\"; }} > '{}'",
+            seen.display()
+        ),
+    );
+
+    let output = node
+        .cy("rules")
+        .arg("edit")
+        .env("EDITOR", looking)
+        .env("TMPDIR", &tmp)
+        .output()
+        .unwrap();
+
+    assert_eq!(stdout_of_success(&output), "rules unchanged\n");
+    assert_eq!(
+        fs::read_to_string(seen).unwrap(),
+        format!("700\n{}\n", node.work().display())
+    );
+    assert_eq!(entries(&tmp), Vec::<String>::new());
+    assert_eq!(entries(&node.work()), Vec::<String>::new());
 }
 
 #[test]

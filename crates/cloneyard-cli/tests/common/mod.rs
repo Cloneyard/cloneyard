@@ -66,6 +66,11 @@ impl Node {
         self.home.path().join("cloneyard").join("daemon.sock")
     }
 
+    /// Where `cy` keeps its working files.
+    pub fn work(&self) -> PathBuf {
+        self.home.path().join("data/cloneyard/work")
+    }
+
     pub fn start_daemon(&self) -> Daemon {
         self.spawn(self.cy("daemon"))
     }
@@ -167,6 +172,13 @@ pub fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
         assert!(Instant::now() < deadline, "timed out waiting for {what}");
         thread::sleep(Duration::from_millis(10));
     }
+}
+
+pub fn entries(dir: &Path) -> Vec<String> {
+    fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
 }
 
 pub fn stderr_of_failure(output: &Output) -> String {

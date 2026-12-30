@@ -5,6 +5,8 @@ use std::process::Command;
 use anyhow::{Context as _, bail};
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::rules::{Briefing, Layer, Set, SetParams, Show, ShowParams};
+use cloneyard_daemon::paths;
+use cloneyard_daemon::work::WorkDir;
 
 use crate::connection;
 use crate::output::{grouped, table};
@@ -34,12 +36,9 @@ pub(crate) fn edit(project: Option<String>, repo: Option<String>) -> anyhow::Res
     };
     let shown = connection::with_client(async |client| Ok(client.request::<Show>(params).await?))?;
     let before = edited(&shown)?.text.clone();
-    let file = tempfile::Builder::new()
-        .prefix("cloneyard-rules-")
-        .suffix(".md")
-        .tempfile()
-        .context("cannot create a temporary file for the rules")?;
-    let path = file.path();
+    // An editor puts files of its own next to the one it edits.
+    let dir = WorkDir::create(&paths::data_dir()?, "rules-")?;
+    let path = &dir.path().join("rules.md");
     fs::write(path, &before).with_context(|| format!("cannot write {}", path.display()))?;
     let editor = editor();
     let status = Command::new("sh")

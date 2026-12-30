@@ -8,6 +8,8 @@ use tokio::signal::unix::{SignalKind, signal};
 
 use cloneyard_api::project::{List, Repo};
 use cloneyard_api::repo::{Add, AddError, AddParams, Scan, ScanParams, ScanResult};
+use cloneyard_daemon::paths;
+use cloneyard_daemon::work::WorkDir;
 use cloneyard_scan::text::render;
 
 use crate::{connection, onboarding, project, url};
@@ -96,17 +98,11 @@ pub(crate) fn scan(target: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Clones `url` into a temporary directory, scans the clone and removes the directory, after a failure and Ctrl+C too.
+/// Clones `url` into a working directory, scans the clone and removes the directory, after a failure and Ctrl+C too.
 fn scan_url(url: &str) -> anyhow::Result<()> {
-    let dir = tempfile::Builder::new()
-        .prefix("cloneyard-scan-")
-        .tempdir()
-        .context("cannot create a temporary directory")?;
+    let dir = WorkDir::create(&paths::data_dir()?, "scan-")?;
     let scanned = clone_and_scan(url, &dir.path().join("repo"));
-    let path = dir.path().to_owned();
-    let removed = dir
-        .close()
-        .with_context(|| format!("cannot remove {}", path.display()));
+    let removed = dir.close();
     let scan = scanned?;
     removed?;
     print!("{}", render(url, &scan));

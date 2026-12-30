@@ -90,6 +90,11 @@ pub(crate) fn decisions(data_dir: &Path, id: Ulid) -> PathBuf {
         .join("decisions.jsonl")
 }
 
+/// Where each running `cy` command keeps its working files, in a directory of its own.
+pub(crate) fn work(data_dir: &Path) -> PathBuf {
+    data_dir.join("work")
+}
+
 /// The directory first on the `PATH` of every clone, which holds `cy` alone.
 pub(crate) fn bin(data_dir: &Path) -> PathBuf {
     data_dir.join("bin")

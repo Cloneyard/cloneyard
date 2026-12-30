@@ -26,6 +26,7 @@ mod search;
 pub mod spool;
 mod turn;
 mod usage;
+pub mod work;
 
 pub use config::{Config, Log, Telemetry};
 pub use daemon::Daemon;
