@@ -12,6 +12,7 @@ Everything except:
 - the keys, tokens and logins in your home, such as `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.docker`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/.config/gh`, `~/.claude`, `~/.claude.json`, keyrings, browser profiles and the credential files of cargo, npm, PyPI and Composer
 - the data directory, apart from the clone's own directory, its account's, its [briefing](/cloneyard/rules#what-a-clone-gets), its repo's scan and its project's [decisions](/cloneyard/decisions#what-a-clone-gets)
 - every account's directory and every repo on the node, apart from the objects of its own repo, which its checkout reads, and the `cy` binary, which its hooks and `cy decision` run
+- `/dev`, apart from [a few devices](#devices)
 
 Reading your repo's `.env` fails with `Permission denied`. A clone can still list the names of files in a hidden directory, but not open them. Cloneyard finds the objects from the repo itself at every start of the clone, so nothing the clone writes in its checkout widens what it reads.
 
@@ -22,7 +23,8 @@ A clone can't sign without your keys, so Cloneyard sets `commit.gpgsign` and `ta
 - its own directory, `clones/<id>` in the data directory, its checkout and its [spool](/cloneyard/hook-events) included
 - its account's directory
 - `caches` in the data directory, where `XDG_CACHE_HOME`, `CARGO_HOME`, `npm_config_cache` and `GOMODCACHE` point
-- `/tmp` and `/dev`
+- `/tmp`
+- the [devices](#devices) it can open
 
 A clone writes nothing that a process outside the sandbox later runs, so it gets caches of its own instead of your `~/.cargo` and `~/.cache`.
 
@@ -30,6 +32,23 @@ A clone writes nothing that a process outside the sandbox later runs, so it gets
 
 <Aside type="caution">
 A repo inside `/tmp` can't be hidden from a clone, so a clone of it ends `error` with `cannot hide <repo> inside /tmp, which the clone can read`.
+</Aside>
+
+## Devices
+
+A clone opens only `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty` and the shared memory in `/dev/shm`. Any other device fails with `Permission denied`, though a clone can list `/dev`.
+
+To let clones open more, name them and restart the daemon; a directory stands for everything in it:
+
+```toml title="~/.config/cloneyard/node.toml"
+[sandbox]
+devices = ["/dev/kvm", "/dev/dri"]
+```
+
+While one of them is missing, clones end `error` with `cannot open /dev/kvm: No such file or directory`.
+
+<Aside type="caution">
+A program that opens a terminal of its own, such as `script`, needs `/dev/ptmx` and `/dev/pts`. The terminals of your other sessions are in `/dev/pts` too, so clones can then read and write those.
 </Aside>
 
 ## What a clone reaches
