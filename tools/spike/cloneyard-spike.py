@@ -1081,6 +1081,7 @@ def t_preflight(ctx, r):
         "--bg", "--print", "--input-format", "--output-format", "--verbose", "--session-id", "--settings",
         "--plugin-dir", "--json-schema", "--permission-prompts", "--permission-mode", "--model", "--tools",
         "--allowedTools", "--remote-control", "--include-hook-events", "--append-system-prompt", "--worktree",
+        "--no-chrome",
     ]
     missing = [f for f in flags if f not in ctx.help_main]
     r.check("flags in claude --help", not missing, "missing: " + ", ".join(missing) if missing else "")
@@ -1809,7 +1810,8 @@ def t_osc7501(ctx, r):
     hook_log = repo / "hooks.jsonl"
     _, hook_py = make_plugin(ctx, "plugin-osc7501", hook_log)
     settings = {"sandbox": {"enabled": False}, **settings_hooks(hook_py, hook_log)}
-    argv = [ctx.claude, "--model", ctx.model, "--permission-mode", ctx.manual_mode, "--settings", json.dumps(settings)]
+    argv = [ctx.claude, "--model", ctx.model, "--permission-mode", ctx.manual_mode, "--no-chrome", "--settings",
+            json.dumps(settings)]
     trust_key(ctx, repo)
     p = Pty(landlock_wrap(_sandbox_rw(ctx, repo, caches), argv, seccomp=True), _sandbox_env(ctx, caches, pty=True),
             repo, ctx.out / "osc7501-pty.log")
@@ -1880,7 +1882,7 @@ def t_interactive(ctx, r):
     sid = str(uuid.uuid4())
 
     def start(name, *args):
-        argv = [ctx.claude, "--model", ctx.model, "--settings", settings, *args]
+        argv = [ctx.claude, "--model", ctx.model, "--no-chrome", "--settings", settings, *args]
         return StatusOnlyPty(landlock_wrap(rw, argv, seccomp=True), env, repo, ctx.out / f"interactive-{name}-pty.log")
 
     def hooks(event, since):
@@ -1912,6 +1914,21 @@ def t_interactive(ctx, r):
             r.data["idle_without_a_prompt_after_s"] = round(idle[0] - t0, 1)
     finally:
         blank.close()
+
+    servers = repo / ".mcp.json"
+    servers.write_text(json.dumps({"mcpServers": {"spike": {"command": "true"}}}))
+    asked = start("dialog", "--session-id", str(uuid.uuid4()))
+    try:
+        r.check("a new .mcp.json brings a dialog", bool(wait_until(lambda: "newmcpserver" in re.sub(
+            r"\s+", "", asked.screen().lower()), 45)), tail(asked.screen(3000), 600))
+        time.sleep(4)
+        r.check("at a start-up dialog it has sent the probe and reports no state, which the holder takes for blocked",
+                asked.probe_seen and not asked.states(), f"probe: {asked.probe_seen}, states: {asked.states()}")
+    finally:
+        os.kill(asked.pid, signal.SIGTERM)  # close() would type /exit into the dialog
+        wait_until(lambda: asked.exit_status is not None, 10, step=0.05)
+        asked.close()
+        servers.unlink()
 
     t0 = time.time()
     p = start("new", "--session-id", sid, "--permission-mode", ctx.manual_mode, "--", PONG_PROMPT)
@@ -2093,7 +2110,7 @@ def t_append_prompt(ctx, r):
     def interactive(label, sid, args, prompt):
         """The answer to `prompt` of `claude` as an interactive clone runs it, read from the transcript."""
         before = len(assistant_texts(ctx, sid))
-        argv = [ctx.claude, "--model", ctx.model, "--settings", settings, *args, "--", prompt]
+        argv = [ctx.claude, "--model", ctx.model, "--no-chrome", "--settings", settings, *args, "--", prompt]
         t0 = time.time()
         p = StatusOnlyPty(landlock_wrap(_sandbox_rw(ctx, repo, caches), argv, seccomp=True),
                           _sandbox_env(ctx, caches, pty=True), repo, ctx.out / f"append-prompt-{label}-pty.log")
@@ -2639,8 +2656,8 @@ TESTS = [
      "Notification permission_prompt"),
     ("interactive", t_interactive, True, False,
      "an interactive clone's claude under Landlock and seccomp on a terminal that answers only the status probe: "
-     "the trust key, a prompt after --, the states, a whole repaint after a size change and none after SIGWINCH "
-     "alone, the private modes, no Stop after a rejected permission, SIGTERM, a closed master, --resume"),
+     "the trust key, a prompt after --, the states, none at a start-up dialog, a whole repaint after a size change and "
+     "none after SIGWINCH alone, the private modes, no Stop after a rejected permission, SIGTERM, a closed master, --resume"),
     ("append_prompt", t_append_prompt, True, False,
      "--resume keeps the --append-system-prompt-file of a session's first start, with another file or none, "
      "headless and in an interactive clone's sandbox, until /compact takes the file of the process that compacts"),

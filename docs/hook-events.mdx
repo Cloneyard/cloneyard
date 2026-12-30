@@ -21,7 +21,7 @@ Each event keeps its hook, tool, session and time, and the JSON without `tool_re
 
 A hook never changes `error`, `stopped` or `done`, so a `Stop` that comes after a failed turn leaves the reason in place. A headless clone is never `blocked`, since it denies every permission prompt.
 
-An [interactive clone](/cloneyard/clones#interactive-clones) records its hooks but takes no state from them, as a rejected permission fires no `Stop` and `Notification` comes seconds after the prompt. Its holder writes each state that Claude Code reports to the terminal into the same spool instead, as a `TerminalState` file: `working`, `blocked`, and `idle` for `idle` and `done`.
+An [interactive clone](/cloneyard/clones#interactive-clones) records its hooks but takes no state from them, as a rejected permission fires no `Stop` and `Notification` comes seconds after the prompt. Its holder writes each state that Claude Code reports to the terminal into the same spool instead, as a `TerminalState` file: `working`, `blocked`, and `idle` for `idle` and `done`. Claude Code doesn't report a dialog at its start, so the holder writes a `blocked` of its own when no state comes within 3 s after Claude Code asks for the terminal's status.
 
 ## While the daemon is down
 

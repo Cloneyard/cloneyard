@@ -19,12 +19,14 @@ cy clone run --interactive --project app --account personal
 CT-0002
 ```
 
-The prompt is optional: without one, Claude Code waits at its prompt until you attach and type. Cloneyard runs it in a holder of its own, on a terminal of 120 columns and 40 rows, and the trusted checkout spares it the trust dialog. The account's own permission mode applies, so a clone is `blocked` wherever the account asks for a permission.
+The prompt is optional: without one, Claude Code waits at its prompt until you attach and type. Cloneyard runs it in a holder of its own, on a terminal of 120 columns and 40 rows, and the trusted checkout spares it the trust dialog. The account's own permission mode applies, so a clone is `blocked` wherever the account asks for a permission. An interactive clone starts without [Claude in Chrome](https://code.claude.com/docs/en/chrome), also when the account has it on.
 
 ```text frame="terminal" title="cy clones"
 CT-0001  app  app  personal  headless     idle        3 in  12 out  27.9k cache  $0.0342
 CT-0002  app  app  personal  interactive  blocked  1.2k in  18 out  47.6k cache  $0.0045
 ```
+
+Claude Code can ask something before a clone starts, such as whether to use the servers in the repo's `.mcp.json` or the files outside the checkout that its `CLAUDE.md` imports. The clone is `blocked` after 3 s at such a dialog and starts once you attach and answer. Claude Code keeps the answer for that checkout alone, so the repo's next clone asks again.
 
 ## Attaching
 
@@ -61,7 +63,7 @@ What an interactive clone prints reaches your terminal as it is, as with any pro
 | State | The clone |
 | --- | --- |
 | `working` | works on its turn |
-| `blocked` | waits for a permission |
+| `blocked` | waits for a permission, or for your answer to a dialog at its start |
 | `idle` | ended its turn and waits for a message |
 | `error` | failed its last turn, or had it cut short; `cy clone show` prints the reason |
 | `stopped` | was ended with `cy clone stop` |

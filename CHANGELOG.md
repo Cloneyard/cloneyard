@@ -70,5 +70,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A temporary file left next to an account's `.claude.json` no longer keeps the account's clones from starting.
 - What a clone writes to `objects/info/alternates` in its checkout no longer changes what it can read, and a FIFO there no longer hangs the daemon.
 - A running clone no longer loses its repo's scan when another clone of the repo starts, and reads the newer one ([#84](https://github.com/Cloneyard/cloneyard/issues/84)).
+- An interactive clone that waits at one of Claude Code's start-up dialogs is `blocked` instead of `working` ([#86](https://github.com/Cloneyard/cloneyard/issues/86)).
+- An interactive clone no longer stops at the dialog that offers the Claude in Chrome extension: it starts with `--no-chrome` ([#86](https://github.com/Cloneyard/cloneyard/issues/86)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master

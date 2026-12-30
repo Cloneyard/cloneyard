@@ -580,7 +580,7 @@ impl fmt::Display for Mode {
 pub enum State {
     /// It works on its turn.
     Working,
-    /// It waits for a permission.
+    /// It waits for a permission, or for the answer to a dialog at its start.
     Blocked,
     /// It ended its turn and waits for a message.
     Idle,
