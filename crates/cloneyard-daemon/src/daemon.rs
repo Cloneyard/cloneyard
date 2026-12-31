@@ -15,7 +15,7 @@ use tokio::task::JoinSet;
 
 use crate::node::Node;
 use crate::sandbox::Sandboxing;
-use crate::{handoff, otlp, paths, process, router, search};
+use crate::{handoff, otlp, paths, process, router, search, spool};
 
 /// How long the receiver of telemetry has to answer its last requests at shutdown.
 const RECEIVER_GRACE: Duration = Duration::from_secs(1);
@@ -122,15 +122,9 @@ impl Daemon {
                 .into_future(),
         );
         let (stop_following, stopped) = oneshot::channel::<()>();
-        let following = tokio::spawn({
-            let node = Arc::clone(&node);
-            async move {
-                let stopped = async {
-                    let _ = stopped.await;
-                };
-                node.spools.follow(&node.store, stopped).await;
-            }
-        });
+        let following = tokio::spawn(spool::follow(Arc::clone(&node), async {
+            let _ = stopped.await;
+        }));
         let writing = tokio::spawn(handoff::write_due(Arc::clone(&node)));
         let searching = tokio::spawn(search::run_due(Arc::clone(&node)));
         let mut connections = JoinSet::new();
