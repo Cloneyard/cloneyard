@@ -72,7 +72,7 @@ pub(crate) async fn end(dir: &Path, grace: Duration, kept: &[Ulid]) -> Vec<Ulid>
         let recorded = fs::read_to_string(&path).ok().and_then(|text| parse(&text));
         if let Some((pid, started)) = recorded
             && stat(pid).is_some_and(|(_, now)| now == started)
-            && let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw)
+            && let Some(group) = cloneyard_os::pid(pid)
         {
             process::signal(group, Signal::TERM);
             left.push((pid, started, group));

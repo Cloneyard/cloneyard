@@ -17,7 +17,7 @@ use cloneyard_scan::text::plain;
 use cloneyard_store::Store;
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, chmod, openat};
 use rustix::io::Errno;
-use rustix::process::{Pid, Signal};
+use rustix::process::Signal;
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 use ulid::Ulid;
@@ -319,9 +319,7 @@ async fn run(
         .kill_on_drop(true)
         .spawn()
         .context("cannot run git")?;
-    let group = child
-        .id()
-        .and_then(|pid| Pid::from_raw(i32::try_from(pid).ok()?));
+    let group = child.id().and_then(cloneyard_os::pid);
     let (stdin, stdout, stderr) = (child.stdin.take(), child.stdout.take(), child.stderr.take());
     let mut said = Vec::new();
     let ended = async {

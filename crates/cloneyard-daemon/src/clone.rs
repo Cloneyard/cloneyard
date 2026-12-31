@@ -25,7 +25,7 @@ use cloneyard_provider_claude::{
 use cloneyard_rpc::{Connection, Upgrade};
 use cloneyard_scan::text::plain;
 use cloneyard_store::NewClone;
-use rustix::process::{Pid, Signal};
+use rustix::process::Signal;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
@@ -488,11 +488,7 @@ async fn hold(
         .and_then(|pid| process::watch_holder(node, clone.id, clone.handle, pid, files))
     {
         // SIGTERM, as the holder passes it on to `claude`, which leads a session of its own.
-        if let Some(group) = child
-            .id()
-            .and_then(|pid| i32::try_from(pid).ok())
-            .and_then(Pid::from_raw)
-        {
+        if let Some(group) = child.id().and_then(cloneyard_os::pid) {
             process::signal(group, Signal::TERM);
         }
         let _ = child.wait().await;
@@ -517,11 +513,7 @@ async fn listening(holder: &mut Child, files: &paths::Holder) -> Result<(), Stri
         tokio::time::sleep(HOLDER_POLL).await;
     }
     let _ = holder.start_kill();
-    if let Some(group) = holder
-        .id()
-        .and_then(|pid| i32::try_from(pid).ok())
-        .and_then(Pid::from_raw)
-    {
+    if let Some(group) = holder.id().and_then(cloneyard_os::pid) {
         process::signal(group, Signal::KILL);
     }
     let _ = holder.wait().await;

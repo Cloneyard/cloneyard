@@ -9,6 +9,7 @@ use std::process::Command;
 use rustix::fs::{Mode, OFlags, openat};
 use rustix::io::Errno;
 use rustix::path::Arg;
+use rustix::process::Pid;
 
 /// Why `read_regular` doesn't give what a file holds.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +42,12 @@ pub fn read_regular(dir: impl AsFd, name: impl Arg, limit: u64) -> Result<Vec<u8
         return Err(ReadError::TooLarge);
     }
     Ok(held)
+}
+
+/// The pid `raw`, as `std` and `tokio` give it, for `rustix`, or `None` when no process can have it.
+#[must_use]
+pub fn pid(raw: u32) -> Option<Pid> {
+    i32::try_from(raw).ok().and_then(Pid::from_raw)
 }
 
 /// Ends `outer` with `-- <program> <args>`, with the arguments of `inner`, and gives it the environment and directory of `inner`.
