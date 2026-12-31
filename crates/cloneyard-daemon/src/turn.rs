@@ -16,7 +16,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::process::Command;
 
 use crate::node::Node;
-use crate::{clone, paths, process, sandbox};
+use crate::{clone, environment, paths, process, sandbox};
 
 /// How long a turn may take.
 const LIMIT: Duration = Duration::from_secs(60);
@@ -92,6 +92,7 @@ impl<'a> Turn<'a> {
             .create(&dir)
             .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         let mut claude = answer::command(account_dir, system, schema);
+        environment::withhold_secrets(&mut claude, &[]);
         claude.current_dir(&dir);
         if !self.clone.unsandboxed {
             claude = sandbox::enter(node, &dir, account_dir, &[], claude).await?;

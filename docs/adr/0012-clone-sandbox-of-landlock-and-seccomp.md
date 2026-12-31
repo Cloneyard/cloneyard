@@ -6,6 +6,8 @@ Landlock lets a clone read everything except the hidden paths: the secrets in th
 
 The filters make `socket(AF_UNIX, …)` fail with `EACCES` unless the type is `SOCK_DGRAM`, and `io_uring_setup` fail with `EPERM`, since io_uring opens sockets without the syscall; the x32 numbers of both are filtered too, and a syscall of another ABI kills the process. So a clone reaches neither Docker, systemd, tmux, an SSH agent nor the daemon's socket.
 
+A clone gets the daemon's environment without `ANTHROPIC_*`, `CLAUDE*` and `OTEL_*`, and without the variables whose names end, in any case, with `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `ACCESS_KEY`, `SECRET_KEY` or `PRIVATE_KEY`: a token exported in the shell that started the daemon is as secret as the file it came from. `env` under `[sandbox]` in `node.toml` names the ones that clones get anyway, in the sandbox or without it, while the turns that write handoffs and look for decisions get none. The daemon logs the names it withholds at its start, since a build that misses one may not say so.
+
 Claude Code's native sandbox gives way. Its `bwrap` fails inside Landlock, which forbids changing mounts (`Failed to make / slave: Operation not permitted`), and its proxy can't listen on a Unix socket under the filter. Claude Code then turns its sandbox off for the session, and Bash needs an approval that a headless clone can't get. So the provider runs `claude` in a clone with `"sandbox": {"enabled": false}` in `--settings`, and with `DISABLE_AUTOUPDATER=1`, as the updater would write the binary that runs outside.
 
 ## Considered options
@@ -16,13 +18,15 @@ Claude Code's native sandbox gives way. Its `bwrap` fails inside Landlock, which
 - **The user's caches writable**: a crate source changed in `~/.cargo/registry` would run in the user's next `cargo build` outside the sandbox.
 - **`ptmx` and `pts` for every clone**: `pts` holds the terminals of all the user's sessions, and `ptmx` alone is no use, as Landlock also refuses the terminal that `TIOCGPTPEER` opens. Claude Code needs neither: at its start it opens the terminal it runs on once more, and goes on when that fails.
 - **A Gradle daemon in a clone**: the clones share Gradle's home, so the daemon that one clone started would take the build of another, whose checkout its sandbox hides.
+- **A list of the variables a clone may get**: builds depend on many, and one missing from the list fails them in ways that are hard to trace.
 - **Only the clone's own repo and account hidden**: another project's `.env` is as secret, and another account's directory holds its OAuth token.
 
 ## Consequences
 
 - On a kernel without Landlock, clones start only with `unsandboxed = true` in `node.toml`, which `cy clones` shows; the clones started before this sandbox are marked `unsandboxed` too.
 - A hidden path inside a writable one, such as a repo in `/tmp`, can't be hidden, so a clone of it ends `error`.
-- A clone still sees its account's login, which Claude Code needs, the daemon's environment except `ANTHROPIC_*` and `CLAUDE*`, TCP and UDP, localhost included, the files of other processes in `/tmp`, and the names of the files in hidden directories. On a kernel older than 6.12 it can signal the user's other processes.
+- A clone still sees its account's login, which Claude Code needs, the rest of the daemon's environment, TCP and UDP, localhost included, the files of other processes in `/tmp`, and the names of the files in hidden directories. On a kernel older than 6.12 it can signal the user's other processes.
+- A secret in a variable of another name, such as the password in a `DATABASE_URL`, still reaches a clone, and so does one written in a file that isn't hidden, such as `~/.zshrc`. A clone without the sandbox can also read the daemon's own environment in `/proc`.
 - An account's directory is its clones', like a checkout's `.git`: Cloneyard runs `claude` on it outside the sandbox only for the login of `cy account add`, before any clone used it.
 - A program that opens a terminal of its own, such as `script`, fails in a clone unless `node.toml` names `/dev/ptmx` and `/dev/pts`, which open the user's other terminals to clones too.
 - `git fetch` and `git push` to `origin` fail in a checkout, since the repo is hidden apart from its objects.

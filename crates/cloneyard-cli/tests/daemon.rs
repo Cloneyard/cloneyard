@@ -294,6 +294,45 @@ fn the_log_names_a_hidden_path_in_node_toml_that_is_missing() {
 }
 
 #[test]
+fn the_log_names_the_secrets_that_node_toml_could_let_clones_get_without_their_values() {
+    let node = Node::new();
+    let config = node.home.path().join("config/cloneyard/node.toml");
+    fs::write(
+        &config,
+        format!("{NODE_TOML}[sandbox]\nenv = [\"NPM_TOKEN\"]\n"),
+    )
+    .unwrap();
+    let log = node.home.path().join("log");
+    let mut daemon = node.cy("daemon");
+    daemon
+        .envs(
+            [
+                "NPM_TOKEN",
+                "GITHUB_TOKEN",
+                "DB_PASSWORD",
+                "ANTHROPIC_API_KEY",
+            ]
+            .map(|name| (name, "hunter2")),
+        )
+        .stdout(Stdio::null())
+        .stderr(File::create(&log).unwrap());
+
+    let _daemon = Daemon(daemon.spawn().unwrap());
+    wait_until("the daemon to listen", || {
+        UnixStream::connect(node.socket()).is_ok()
+    });
+
+    let logged = fs::read_to_string(&log).unwrap();
+    let expected = format!(
+        "clones don't get DB_PASSWORD, GITHUB_TOKEN, which are named like secrets, \
+         unless env under [sandbox] in {} names them",
+        config.display()
+    );
+    assert!(logged.contains(&expected), "{logged}");
+    assert!(!logged.contains("hunter2"), "{logged}");
+}
+
+#[test]
 fn project_add_adds_the_current_directory_and_prints_the_name_and_id_of_the_project() {
     let node = Node::new();
     let app = repo(&node.home.path().join("app"));

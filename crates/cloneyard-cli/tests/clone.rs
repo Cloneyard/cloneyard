@@ -28,6 +28,7 @@ printf '%s\n' "$@" > "$out/args"
 printf '%s' "$CLAUDE_CONFIG_DIR" > "$out/config-dir"
 printf '%s' "${ANTHROPIC_API_KEY-unset}" > "$out/api-key"
 printf '%s' "${CLONEYARD_SPOOL-unset}" > "$out/spool"
+env > "$out/env"
 pwd > "$out/cwd"
 git branch --show-current > "$out/branch"
 echo $$ > "$out/pid"
@@ -1775,6 +1776,106 @@ fn a_clone_is_error_with_the_name_of_a_device_in_node_toml_that_is_missing() {
     );
 }
 
+/// The daemon's variables in [`node_with_secrets`], all but `EDITION` named like a secret.
+const VARIABLES: [&str; 4] = ["EDITION", "GITHUB_TOKEN", "NPM_TOKEN", "STRIPE_SECRET_KEY"];
+
+/// A project and an account on a node whose daemon has [`VARIABLES`] in its environment, and whose `node.toml` starts with `unsandboxed` and gives the sandbox `env`, a TOML array.
+fn node_with_secrets(unsandboxed: bool, env: &str) -> (Node, Daemon) {
+    let node = Node::new();
+    fake_claude(&node, LOG_IN);
+    fs::write(
+        node.home.path().join("config/cloneyard/node.toml"),
+        format!("unsandboxed = {unsandboxed}\n{NODE_TOML}[sandbox]\nenv = {env}\n"),
+    )
+    .unwrap();
+    let repo = repo_with_commit(&node.home.path().join("app"));
+    let mut daemon = node.cy("daemon");
+    daemon
+        .env("PATH", bin_path(&node))
+        .env("CY", env!("CARGO_BIN_EXE_cy"))
+        .envs(VARIABLES.map(|name| (name, "set")));
+    let daemon = node.spawn(daemon);
+    stdout_of_success(&project_add(&node, &repo));
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    (node, daemon)
+}
+
+/// Those of [`VARIABLES`] that `claude` got in `session`.
+fn variables_of(node: &Node, session: &str) -> Vec<&'static str> {
+    let env = recorded(node, session, "env");
+    let got = |name: &&str| env.lines().any(|line| line == format!("{name}=set"));
+    VARIABLES.into_iter().filter(got).collect()
+}
+
+#[test]
+fn a_headless_clone_and_its_handoff_get_no_variable_of_the_daemon_that_is_named_like_a_secret() {
+    let (node, _daemon) = node_with_secrets(false, "[]");
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION"]);
+    assert_eq!(variables_of(&node, "handoff"), ["EDITION"]);
+}
+
+#[test]
+fn an_interactive_clone_gets_no_variable_of_the_daemon_that_is_named_like_a_secret() {
+    let (node, _daemon) = node_with_secrets(false, "[]");
+    fake_interactive(&node);
+
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION"]);
+}
+
+#[test]
+fn a_headless_clone_gets_the_secrets_that_node_toml_names_but_its_handoff_does_not() {
+    let (node, _daemon) = node_with_secrets(false, r#"["NPM_TOKEN"]"#);
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION", "NPM_TOKEN"]);
+    assert_eq!(variables_of(&node, "handoff"), ["EDITION"]);
+}
+
+#[test]
+fn an_interactive_clone_gets_the_secrets_that_node_toml_names() {
+    let (node, _daemon) = node_with_secrets(false, r#"["NPM_TOKEN"]"#);
+    fake_interactive(&node);
+
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION", "NPM_TOKEN"]);
+}
+
+#[test]
+fn an_unsandboxed_clone_gets_only_the_secrets_that_node_toml_names() {
+    let (node, _daemon) = node_with_secrets(true, r#"["NPM_TOKEN"]"#);
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000  unsandboxed",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION", "NPM_TOKEN"]);
+}
+
 #[test]
 fn with_unsandboxed_in_node_toml_a_clone_runs_in_its_trusted_checkout_without_the_sandbox_and_clones_says_so()
  {
@@ -2962,7 +3063,7 @@ Read(README.md)      1     500 tok       0        0        0
     assert_eq!(unknown, "error: no project nope\n");
 }
 
-/// An interactive `claude` on `sh`: it records its arguments and what the sandbox keeps it from, asks the terminal for its status, waits at a dialog while there is `$HOME/dialog`, reports its states with OSC 7501, turns each line into a turn, which `$HOME/hold` keeps going, in which a line that says `permission` waits blocked for `$HOME/approve` and one that says `telemetry` sends an `api_request`, repaints on SIGWINCH and exits on `/exit`.
+/// An interactive `claude` on `sh`: it records its arguments, its environment and what the sandbox keeps it from, asks the terminal for its status, waits at a dialog while there is `$HOME/dialog`, reports its states with OSC 7501, turns each line into a turn, which `$HOME/hold` keeps going, in which a line that says `permission` waits blocked for `$HOME/approve` and one that says `telemetry` sends an `api_request`, repaints on SIGWINCH and exits on `/exit`.
 const INTERACTIVE: &str = r#"session=
 prompt=
 previous=
@@ -2977,6 +3078,7 @@ mkdir -p "$out"
 printf '%s\n' "$@" > "$out/args"
 pwd > "$out/cwd"
 printf '%s' "$TERM" > "$out/term"
+env > "$out/env"
 echo $PPID > "$out/holder"
 echo $$ >> "$out/pids"
 holders="$XDG_RUNTIME_DIR/cloneyard/holders"

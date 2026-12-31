@@ -118,6 +118,7 @@ pub(crate) mod tests {
                 devices: Vec::new(),
                 hidden: Vec::new(),
             },
+            Vec::new(),
             0,
         )
         .await

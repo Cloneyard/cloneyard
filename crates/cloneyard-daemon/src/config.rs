@@ -1,9 +1,11 @@
 use std::error::Error as _;
+use std::ffi::OsStr;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
 use std::{env, fs, io};
 
 use anyhow::Context as _;
+use cloneyard_provider_claude::foreign;
 use serde::{Deserialize, Deserializer};
 use tracing_subscriber::EnvFilter;
 
@@ -28,6 +30,9 @@ pub struct Sandbox {
     /// Paths that clones can't read besides the ones they never do, where `~/` is the home.
     #[serde(deserialize_with = "hidden")]
     pub hidden: Vec<PathBuf>,
+    /// Variables that clones get although they are named like a secret, such as `GITHUB_TOKEN`, also without the sandbox.
+    #[serde(deserialize_with = "variables")]
+    pub env: Vec<String>,
 }
 
 fn devices<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
@@ -67,6 +72,14 @@ fn hidden<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D:
         return Err(serde::de::Error::custom(format!("{path} {problem}")));
     }
     Ok(hidden)
+}
+
+fn variables<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    let names = Vec::<String>::deserialize(deserializer)?;
+    if let Some(name) = names.iter().find(|name| foreign(OsStr::new(name))) {
+        return Err(serde::de::Error::custom(format!("clones never get {name}")));
+    }
+    Ok(names)
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -250,6 +263,25 @@ mod tests {
             assert!(error.contains("line 2"), "{error}");
             assert!(
                 error.contains(&format!("{path} holds the whole home, which clones need")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_variables_of_the_sandbox_and_adds_none_by_default() {
+        let config = load("[sandbox]\nenv = [\"GITHUB_TOKEN\", \"NPM_TOKEN\"]\n").unwrap();
+        assert_eq!(config.sandbox.env, ["GITHUB_TOKEN", "NPM_TOKEN"]);
+        assert_eq!(Config::default().sandbox.env, Vec::<String>::new());
+    }
+
+    #[test]
+    fn rejects_a_variable_that_claude_never_inherits() {
+        for name in ["ANTHROPIC_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"] {
+            let error = error_of(&format!("[sandbox]\nenv = [\"NPM_TOKEN\", \"{name}\"]\n"));
+            assert!(error.contains("line 2"), "{error}");
+            assert!(
+                error.contains(&format!("clones never get {name}")),
                 "{error}"
             );
         }
