@@ -1,5 +1,5 @@
 use std::fs::{self, DirBuilder, File, Permissions, TryLockError};
-use std::future::{Future, IntoFuture as _};
+use std::future::Future;
 use std::io;
 use std::net::Ipv4Addr;
 use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
@@ -17,9 +17,6 @@ use crate::config::Retention;
 use crate::node::Node;
 use crate::sandbox::Sandboxing;
 use crate::{handoff, otlp, paths, process, retention, router, search, spool};
-
-/// How long the receiver of telemetry has to answer its last requests at shutdown.
-const RECEIVER_GRACE: Duration = Duration::from_secs(1);
 
 /// A daemon that holds the single-instance locks, has the node's database open and listens on its socket and for its clones' telemetry.
 pub struct Daemon {
@@ -119,13 +116,14 @@ impl Daemon {
         let telemetry_port = node.telemetry_port;
         let router = Arc::new(router::router(Arc::clone(&node)));
         let (stop_receiving, receiving_stopped) = oneshot::channel::<()>();
-        let mut receiving = tokio::spawn(
-            axum::serve(receiver, otlp::router(Arc::clone(&node)))
-                .with_graceful_shutdown(async {
-                    let _ = receiving_stopped.await;
-                })
-                .into_future(),
-        );
+        let receiving = tokio::spawn(otlp::serve(
+            receiver,
+            Arc::clone(&node),
+            otlp::CONNECTIONS,
+            async {
+                let _ = receiving_stopped.await;
+            },
+        ));
         let (stop_following, stopped) = oneshot::channel::<()>();
         let following = tokio::spawn(spool::follow(Arc::clone(&node), async {
             let _ = stopped.await;
@@ -179,11 +177,8 @@ impl Daemon {
         node.processes.shutdown(process::GRACE).await;
         // Only now, as a clone sends its last telemetry while it ends.
         let _ = stop_receiving.send(());
-        match tokio::time::timeout(RECEIVER_GRACE, &mut receiving).await {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(error))) => tracing::error!(%error, "the receiver of telemetry failed"),
-            Ok(Err(error)) => tracing::error!(%error, "the receiver of telemetry failed"),
-            Err(_) => receiving.abort(),
+        if let Err(error) = receiving.await {
+            tracing::error!(%error, "the receiver of telemetry failed");
         }
         let _ = stop_following.send(());
         if let Err(error) = following.await {

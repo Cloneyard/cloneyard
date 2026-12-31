@@ -1,8 +1,10 @@
 //! The receiver of the clones' telemetry: OTLP/HTTP JSON on `127.0.0.1`, where a token of its own tells each clone.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
+use std::future::Future;
+use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -14,11 +16,27 @@ use cloneyard_provider_claude::telemetry::{self, Event, Record};
 use cloneyard_store::{
     ApiError, ApiRequest, NewTelemetry, TelemetryEvent, ToolDecision, ToolResult,
 };
+use hyper::server::conn::http1;
+use hyper_util::rt::TokioIo;
+use hyper_util::server::graceful::GracefulShutdown;
+use hyper_util::service::TowerToHyperService;
 use serde_json::json;
+use tokio::net::TcpListener;
+use tokio::task::{AbortHandle, JoinSet};
+use tokio::time::{sleep, timeout};
 use ulid::Ulid;
 use uuid::Uuid;
 
 use crate::node::Node;
+
+/// The most connections the receiver holds, a quarter of the 1,024 descriptors that systemd gives a daemon.
+pub(crate) const CONNECTIONS: usize = 256;
+
+/// How long a connection has for its request and the answer, which is how long Claude Code waits for one.
+const DEADLINE: Duration = Duration::from_secs(10);
+
+/// How long the last requests have for their answers at shutdown.
+const GRACE: Duration = Duration::from_secs(1);
 
 /// The largest export the receiver reads, so no process can make the daemon hold a huge one.
 const LIMIT: usize = 16 * 1024 * 1024;
@@ -54,8 +72,52 @@ impl Tokens {
     }
 }
 
+/// Receives telemetry on `listener` until `stopped` completes, over at most `most` connections: each takes one request, and the oldest one makes room for the next.
+pub(crate) async fn serve(
+    listener: TcpListener,
+    node: Arc<Node>,
+    most: usize,
+    stopped: impl Future<Output = ()>,
+) {
+    let service = TowerToHyperService::new(router(node));
+    let graceful = GracefulShutdown::new();
+    let mut connections = JoinSet::new();
+    let mut by_age = VecDeque::<AbortHandle>::new();
+    let mut stopped = pin!(stopped);
+    loop {
+        let stream = tokio::select! {
+            () = &mut stopped => break,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => stream,
+                Err(error) => {
+                    tracing::warn!(%error, "cannot accept a connection for telemetry");
+                    // Errors like EMFILE come back at once, so retrying without a pause spins.
+                    sleep(Duration::from_millis(100)).await;
+                    continue;
+                }
+            },
+            Some(_) = connections.join_next(), if !connections.is_empty() => continue,
+        };
+        by_age.retain(|connection| !connection.is_finished());
+        if by_age.len() >= most
+            && let Some(oldest) = by_age.pop_front()
+        {
+            tracing::debug!("closing the oldest connection for telemetry");
+            oldest.abort();
+        }
+        // Closing a kept-alive connection could cut an export, which Claude Code doesn't send again.
+        let connection = http1::Builder::new()
+            .keep_alive(false)
+            .serve_connection(TokioIo::new(stream), service.clone());
+        by_age.push_back(connections.spawn(timeout(DEADLINE, graceful.watch(connection))));
+    }
+    drop(listener);
+    let _ = timeout(GRACE, graceful.shutdown()).await;
+    connections.shutdown().await;
+}
+
 /// The receiver's one route, `POST /v1/logs`.
-pub(crate) fn router(node: Arc<Node>) -> Router {
+fn router(node: Arc<Node>) -> Router {
     Router::new().route("/v1/logs", post(logs)).with_state(node)
 }
 
@@ -181,6 +243,7 @@ fn record(record: Record) -> NewTelemetry {
 #[cfg(test)]
 mod tests {
     use std::fmt::Write as _;
+    use std::future::pending;
     use std::sync::Arc;
 
     use cloneyard_api::clone::{Clone, Usage};
@@ -188,18 +251,22 @@ mod tests {
     use tempfile::TempDir;
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
     use tokio::net::{TcpListener, TcpStream};
+    use tokio::time::Instant;
 
-    use super::{LIMIT, router};
+    use super::{CONNECTIONS, DEADLINE, LIMIT};
     use crate::node::Node;
     use crate::router::tests::open_node;
     use crate::spool::tests::add_clone;
 
     /// The receiver of `node` on a free port, which it gives.
     async fn serve(node: &Arc<Node>) -> u16 {
+        serve_at_most(node, CONNECTIONS).await
+    }
+
+    async fn serve_at_most(node: &Arc<Node>, most: usize) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let app = router(Arc::clone(node));
-        tokio::spawn(async move { axum::serve(listener, app).await });
+        tokio::spawn(super::serve(listener, Arc::clone(node), most, pending()));
         port
     }
 
@@ -207,7 +274,7 @@ mod tests {
     async fn post(port: u16, headers: &[(&str, &str)], body: &[u8]) -> (u16, String) {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
         let mut request = format!(
-            "POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nContent-Length: {}\r\n",
+            "POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n",
             body.len()
         );
         for (name, value) in headers {
@@ -386,5 +453,48 @@ mod tests {
             }})
         );
         assert_eq!(usage(&node, &other).await, Usage::default());
+    }
+
+    #[tokio::test]
+    async fn the_oldest_connection_makes_room_for_the_next() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let port = serve_at_most(&node, 2).await;
+        let mut oldest = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let mut older = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+
+        let answer = post(port, &[JSON], b"{}").await;
+
+        assert_eq!(answer.0, 401);
+        assert_eq!(oldest.read(&mut [0; 1]).await.unwrap(), 0);
+        older
+            .write_all(b"POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = String::new();
+        older.read_to_string(&mut response).await.unwrap();
+        assert!(response.starts_with("HTTP/1.1 401 "), "{response}");
+    }
+
+    #[tokio::test]
+    async fn a_request_that_does_not_arrive_in_time_loses_its_connection() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, _) = add_clone(&node, dir.path(), "s1").await;
+        let token = node.tokens.issue(clone.id);
+        let port = serve(&node).await;
+        let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let start = format!(
+            "POST /v1/logs HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\n\
+             Content-Type: application/json\r\nContent-Length: 2\r\n\r\n{{"
+        );
+        stream.write_all(start.as_bytes()).await.unwrap();
+        tokio::time::pause();
+        let started = Instant::now();
+
+        let read = stream.read(&mut [0; 1]).await.unwrap();
+
+        assert_eq!(read, 0);
+        assert_eq!(started.elapsed().as_secs(), DEADLINE.as_secs());
     }
 }

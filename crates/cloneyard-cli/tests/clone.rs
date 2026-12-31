@@ -10,11 +10,12 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use rustix::process::{Pid, Resource, Rlimit, prlimit};
 use rustix::termios::{LocalModes, ttyname};
 
 use common::{
     Daemon, LOG_IN, NO_DECISIONS, NODE_TOML, Node, account_add, add_crm, bin_path, claude_dir,
-    fake_claude, project_add, stderr_of_failure, stdout_of_success, wait_until,
+    entries, fake_claude, project_add, stderr_of_failure, stdout_of_success, wait_until,
 };
 
 mod common;
@@ -3289,6 +3290,48 @@ fn with_a_fixed_telemetry_port_what_an_adopted_clone_sends_after_the_start_is_co
         "CT-0001  app  app  personal  interactive  idle  2 in  10 out  34.2k cache  $0.0067",
     );
     assert_eq!(recorded(&node, &session, "telemetry"), "{}");
+}
+
+#[test]
+fn with_more_idle_telemetry_connections_than_descriptors_cy_answers_and_an_export_is_counted() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{SEND_TELEMETRY}\n{ANSWER}"));
+    let used = |handle| {
+        format!("{handle}  app  app  personal  headless  idle  2 in  10 out  34.2k cache  $0.0067")
+    };
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(&node, &used("CT-0001"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let endpoint = recorded(&node, &session, "endpoint");
+    let address = endpoint
+        .strip_prefix("http://")
+        .and_then(|rest| rest.strip_suffix("/v1/logs"))
+        .unwrap_or_else(|| panic!("endpoint {endpoint}"));
+    let descriptors = Rlimit {
+        current: Some(384),
+        maximum: Some(384),
+    };
+    let pid = daemon.0.id();
+    prlimit(
+        Pid::from_raw(pid.try_into().unwrap()),
+        Resource::Nofile,
+        descriptors,
+    )
+    .unwrap();
+
+    let _idle: Vec<TcpStream> = (0..450)
+        .map(|_| TcpStream::connect(address).unwrap())
+        .collect();
+    let mut open = 0;
+    wait_until("the daemon to take the connections", || {
+        let before = open;
+        open = entries(Path::new(&format!("/proc/{pid}/fd"))).len();
+        open > 200 && open == before
+    });
+
+    stdout_of_success(&node.cy("ping").output().unwrap());
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(&node, &used("CT-0002"));
 }
 
 #[test]
