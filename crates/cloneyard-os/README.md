@@ -5,6 +5,7 @@ What more than one of Cloneyard's crates needs of processes and files, so a fix 
 ## Scope
 
 - `wrap`: puts a command behind another one, after `--`, with its arguments, environment and directory.
+- `read_regular`: reads a file that a clone can write, which has to be a regular one of at most a given size and no link.
 
 ## Out of scope
 

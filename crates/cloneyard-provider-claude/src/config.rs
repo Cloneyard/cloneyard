@@ -1,12 +1,12 @@
 //! Claude Code's own settings of an account, in `.claude.json` in its config directory.
 
-use std::fs::File;
-use std::io::{Read as _, Write as _};
+use std::io::Write as _;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use anyhow::{Context as _, bail};
-use rustix::fs::{Mode, OFlags};
+use cloneyard_os::{ReadError, read_regular};
+use rustix::fs::CWD;
 use rustix::io::Errno;
 use serde_json::{Map, Value};
 
@@ -83,25 +83,16 @@ fn change(
         .with_context(|| format!("cannot write {}", path.display()))
 }
 
-/// What the regular file at `path` holds, or `None` when it is missing; a clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
+/// What the regular file at `path` holds, or `None` when it is missing.
 fn read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
-    let file = match rustix::fs::open(path, flags, Mode::empty()) {
-        Ok(opened) => File::from(opened),
-        Err(Errno::NOENT) => return Ok(None),
-        Err(Errno::LOOP) => bail!("it is a symbolic link"),
-        Err(error) => return Err(error.into()),
-    };
-    if !file.metadata()?.is_file() {
-        bail!("it is not a regular file");
+    match read_regular(CWD, path, LIMIT) {
+        Ok(json) => Ok(Some(json)),
+        Err(ReadError::Open(Errno::NOENT)) => Ok(None),
+        Err(ReadError::Open(Errno::LOOP)) => bail!("it is a symbolic link"),
+        Err(ReadError::NotRegular) => bail!("it is not a regular file"),
+        Err(ReadError::TooLarge) => bail!("it has more than {LIMIT} bytes"),
+        Err(error) => Err(error.into()),
     }
-    let mut file = file.take(LIMIT + 1);
-    let mut json = Vec::new();
-    file.read_to_end(&mut json)?;
-    if file.limit() == 0 {
-        bail!("it has more than {LIMIT} bytes");
-    }
-    Ok(Some(json))
 }
 
 #[cfg(test)]

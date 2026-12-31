@@ -292,12 +292,17 @@ dependencies = [
 [[package]]
 name = "cloneyard-os"
 version = "0.0.1"
+dependencies = [
+ "rustix",
+ "thiserror",
+]
 
 [[package]]
 name = "cloneyard-provider-claude"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "cloneyard-os",
  "rustix",
  "serde",
  "serde_json",

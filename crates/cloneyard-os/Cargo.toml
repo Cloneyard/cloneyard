@@ -6,5 +6,9 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[dependencies]
+rustix = { version = "1.1.6", features = ["fs"] }
+thiserror.workspace = true
+
 [lints]
 workspace = true
