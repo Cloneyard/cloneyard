@@ -193,6 +193,19 @@ impl Changes<'_> {
         Ok(())
     }
 
+    /// Removes the rows of `table`, which is only appended to, whose `seq` the query `rows` gives, and tells how many went.
+    pub(crate) fn drop_rows(
+        &mut self,
+        table: &str,
+        rows: &str,
+        params: impl Params,
+    ) -> rusqlite::Result<usize> {
+        self.transaction.execute(
+            &format!("DELETE FROM {table} WHERE seq IN ({rows})"),
+            params,
+        )
+    }
+
     /// Sets the columns in `fields` of the row of `entity` whose key columns, also in `fields`, have the given values.
     pub(crate) fn update(
         &mut self,
