@@ -1,7 +1,7 @@
 //! What the daemon puts in a clone's sandbox, and whether it sandboxes clones at all.
 
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::DirBuilder;
 use std::io;
 use std::os::unix::ffi::OsStrExt as _;
@@ -99,7 +99,7 @@ pub(crate) async fn enter(
         .await
         .map_err(|error| format!("cannot sandbox the clone: {error:#}"))?;
     provider::inside_sandbox(&mut claude);
-    use_caches(&mut claude, &node.data_dir);
+    use_caches(&mut claude, &node.data_dir, |name| env::var_os(name));
     sign_nothing(&mut claude, env::var("GIT_CONFIG_COUNT").ok().as_deref());
     within(&policy, &claude).map_err(|error| format!("cannot start claude: {error}"))
 }
@@ -232,14 +232,38 @@ fn caches(data_dir: &Path) -> anyhow::Result<PathBuf> {
     Ok(caches)
 }
 
-/// Points the build tools of `command` at the caches in `data_dir`.
-fn use_caches(command: &mut Command, data_dir: &Path) {
+/// Points the build tools of `command` at the caches in `data_dir`, after the options that Gradle and Maven have in the `inherited` environment.
+fn use_caches(
+    command: &mut Command,
+    data_dir: &Path,
+    inherited: impl Fn(&str) -> Option<OsString>,
+) {
     let caches = data_dir.join("caches");
+    let maven = caches.join("maven");
+    let mut maven_home = OsString::from("-Duser.home=");
+    maven_home.push(&maven);
+    let options = |name, option: &OsStr| match inherited(name) {
+        Some(mut options) => {
+            options.push(" ");
+            options.push(option);
+            options
+        }
+        None => option.to_owned(),
+    };
     command
         .env("XDG_CACHE_HOME", &caches)
         .env("CARGO_HOME", caches.join("cargo"))
         .env("npm_config_cache", caches.join("npm"))
-        .env("GOMODCACHE", caches.join("go-mod"));
+        .env("GOMODCACHE", caches.join("go-mod"))
+        .env("GRADLE_USER_HOME", caches.join("gradle"))
+        // A Gradle daemon would also take the builds of other clones, whose checkouts its sandbox hides.
+        .env(
+            "GRADLE_OPTS",
+            options("GRADLE_OPTS", OsStr::new("-Dorg.gradle.daemon=false")),
+        )
+        .env("MAVEN_USER_HOME", maven.join(".m2"))
+        // Maven fails on settings it can't read, and only its home says where they are.
+        .env("MAVEN_OPTS", options("MAVEN_OPTS", &maven_home));
 }
 
 /// Turns off the signing of commits and tags for git in `command`, as the sandbox hides the keys, after the `inherited` count of `GIT_CONFIG_*` entries.
@@ -265,7 +289,7 @@ mod tests {
     use tempfile::TempDir;
     use tokio::process::Command;
 
-    use super::{borrowed_objects, objects_of, paths, sign_nothing};
+    use super::{borrowed_objects, objects_of, paths, sign_nothing, use_caches};
     use crate::repo::tests::repo;
     use crate::router::tests::{new_repo, open_node};
     use crate::spool::tests::add_clone;
@@ -381,6 +405,37 @@ mod tests {
                 "GIT_CONFIG_KEY_3=tag.gpgsign",
                 "GIT_CONFIG_VALUE_2=false",
                 "GIT_CONFIG_VALUE_3=false",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_build_tools_use_the_caches_and_keep_the_options_that_the_environment_already_has() {
+        let mut command = Command::new("claude");
+
+        use_caches(&mut command, Path::new("/data"), |name| {
+            (name == "MAVEN_OPTS").then(|| "-Xmx2g".into())
+        });
+
+        let set: Vec<String> = command
+            .as_std()
+            .get_envs()
+            .map(|(name, value)| {
+                let [name, value] = [name, value.unwrap()].map(|part| part.to_str().unwrap());
+                format!("{name}={value}")
+            })
+            .collect();
+        assert_eq!(
+            set,
+            [
+                "CARGO_HOME=/data/caches/cargo",
+                "GOMODCACHE=/data/caches/go-mod",
+                "GRADLE_OPTS=-Dorg.gradle.daemon=false",
+                "GRADLE_USER_HOME=/data/caches/gradle",
+                "MAVEN_OPTS=-Xmx2g -Duser.home=/data/caches/maven",
+                "MAVEN_USER_HOME=/data/caches/maven/.m2",
+                "XDG_CACHE_HOME=/data/caches",
+                "npm_config_cache=/data/caches/npm",
             ]
         );
     }
