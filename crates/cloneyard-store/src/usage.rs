@@ -6,8 +6,11 @@ use cloneyard_api::clone::Usage;
 use cloneyard_api::usage::{ProjectUsage, ToolUsage};
 use ulid::Ulid;
 
-use crate::clone::{sums, usage};
+use crate::clone::{USAGE, sums, usage};
 use crate::store::Store;
+
+/// The milliseconds of a day.
+pub(crate) const DAY: i64 = 86_400_000;
 
 /// One tool call with what the counts need of it.
 struct Call {
@@ -40,7 +43,7 @@ struct Tally {
 }
 
 impl Store {
-    /// What each project of node `node_id` used at or after `since`, in milliseconds since the Unix epoch, or project `project_id` alone when given; sorted by name, without those that used nothing.
+    /// What each project of node `node_id` used at or after `since`, in milliseconds since the Unix epoch, or project `project_id` alone when given; sorted by name, without those that used nothing. A day whose model requests are no longer kept counts whole.
     ///
     /// # Errors
     ///
@@ -52,13 +55,14 @@ impl Store {
         project_id: Option<Ulid>,
     ) -> anyhow::Result<Vec<ProjectUsage>> {
         self.call(move |connection| {
+            let columns = USAGE.join(", ");
             let mut statement = connection.prepare(&format!(
                 "WITH used AS ( \
-                     SELECT 'clone' AS kind, clone_id, at, input_tokens, output_tokens, \
-                     cache_read_tokens, cache_creation_tokens, cost_usd_micros FROM api_request \
+                     SELECT 'clone' AS kind, clone_id, at, {columns} FROM api_request \
                      UNION ALL \
-                     SELECT kind, clone_id, at, input_tokens, output_tokens, \
-                     cache_read_tokens, cache_creation_tokens, cost_usd_micros FROM own_turn \
+                     SELECT 'clone', clone_id, (day + 1) * {DAY} - 1, {columns} FROM usage_day \
+                     UNION ALL \
+                     SELECT kind, clone_id, at, {columns} FROM own_turn \
                  ) \
                  SELECT project.name, used.kind, {} FROM used \
                  JOIN clone ON clone.id = used.clone_id \
@@ -289,7 +293,7 @@ mod tests {
     use ulid::Ulid;
 
     use self::Outcome::{Denied, Failed, Ran};
-    use super::{command_start, in_checkout};
+    use super::{DAY, command_start, in_checkout};
     use crate::clone::tests::{Fixture, add, fixture};
     use crate::hook::tests::{add_event, event};
     use crate::store::tests::{new_repo, open, open_at, sql};
@@ -616,6 +620,57 @@ mod tests {
         assert_eq!(every, [of("api", 1_000, 0), of("app", 110, 220)]);
         assert_eq!(only_app, [of("app", 110, 220)]);
         assert_eq!((later, elsewhere.unwrap()), (Vec::new(), Vec::new()));
+    }
+
+    /// Adds `count` to what clone `clone` used in day `day`, whose requests are no longer kept.
+    fn add_day(dir: &TempDir, clone: &Clone, day: i64, count: i64) {
+        sql(dir)
+            .execute(
+                "INSERT INTO usage_day (id, clone_id, session_id, day, input_tokens, output_tokens, \
+                 cache_read_tokens, cache_creation_tokens, cost_usd_micros) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, 2 * ?5, 3 * ?5, 4 * ?5, 5 * ?5)",
+                (
+                    Ulid::generate().to_string(),
+                    clone.id.to_string(),
+                    clone.sessions[0].id.to_string(),
+                    day,
+                    count,
+                ),
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_day_without_its_requests_counts_for_its_session_and_whole_when_the_period_starts_in_it()
+     {
+        let dir = TempDir::new().unwrap();
+        let store = open(&dir).await;
+        let app = fixture(&store).await;
+        let [both, days_only] = [add(&store, &app, "s1").await, add(&store, &app, "s2").await];
+        let today = T / DAY;
+        request(&store, &both, T, 1).await;
+        for (clone, day, count) in [
+            (&both, today - 40, 10),
+            (&both, today - 40, 20),
+            (&both, today - 41, 400),
+            (&days_only, today - 40, 5_000),
+        ] {
+            add_day(&dir, clone, day, count);
+        }
+        let start = (today - 40) * DAY;
+
+        let listed = store.clones(app.node).await.unwrap();
+        let mut counted = Vec::new();
+        for since in [start - 1, start, start + DAY - 1, start + DAY] {
+            let projects = store.project_usage(app.node, since, None).await.unwrap();
+            counted.push(projects[0].clones);
+        }
+
+        let clones: Vec<Usage> = listed.iter().map(|clone| clone.usage).collect();
+        let sessions: Vec<Usage> = listed.iter().map(|clone| clone.sessions[0].usage).collect();
+        assert_eq!(clones, [used(431), used(5_000)]);
+        assert_eq!(sessions, clones);
+        assert_eq!(counted, [used(5_431), used(5_031), used(5_031), used(1)]);
     }
 
     #[tokio::test]
