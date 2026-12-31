@@ -8,13 +8,21 @@ use crate::hook::Refused;
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
 
-/// The SQL of the sessions of a clone, each with the sums of what its model requests used.
+/// The SQL of the sessions of a clone, each with the sums of what its model requests used, those that are no longer kept included.
 fn sessions_sql() -> String {
+    // A join with the union of both tables would build that union again for every clone.
+    let used = |join: &str, table: &str| {
+        format!(
+            "SELECT session.id, session.rowid AS started, session.provider_id, {} FROM session \
+             {join} {table} ON {table}.session_id = session.id WHERE session.clone_id = ?1",
+            USAGE.join(", ")
+        )
+    };
     format!(
-        "SELECT session.id, session.provider_id, {} FROM session \
-         LEFT JOIN api_request ON api_request.session_id = session.id \
-         WHERE session.clone_id = ?1 GROUP BY session.id ORDER BY session.rowid",
-        sums("api_request")
+        "SELECT id, provider_id, {} FROM ({} UNION ALL {}) AS used GROUP BY id ORDER BY started",
+        sums("used"),
+        used("LEFT JOIN", "api_request"),
+        used("JOIN", "usage_day")
     )
 }
 
@@ -522,17 +530,20 @@ fn read(
     .collect()
 }
 
+/// The columns of what something used, in the order that `usage` takes their sums.
+pub(crate) const USAGE: [&str; 5] = [
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_creation_tokens",
+    "cost_usd_micros",
+];
+
 /// The SQL of the sums over the rows of `table` that `usage` takes; a cast of `TOTAL` stops at the largest integer, where `SUM` fails.
 pub(crate) fn sums(table: &str) -> String {
-    [
-        "input_tokens",
-        "output_tokens",
-        "cache_read_tokens",
-        "cache_creation_tokens",
-        "cost_usd_micros",
-    ]
-    .map(|column| format!("CAST(TOTAL({table}.{column}) AS INTEGER)"))
-    .join(", ")
+    USAGE
+        .map(|column| format!("CAST(TOTAL({table}.{column}) AS INTEGER)"))
+        .join(", ")
 }
 
 /// The usage from its `sums`, where a negative one counts as none.
@@ -1021,13 +1032,16 @@ pub(crate) mod tests {
         let reads: Vec<&str> = plan
             .iter()
             .map(String::as_str)
-            .filter(|step| !step.starts_with("USE TEMP B-TREE"))
+            .filter(|step| step.starts_with("SEARCH") || step.starts_with("SCAN"))
             .collect();
         assert_eq!(
             reads,
             [
                 "SEARCH session USING INDEX session_clone (clone_id=?)",
                 "SEARCH api_request USING INDEX api_request_session (session_id=?) LEFT-JOIN",
+                "SEARCH session USING INDEX session_clone (clone_id=?)",
+                "SEARCH usage_day USING INDEX usage_day_session (session_id=?)",
+                "SCAN used",
             ]
         );
     }

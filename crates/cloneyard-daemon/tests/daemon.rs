@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use cloneyard_api::rpc::Discover;
 use cloneyard_api::system::{Ping, PingResult, Version};
-use cloneyard_daemon::{Daemon, Sandboxing, paths};
+use cloneyard_daemon::{Daemon, Retention, Sandboxing, paths};
 use cloneyard_rpc::Client;
 use serde_json::Value;
 use tempfile::TempDir;
@@ -45,9 +45,15 @@ struct Running {
 }
 
 async fn start(dirs: &Dirs) -> Running {
-    let daemon = Daemon::bind(&dirs.runtime, &dirs.data, SANDBOXED, 0)
-        .await
-        .unwrap();
+    let daemon = Daemon::bind(
+        &dirs.runtime,
+        &dirs.data,
+        SANDBOXED,
+        0,
+        Retention::default(),
+    )
+    .await
+    .unwrap();
     let socket = daemon.socket().to_owned();
     let telemetry_port = daemon.telemetry_port();
     let (stop, stopped) = oneshot::channel();
@@ -216,7 +222,15 @@ async fn refuses_to_start_on_a_telemetry_port_in_use_and_names_the_setting() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = taken.local_addr().unwrap().port();
 
-    let Err(error) = Daemon::bind(&dirs.runtime, &dirs.data, SANDBOXED, port).await else {
+    let Err(error) = Daemon::bind(
+        &dirs.runtime,
+        &dirs.data,
+        SANDBOXED,
+        port,
+        Retention::default(),
+    )
+    .await
+    else {
         panic!("the daemon started on a port in use");
     };
 
@@ -235,7 +249,15 @@ async fn refuses_a_second_daemon_on_the_same_data_dir() {
     let first = start(&dirs).await;
     let other_runtime = dirs.temp.path().join("other").join("cloneyard");
 
-    let Err(error) = Daemon::bind(&other_runtime, &dirs.data, SANDBOXED, 0).await else {
+    let Err(error) = Daemon::bind(
+        &other_runtime,
+        &dirs.data,
+        SANDBOXED,
+        0,
+        Retention::default(),
+    )
+    .await
+    else {
         panic!("a second daemon opened the same data dir");
     };
 
@@ -252,7 +274,15 @@ async fn refuses_a_second_instance() {
     let dirs = Dirs::new();
     let first = start(&dirs).await;
 
-    let Err(error) = Daemon::bind(&dirs.runtime, &dirs.data, SANDBOXED, 0).await else {
+    let Err(error) = Daemon::bind(
+        &dirs.runtime,
+        &dirs.data,
+        SANDBOXED,
+        0,
+        Retention::default(),
+    )
+    .await
+    else {
         panic!("a second daemon started");
     };
 

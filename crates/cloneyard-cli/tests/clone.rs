@@ -2741,6 +2741,43 @@ app      total     9.1k  150   9.5k  $0.0027
     );
 }
 
+#[test]
+fn a_start_with_a_shorter_retention_drops_the_old_tool_calls_and_keeps_the_totals() {
+    let (node, _repo, daemon) = node_with_project_and_account();
+    fake_headless(
+        &node,
+        &format!(
+            "{RECORD}\n{HOOK}\n{SEND_TELEMETRY}\n{TOOL_CALLS}\n{FIRST_AND_SECOND_CALLS}\n{ANSWER}"
+        ),
+    );
+    let tools = || stdout_of_success(&usage_tools(&node, &[]));
+    let totals = || {
+        let usage = node.cy("usage").args(["--since", "36500d"]).output();
+        (clones(&node), stdout_of_success(&usage.unwrap()))
+    };
+    stdout_of_success(&run(&node, "first"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  2 in  10 out  34.2k cache  $0.0067",
+    );
+    wait_until("the tool calls", || tools().contains("Bash(cargo test …)"));
+    let before = totals();
+    daemon.terminate();
+    fs::write(
+        node.home.path().join("config/cloneyard/node.toml"),
+        format!("{NODE_TOML}[retention]\ndays = 1\n"),
+    )
+    .unwrap();
+
+    let _daemon = start_daemon(&node);
+
+    wait_until("the old call to go", || {
+        !tools().contains("Bash(cargo test …)")
+    });
+    assert!(tools().contains("Bash(gh api …)"), "{}", tools());
+    assert_eq!(totals(), before);
+}
+
 fn usage_tools(node: &Node, args: &[&str]) -> std::process::Output {
     node.cy("usage").arg("tools").args(args).output().unwrap()
 }

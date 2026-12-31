@@ -60,6 +60,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy clone rm <handle>...` deletes the files of clones that have ended and takes them off `cy clones`, while their usage, handoffs and decisions stay; a clone with commits or files that are nowhere else needs `--force` ([#96](https://github.com/Cloneyard/cloneyard/issues/96)).
 - Clones open only seven devices instead of all of `/dev`, such as `/dev/null`, `/dev/urandom` and `/dev/shm` ([#92](https://github.com/Cloneyard/cloneyard/issues/92)).
 - `[sandbox] devices` in `node.toml` lets clones open more, such as `/dev/kvm` ([#92](https://github.com/Cloneyard/cloneyard/issues/92)).
+- The daemon drops hook events and telemetry after 30 days, or as many as `[retention] days` in `node.toml` says, while `cy clones` and `cy usage` go on counting their tokens and cost ([#97](https://github.com/Cloneyard/cloneyard/issues/97)).
 
 ### Fixed
 

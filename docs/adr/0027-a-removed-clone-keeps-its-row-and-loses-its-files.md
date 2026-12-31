@@ -51,4 +51,4 @@ On git 2.43, kernel 7.0 and Claude Code 2.1.323:
 - Uncommitted files in a second worktree that the clone made aren't seen; its commits are.
 - A process that outlived its clone can put a file back during the deletion, and the next start deletes it.
 - The session's transcript stays in the account's directory, and so does the checkout's entry in its `.claude.json`, 1–2 KB for each clone.
-- The database only grows, as removing a clone frees none of its rows.
+- Removing a clone frees none of its rows; its hook events and telemetry go with their age, as [ADR 0028](0028-events-go-after-30-days-and-their-usage-stays-per-day.md) says.

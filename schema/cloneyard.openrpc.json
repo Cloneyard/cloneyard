@@ -2720,7 +2720,7 @@
           "name": "since",
           "required": true,
           "schema": {
-            "description": "The start of the period, in milliseconds since the Unix epoch.",
+            "description": "The start of the period, in milliseconds since the Unix epoch; a day whose telemetry the node no longer keeps counts whole.",
             "type": "integer",
             "format": "int64"
           }

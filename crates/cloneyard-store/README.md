@@ -7,7 +7,7 @@ A SQLite database on a thread of its own: the node's `cloneyard.db`, and any oth
 - `Store::open`: opens or creates the file in WAL mode with foreign keys on, and migrates it to the latest schema.
 - A `VACUUM INTO` copy in `backups/` beside the file, before new migrations run on a database that has a schema.
 - A refusal to open a database whose schema is newer than the binary, which points at `backups/`.
-- The tables `meta`, `change_log`, `project`, `repo`, `repo_path`, `repo_scan`, `rules`, `property`, `account`, `account_dir`, `clone`, `session`, `hook_event`, `handoff`, `decision`, `decision_search`, `own_turn`, `api_request`, `api_error`, `tool_result` and `tool_decision`, in `migrations/`.
+- The tables `meta`, `change_log`, `project`, `repo`, `repo_path`, `repo_scan`, `rules`, `property`, `account`, `account_dir`, `clone`, `session`, `hook_event`, `handoff`, `decision`, `decision_search`, `own_turn`, `usage_day`, `api_request`, `api_error`, `tool_result` and `tool_decision`, in `migrations/`.
 - The node id, created the first time it is asked for.
 - Projects with their repos and the repos' paths and remotes on a node; a new project, with its repo and its path when it has one, goes in one transaction, as does a repo added to a project with its path. A path or remote another repo has is refused, and so is a repo name its project has; `set_repo_remote` gives a repo without one its remote.
 - The last scan of a repo, as JSON, under its remote or, for a repo without one, with the repo: `keep_scan` replaces the one kept before in its row, in one transaction, and `last_scan` reads a repo's by its remote or else its id.
@@ -23,6 +23,7 @@ A SQLite database on a thread of its own: the node's `cloneyard.db`, and any oth
 - Telemetry records of clones, only ever appended: one export goes in one transaction with each session that is new, a request or tool call the clone already has adds nothing, and a record with another clone's session is refused alone. A clone and each of its sessions sum the usage of their requests.
 - The tool calls of a node's clones since a point in time, of one project or all, each joined to its hook by `tool_use_id` and counted per tool and the start of its command or its path in the checkout: the calls, the average result in tokens, the errors, the retries after an error and the denials.
 - The usage of each project since a point in time: that of its clones' requests, of its handoffs and of its searches.
+- Retention: `drop_before` drops hook events and telemetry from before a day, up to 1,000 rows of a table in one transaction, and adds what the dropped requests used to `usage_day`, per session and day, which every sum of usage counts. A hook event stays while a handoff or a search is about it or still has to read it, which for a clone that hasn't ended goes for each event since its last ones.
 - One write path for entity tables, which adds a `change_log` row for each entity a transaction changes, with the node id and an HLC timestamp that never goes back; an update logs the key and the fields it set, and a delete the key.
 
 ## Out of scope

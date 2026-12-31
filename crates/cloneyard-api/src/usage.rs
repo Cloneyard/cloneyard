@@ -18,7 +18,7 @@ impl Method for Projects {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectsParams {
-    /// The start of the period, in milliseconds since the Unix epoch.
+    /// The start of the period, in milliseconds since the Unix epoch; a day whose telemetry the node no longer keeps counts whole.
     pub since: i64,
     /// The name of the only project to count, or every project when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]

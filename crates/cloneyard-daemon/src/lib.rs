@@ -18,6 +18,7 @@ mod property;
 mod proposal;
 mod removal;
 mod repo;
+mod retention;
 mod router;
 mod rules;
 mod run;
@@ -29,7 +30,7 @@ mod turn;
 mod usage;
 pub mod work;
 
-pub use config::{Config, Log, Telemetry};
+pub use config::{Config, Log, Retention, Telemetry};
 pub use daemon::Daemon;
 pub use run::run;
 pub use sandbox::Sandboxing;

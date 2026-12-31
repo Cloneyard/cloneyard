@@ -16,6 +16,7 @@ pub struct Config {
     pub sandbox: Sandbox,
     pub log: Log,
     pub telemetry: Telemetry,
+    pub retention: Retention,
 }
 
 #[derive(Debug, Default, PartialEq, Eq, Deserialize)]
@@ -52,6 +53,19 @@ pub struct Telemetry {
 impl Default for Telemetry {
     fn default() -> Self {
         Self { port: 7318 }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Retention {
+    /// For how many days the daemon keeps the hook events and telemetry of clones; 0 keeps them for good.
+    pub days: u32,
+}
+
+impl Default for Retention {
+    fn default() -> Self {
+        Self { days: 30 }
     }
 }
 
@@ -191,6 +205,22 @@ mod tests {
     #[test]
     fn rejects_a_telemetry_port_out_of_range() {
         let error = error_of("[telemetry]\nport = 70000\n");
+        assert!(error.contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn reads_the_days_of_the_retention_and_takes_30_by_default() {
+        for days in [0, 90] {
+            let config = load(&format!("[retention]\ndays = {days}\n")).unwrap();
+            assert_eq!(config.retention.days, days);
+        }
+        assert_eq!(Config::default().retention.days, 30);
+    }
+
+    #[test]
+    fn rejects_a_negative_retention() {
+        let error = error_of("[retention]\ndays = -1\n");
+        assert!(error.contains("node.toml"), "{error}");
         assert!(error.contains("line 2"), "{error}");
     }
 
