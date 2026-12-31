@@ -79,6 +79,24 @@ While one of them is missing, clones end `error` with `cannot open /dev/kvm: No 
 A program that opens a terminal of its own, such as `script`, needs `/dev/ptmx` and `/dev/pts`. The terminals of your other sessions are in `/dev/pts` too, so clones can then read and write those.
 </Aside>
 
+## Variables
+
+A clone gets the environment of the daemon, which is that of the shell you started it in, except:
+
+- `ANTHROPIC_*`, `CLAUDE*` and `OTEL_*`
+- the variables whose names end, in upper or lower case, with `TOKEN`, `SECRET`, `PASSWORD`, `API_KEY`, `ACCESS_KEY`, `SECRET_KEY` or `PRIVATE_KEY`, such as `GITHUB_TOKEN`
+
+The daemon logs the names of the second group at its start. When a build or an MCP server of your repo needs one, name it and restart the daemon; clones [without the sandbox](#without-landlock) follow this list too:
+
+```toml title="~/.config/cloneyard/node.toml"
+[sandbox]
+env = ["NPM_TOKEN"]
+```
+
+<Aside type="caution">
+A clone still gets a secret under another name, such as the password in a `DATABASE_URL`, and still reads one that you wrote in a file outside the [hidden paths](#hidden-paths-in-your-home), such as `~/.zshrc`.
+</Aside>
+
 ## What a clone reaches
 
 - No Unix stream or seqpacket socket: creating one fails with `EACCES`, so a clone reaches neither Docker, systemd, tmux, D-Bus, an SSH agent, the daemon nor the holder of an interactive clone. Datagram sockets and socket pairs work.
@@ -89,7 +107,7 @@ A program that opens a terminal of its own, such as `script`, needs `/dev/ptmx` 
 ## What a clone still sees
 
 - its account's Claude Code login, which Claude Code needs
-- the daemon's environment, except `ANTHROPIC_*`, `CLAUDE*` and `OTEL_*`
+- the daemon's environment, apart from [your secrets](#variables)
 - the files other processes keep in `/tmp`
 
 An interactive clone's `claude` runs in the sandbox on a terminal that its holder keeps outside it. The holder's socket lies in `holders/` in the daemon's runtime directory, with the clones' telemetry tokens, so no clone can write there or read a file there.
