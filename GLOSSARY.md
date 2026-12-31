@@ -84,6 +84,10 @@ _Avoid_: hook, callback, notification
 The directory in a clone's own one where its hook events, and the states an interactive clone's terminal reports, wait for the daemon, with the decisions it proposes, a file each, until the daemon records them.
 _Avoid_: queue, inbox, outbox
 
+**Retention**:
+How long a node keeps the hook events and telemetry of its clones, whose usage stays after they go.
+_Avoid_: expiry, cleanup, pruning
+
 **Usage**:
 The tokens that a clone, a session or a turn that Cloneyard runs itself, such as a handoff's, took from the model, and their cost, as the provider reports them; on a subscription, the cost is an estimate at API prices.
 _Avoid_: consumption, spend, billing

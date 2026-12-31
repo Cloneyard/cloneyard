@@ -11,6 +11,15 @@ Each hook of a clone runs `cy hook`, which writes the hook's JSON as a file into
 
 Each event keeps its hook, tool, session and time, and the JSON without `tool_response`, which can hold a whole file. Only a `Bash` call keeps what its command printed, up to 1,000 characters each of stdout and stderr. The clone's [handoff](/cloneyard/clones#handoffs) is written from these events after a `SessionEnd` or `PreCompact`. `cy clone show <handle>` lists a clone's last 10 events.
 
+## How long they stay
+
+The daemon drops events after 30 days, or as many as [`[retention]`](/cloneyard/telemetry#how-long-it-stays) says. Some stay longer:
+
+- those that a due [handoff](/cloneyard/clones#handoffs) or [search for decisions](/cloneyard/decisions#what-cloneyard-finds) still has to read, and in a clone that hasn't ended all those since its last ones;
+- the `SessionEnd` or `PreCompact` that made a handoff due, which stays for good, so for an old clone `cy clone show` lists little else.
+
+A failed handoff of a clone that has ended keeps none, so `--from` can only write it again within that time.
+
 ## States from hooks
 
 | Hook | State of the clone |

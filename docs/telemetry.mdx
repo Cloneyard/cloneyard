@@ -72,6 +72,23 @@ Nothing else of an event reaches the database: not your account's e-mail, nor th
 
 A token count, cost, size or duration counts only from 0 to 1,000,000,000,000; the daemon leaves out any other and keeps the rest of the event.
 
+## How long it stays
+
+The daemon keeps telemetry and [hook events](/cloneyard/hook-events#how-long-they-stay) for 30 days. At its start and then once a day it drops what is older, in whole UTC days, and adds up the tokens and the cost of the dropped requests per session and day.
+
+| Command | What it still counts |
+| --- | --- |
+| `cy clones` and `cy clone show` | everything |
+| `cy usage` | everything, and the whole of a dropped day when `--since` starts in it |
+| `cy usage tools` | the calls that the daemon keeps |
+
+```toml title="~/.config/cloneyard/node.toml"
+[retention]
+days = 90
+```
+
+`days = 0` keeps everything. The database file doesn't shrink: new rows take the place of the dropped ones.
+
 ## The port
 
 When another program holds the port, the daemon doesn't start:
