@@ -257,6 +257,8 @@ dependencies = [
  "cloneyard-sandbox",
  "cloneyard-scan",
  "cloneyard-store",
+ "hyper",
+ "hyper-util",
  "rusqlite",
  "rustix",
  "serde",
