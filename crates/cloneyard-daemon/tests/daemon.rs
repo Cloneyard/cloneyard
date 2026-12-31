@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 
 const SANDBOXED: Sandboxing = Sandboxing::On {
     devices: Vec::new(),
+    hidden: Vec::new(),
 };
 
 struct Dirs {

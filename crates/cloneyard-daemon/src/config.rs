@@ -1,7 +1,7 @@
 use std::error::Error as _;
 use std::iter;
 use std::path::{Component, Path, PathBuf};
-use std::{fs, io};
+use std::{env, fs, io};
 
 use anyhow::Context as _;
 use serde::{Deserialize, Deserializer};
@@ -25,6 +25,9 @@ pub struct Sandbox {
     /// Paths in `/dev` that clones open besides the ones they always do, such as `/dev/kvm`.
     #[serde(deserialize_with = "devices")]
     pub devices: Vec<PathBuf>,
+    /// Paths that clones can't read besides the ones they never do, where `~/` is the home.
+    #[serde(deserialize_with = "hidden")]
+    pub hidden: Vec<PathBuf>,
 }
 
 fn devices<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
@@ -41,6 +44,29 @@ fn devices<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D
         }
     }
     Ok(devices)
+}
+
+fn hidden<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<PathBuf>, D::Error> {
+    let home = env::home_dir();
+    let mut hidden = Vec::<PathBuf>::deserialize(deserializer)?;
+    for path in &mut hidden {
+        let full = match (path.strip_prefix("~"), &home) {
+            (Ok(rest), Some(home)) => home.join(rest),
+            _ => path.clone(),
+        };
+        let problem =
+            if !full.is_absolute() || full.components().any(|part| part == Component::ParentDir) {
+                "must start with / or ~/ and have no .."
+            } else if home.as_ref().is_some_and(|home| home.starts_with(&full)) {
+                "holds the whole home, which clones need"
+            } else {
+                *path = full;
+                continue;
+            };
+        let path = path.display();
+        return Err(serde::de::Error::custom(format!("{path} {problem}")));
+    }
+    Ok(hidden)
 }
 
 #[derive(Debug, PartialEq, Eq, Deserialize)]
@@ -126,8 +152,8 @@ impl Config {
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
     use std::path::{Path, PathBuf};
+    use std::{env, fs};
 
     use tempfile::TempDir;
 
@@ -191,6 +217,39 @@ mod tests {
             assert!(error.contains("line 2"), "{error}");
             assert!(
                 error.contains(&format!("{path} is not a path in /dev")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_the_hidden_paths_of_the_sandbox_from_the_home_too_and_adds_none_by_default() {
+        let config = load("[sandbox]\nhidden = [\"~/code\", \"/srv/keys\"]\n").unwrap();
+        let code = env::home_dir().unwrap().join("code");
+        assert_eq!(config.sandbox.hidden, [code, PathBuf::from("/srv/keys")]);
+        assert_eq!(Config::default().sandbox.hidden, Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn rejects_a_hidden_path_that_is_not_absolute_or_goes_up() {
+        for path in ["code", "~other/code", "~/../other", "/srv/../etc"] {
+            let error = error_of(&format!("[sandbox]\nhidden = [\"{path}\"]\n"));
+            assert!(error.contains("line 2"), "{error}");
+            assert!(
+                error.contains(&format!("{path} must start with / or ~/ and have no ..")),
+                "{error}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_a_hidden_path_that_holds_the_whole_home() {
+        let home = env::home_dir().unwrap();
+        for path in ["/", "~", "~/", home.to_str().unwrap()] {
+            let error = error_of(&format!("[sandbox]\nhidden = [\"{path}\"]\n"));
+            assert!(error.contains("line 2"), "{error}");
+            assert!(
+                error.contains(&format!("{path} holds the whole home, which clones need")),
                 "{error}"
             );
         }

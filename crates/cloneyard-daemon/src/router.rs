@@ -116,6 +116,7 @@ pub(crate) mod tests {
             &runtime_dir,
             Sandboxing::On {
                 devices: Vec::new(),
+                hidden: Vec::new(),
             },
             0,
         )

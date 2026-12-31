@@ -9,7 +9,7 @@ The daemon starts every clone in a sandbox: Landlock limits its files and a secc
 
 Everything except:
 
-- the keys, tokens and logins in your home, such as `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.docker`, `~/.kube`, `~/.netrc`, `~/.git-credentials`, `~/.config/gh`, `~/.claude`, `~/.claude.json`, keyrings, browser profiles and the credential files of cargo, npm, PyPI and Composer
+- the [keys, tokens and logins](#hidden-paths-in-your-home) in your home, and the [paths you name](#paths-of-your-own)
 - the data directory, apart from the clone's own directory, its account's, its [briefing](/cloneyard/rules#what-a-clone-gets), its repo's scan and its project's [decisions](/cloneyard/decisions#what-a-clone-gets)
 - every account's directory and every repo on the node, apart from the objects of its own repo, which its checkout reads, and the `cy` binary, which its hooks and `cy decision` run
 - `/dev`, apart from [a few devices](#devices)
@@ -18,20 +18,48 @@ Reading your repo's `.env` fails with `Permission denied`. A clone can still lis
 
 A clone can't sign without your keys, so Cloneyard sets `commit.gpgsign` and `tag.gpgsign` to `false` in its environment: its commits and tags are unsigned, also when your git config signs them.
 
+### Hidden paths in your home
+
+- keys and clouds: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.vault-token`, `~/.terraform.d/credentials.tfrc.json`, `~/.android/adbkey`
+- git and other tools: `~/.netrc`, `~/.git-credentials`, `~/.config/git/credentials`, `~/.config/gh`, `~/.config/hub`, `~/.config/glab-cli`, `~/.docker`, `~/.config/containers/auth.json`, `~/.config/rclone`, `~/.config/JetBrains`
+- package managers: the credential files of cargo, npm, PyPI, Composer and RubyGems, `~/.gradle/gradle.properties`, `~/.m2/settings.xml`
+- databases: `~/.pgpass`, `~/.my.cnf`
+- keyrings: `~/.local/share/keyrings`, `~/.local/share/kwalletd`, `~/.password-store`
+- browsers and mail: the profiles of Firefox, Chrome, Chromium, Brave, Edge, Vivaldi and Thunderbird
+- agents: `~/.claude`, `~/.claude.json`, `~/.config/Claude`, `~/.codex`, `~/.gemini`
+- shell histories: `~/.bash_history`, `~/.zsh_history`, `~/.local/share/fish/fish_history`
+
+### Paths of your own
+
+To hide more, name the paths and restart the daemon; a directory stands for everything in it:
+
+```toml title="~/.config/cloneyard/node.toml"
+[sandbox]
+hidden = ["~/code", "~/.android/release.jks"]
+```
+
+Clones of a repo in a hidden directory still work, so you can hide the one with all your projects. The daemon logs a warning about a path that doesn't exist.
+
+<Aside type="caution">
+Don't hide a directory with programs that clones run, such as `~/.local`, where Claude Code installs itself.
+</Aside>
+
 ## What a clone writes
 
 - its own directory, `clones/<id>` in the data directory, its checkout and its [spool](/cloneyard/hook-events) included
 - its account's directory
-- `caches` in the data directory, where `XDG_CACHE_HOME`, `CARGO_HOME`, `npm_config_cache` and `GOMODCACHE` point
+- `caches` in the data directory, where `XDG_CACHE_HOME`, `CARGO_HOME`, `npm_config_cache`, `GOMODCACHE`, `GRADLE_USER_HOME` and `MAVEN_USER_HOME` point
 - `/tmp`
 - the [devices](#devices) it can open
 
 A clone writes nothing that a process outside the sandbox later runs, so it gets caches of its own instead of your `~/.cargo` and `~/.cache`.
 
+In a clone, Gradle and Maven don't use your `~/.gradle` and `~/.m2`, so dependencies that need a login from there don't download. Gradle also runs without its daemon, which would mix the builds of different clones.
+
 `git fetch` and `git push` to `origin` fail in a checkout, since the repo is hidden apart from its objects.
 
 <Aside type="caution">
-A repo inside `/tmp` can't be hidden from a clone, so a clone of it ends `error` with `cannot hide <repo> inside /tmp, which the clone can read`.
+Nothing inside `/tmp` can be hidden from a clone. With a repo or one of your hidden paths there, clones end `error` with `cannot hide <path> inside /tmp, which the clone can read`.
 </Aside>
 
 ## Devices

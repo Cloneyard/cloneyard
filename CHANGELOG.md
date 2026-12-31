@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy clone rm <handle>...` deletes the files of clones that have ended and takes them off `cy clones`, while their usage, handoffs and decisions stay; a clone with commits or files that are nowhere else needs `--force` ([#96](https://github.com/Cloneyard/cloneyard/issues/96)).
 - Clones open only seven devices instead of all of `/dev`, such as `/dev/null`, `/dev/urandom` and `/dev/shm` ([#92](https://github.com/Cloneyard/cloneyard/issues/92)).
 - `[sandbox] devices` in `node.toml` lets clones open more, such as `/dev/kvm` ([#92](https://github.com/Cloneyard/cloneyard/issues/92)).
+- Clones can't read more of the keys and logins in your home, such as `~/.pgpass`, browser profiles, the logins of other agents and shell histories ([#94](https://github.com/Cloneyard/cloneyard/issues/94)).
+- `[sandbox] hidden` in `node.toml` hides paths of your own from clones, such as the directory with all your projects ([#94](https://github.com/Cloneyard/cloneyard/issues/94)).
 - The daemon drops hook events and telemetry after 30 days, or as many as `[retention] days` in `node.toml` says, while `cy clones` and `cy usage` go on counting their tokens and cost ([#97](https://github.com/Cloneyard/cloneyard/issues/97)).
 
 ### Fixed
@@ -83,5 +85,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy project add`, `cy repo add` and `cy repo scan` of a repo that git can't read print git's message, and no longer say that the path is not in a git working tree ([#100](https://github.com/Cloneyard/cloneyard/issues/100)).
 - The states in `cy clones` stay up to date while the daemon records a backlog of another clone's hook events, and the daemon starts sooner after such a backlog ([#98](https://github.com/Cloneyard/cloneyard/issues/98)).
 - Many idle connections to the telemetry port no longer keep `cy` from the daemon, which closes the oldest one beyond 256 ([#93](https://github.com/Cloneyard/cloneyard/issues/93)).
+- Gradle and Maven no longer fail in a clone, where their homes are in the clones' caches ([#94](https://github.com/Cloneyard/cloneyard/issues/94)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
