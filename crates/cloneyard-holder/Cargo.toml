@@ -10,6 +10,7 @@ repository.workspace = true
 anyhow.workspace = true
 close_fds = "0.3.2"
 cloneyard-api.workspace = true
+cloneyard-os.workspace = true
 cloneyard-rpc.workspace = true
 pty-process = { version = "0.5.4", features = ["async"] }
 rustix = { version = "1.1.6", features = ["process"] }

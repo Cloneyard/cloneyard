@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 close_fds = "0.3.2"
+cloneyard-os.workspace = true
 landlock = "0.4.8"
 libc = "0.2.191"
 rustix = { version = "1.1.6", features = ["fs"] }

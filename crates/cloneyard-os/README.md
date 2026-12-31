@@ -1,0 +1,11 @@
+# cloneyard-os
+
+What more than one of Cloneyard's crates needs of processes and files, so a fix to it reaches all of them.
+
+## Scope
+
+- `wrap`: puts a command behind another one, after `--`, with its arguments, environment and directory.
+
+## Out of scope
+
+- What only one crate needs, which stays in that crate.

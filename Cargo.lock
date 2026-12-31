@@ -251,6 +251,7 @@ dependencies = [
  "axum",
  "cloneyard-api",
  "cloneyard-holder",
+ "cloneyard-os",
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
@@ -275,6 +276,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "cloneyard-api",
+ "cloneyard-os",
  "cloneyard-rpc",
  "close_fds",
  "pty-process",
@@ -286,6 +288,10 @@ dependencies = [
  "thiserror",
  "tokio",
 ]
+
+[[package]]
+name = "cloneyard-os"
+version = "0.0.1"
 
 [[package]]
 name = "cloneyard-provider-claude"
@@ -318,6 +324,7 @@ dependencies = [
 name = "cloneyard-sandbox"
 version = "0.0.1"
 dependencies = [
+ "cloneyard-os",
  "close_fds",
  "io-uring",
  "landlock",

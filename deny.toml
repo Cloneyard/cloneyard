@@ -7,6 +7,7 @@ exceptions = [
     { crate = "cloneyard-cli", allow = ["AGPL-3.0-only"] },
     { crate = "cloneyard-daemon", allow = ["AGPL-3.0-only"] },
     { crate = "cloneyard-holder", allow = ["AGPL-3.0-only"] },
+    { crate = "cloneyard-os", allow = ["AGPL-3.0-only"] },
     { crate = "cloneyard-provider-claude", allow = ["AGPL-3.0-only"] },
     { crate = "cloneyard-rpc", allow = ["AGPL-3.0-only"] },
     { crate = "cloneyard-sandbox", allow = ["AGPL-3.0-only"] },
