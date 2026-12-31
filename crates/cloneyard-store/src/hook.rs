@@ -6,7 +6,7 @@ use ulid::Ulid;
 
 use crate::clone::{mode_of, session, state_of};
 use crate::store::{Store, ulid};
-use crate::write::Entity;
+use crate::write::{Changes, Entity};
 
 /// A hook event of a clone to add, as its spool holds it.
 #[derive(Debug, Clone)]
@@ -43,100 +43,28 @@ pub enum Refused {
 }
 
 impl Store {
-    /// Adds a hook event of a clone in one transaction, with its session when that is new and the handoff and the search for decisions that are due with it, and gives a headless clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
+    /// Adds hook events in order and in one transaction, and gives for each whether it was refused; an error leaves none of them.
     ///
     /// # Errors
     ///
     /// When the database can't be read or written.
-    pub async fn add_hook_event(&self, event: NewHookEvent) -> anyhow::Result<Result<(), Refused>> {
-        let NewHookEvent {
-            clone_id,
-            session: provider_id,
-            hook,
-            tool,
-            tool_use_id,
-            command,
-            path,
-            at,
-            file,
-            payload,
-            state,
-            hands_off,
-        } = event;
+    pub async fn add_hook_events(
+        &self,
+        events: Vec<NewHookEvent>,
+    ) -> anyhow::Result<Vec<Result<(), Refused>>> {
         self.write(move |changes| {
-            let current: Option<(String, String)> = changes
-                .query_row(
-                    "SELECT state, mode FROM clone WHERE id = ?1",
-                    [clone_id.to_string()],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let Some((current, mode)) = current else {
-                return Ok(Err(Refused::UnknownClone(clone_id)));
-            };
-            let taken: bool = changes.query_row(
-                "SELECT EXISTS (SELECT 1 FROM hook_event WHERE clone_id = ?1 AND file = ?2)",
-                (clone_id.to_string(), &file),
-                |row| row.get(0),
-            )?;
-            if taken {
-                return Ok(Ok(()));
-            }
-            let session_id = match session(changes, clone_id, &provider_id)? {
-                Ok(id) => id,
-                Err(owner) => {
-                    return Ok(Err(Refused::ForeignSession {
-                        session: provider_id,
-                        owner,
-                    }));
-                }
-            };
-            let id = Ulid::generate();
-            changes.append(
-                "hook_event",
-                &[
-                    ("id", json!(id)),
-                    ("clone_id", json!(clone_id)),
-                    ("session_id", json!(session_id)),
-                    ("hook", json!(hook)),
-                    ("tool", json!(tool)),
-                    ("tool_use_id", json!(tool_use_id)),
-                    ("command", json!(command)),
-                    ("path", json!(path)),
-                    ("at", json!(at)),
-                    ("file", json!(file)),
-                    ("payload", json!(payload)),
-                ],
-            )?;
-            if hands_off {
-                for entity in [Entity::Handoff, Entity::DecisionSearch] {
-                    changes.insert(
-                        entity,
-                        &[
-                            ("id", json!(Ulid::generate())),
-                            ("clone_id", json!(clone_id)),
-                            ("event_id", json!(id)),
-                            ("state", json!("due")),
-                        ],
-                    )?;
-                }
-            }
-            let current = state_of(&current)?;
-            // An interactive clone's terminal gives its state, as a rejected permission fires no `Stop`.
-            if let Some(state) = state
-                && mode_of(&mode)? == Mode::Headless
-                && (current.in_turn() || current == State::Idle)
-                && state != current
-            {
-                changes.update(
-                    Entity::Clone,
-                    &[("id", json!(clone_id)), ("state", json!(state))],
-                )?;
-            }
-            Ok(Ok(()))
+            events
+                .into_iter()
+                .map(|event| {
+                    let (clone_id, file) = (event.clone_id, event.file.clone());
+                    add(changes, event).with_context(|| {
+                        format!("cannot add hook event {file:?} of clone {clone_id}")
+                    })
+                })
+                .collect()
         })
         .await
-        .with_context(|| format!("cannot add a hook event of clone {clone_id}"))
+        .context("cannot add hook events")
     }
 
     /// The last `limit` hook events of clone `clone_id`, oldest first.
@@ -181,6 +109,94 @@ impl Store {
     }
 }
 
+/// Adds a hook event of a clone, with its session when that is new and the handoff and the search for decisions that are due with it, and gives a headless clone the event's state, unless it is `error` or has ended; a file the clone's events already have adds nothing.
+fn add(changes: &mut Changes<'_>, event: NewHookEvent) -> anyhow::Result<Result<(), Refused>> {
+    let NewHookEvent {
+        clone_id,
+        session: provider_id,
+        hook,
+        tool,
+        tool_use_id,
+        command,
+        path,
+        at,
+        file,
+        payload,
+        state,
+        hands_off,
+    } = event;
+    let current: Option<(String, String)> = changes
+        .query_row(
+            "SELECT state, mode FROM clone WHERE id = ?1",
+            [clone_id.to_string()],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    let Some((current, mode)) = current else {
+        return Ok(Err(Refused::UnknownClone(clone_id)));
+    };
+    let taken: bool = changes.query_row(
+        "SELECT EXISTS (SELECT 1 FROM hook_event WHERE clone_id = ?1 AND file = ?2)",
+        (clone_id.to_string(), &file),
+        |row| row.get(0),
+    )?;
+    if taken {
+        return Ok(Ok(()));
+    }
+    let session_id = match session(changes, clone_id, &provider_id)? {
+        Ok(id) => id,
+        Err(owner) => {
+            return Ok(Err(Refused::ForeignSession {
+                session: provider_id,
+                owner,
+            }));
+        }
+    };
+    let id = Ulid::generate();
+    changes.append(
+        "hook_event",
+        &[
+            ("id", json!(id)),
+            ("clone_id", json!(clone_id)),
+            ("session_id", json!(session_id)),
+            ("hook", json!(hook)),
+            ("tool", json!(tool)),
+            ("tool_use_id", json!(tool_use_id)),
+            ("command", json!(command)),
+            ("path", json!(path)),
+            ("at", json!(at)),
+            ("file", json!(file)),
+            ("payload", json!(payload)),
+        ],
+    )?;
+    if hands_off {
+        for entity in [Entity::Handoff, Entity::DecisionSearch] {
+            changes.insert(
+                entity,
+                &[
+                    ("id", json!(Ulid::generate())),
+                    ("clone_id", json!(clone_id)),
+                    ("event_id", json!(id)),
+                    ("state", json!("due")),
+                ],
+            )?;
+        }
+    }
+    let current = state_of(&current)?;
+    // An interactive clone's terminal gives its state, as a rejected permission fires no `Stop`.
+    if let Some(state) = state
+        && mode_of(&mode)? == Mode::Headless
+        && (current.in_turn() || current == State::Idle)
+        && state != current
+    {
+        changes.update(
+            Entity::Clone,
+            &[("id", json!(clone_id)), ("state", json!(state))],
+        )?;
+    }
+    Ok(Ok(()))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use cloneyard_api::clone::{Clone, HookEvent, Mode, State};
@@ -210,6 +226,12 @@ pub(crate) mod tests {
         }
     }
 
+    pub(crate) async fn add_event(store: &Store, event: NewHookEvent) -> Result<(), Refused> {
+        let mut added = store.add_hook_events(vec![event]).await.unwrap();
+        assert_eq!(added.len(), 1);
+        added.remove(0)
+    }
+
     async fn with_clone(dir: &TempDir) -> (Store, Fixture, Clone) {
         let store = open(dir).await;
         let fixture = fixture(&store).await;
@@ -236,7 +258,7 @@ pub(crate) mod tests {
         ] {
             let mut event = event(&clone, session, hook, file);
             event.tool = (hook == "PreToolUse").then(|| "Bash".to_owned());
-            store.add_hook_event(event).await.unwrap().unwrap();
+            add_event(&store, event).await.unwrap();
         }
 
         let last = store.hook_events(clone.id, 3).await.unwrap();
@@ -290,7 +312,7 @@ pub(crate) mod tests {
         read.path = Some("/c/README.md".to_owned());
 
         for event in [bash, read, event(&clone, "first", "Stop", "3")] {
-            store.add_hook_event(event).await.unwrap().unwrap();
+            add_event(&store, event).await.unwrap();
         }
 
         let connection = sql(&dir);
@@ -319,10 +341,8 @@ pub(crate) mod tests {
         let (store, _, clone) = with_clone(&dir).await;
 
         for _ in 0..2 {
-            store
-                .add_hook_event(event(&clone, "first", "Stop", "1"))
+            add_event(&store, event(&clone, "first", "Stop", "1"))
                 .await
-                .unwrap()
                 .unwrap();
         }
 
@@ -338,13 +358,10 @@ pub(crate) mod tests {
         let unknown = Ulid::generate();
         let logged = change_log(&dir).len();
 
-        let foreign = store
-            .add_hook_event(event(&clone, "other", "Stop", "1"))
-            .await
-            .unwrap();
+        let foreign = add_event(&store, event(&clone, "other", "Stop", "1")).await;
         let mut lost = event(&clone, "first", "Stop", "2");
         lost.clone_id = unknown;
-        let lost = store.add_hook_event(lost).await.unwrap();
+        let lost = add_event(&store, lost).await;
 
         assert_eq!(
             foreign,
@@ -375,7 +392,7 @@ pub(crate) mod tests {
         ] {
             let mut event = event(&clone, "first", "Notification", file);
             event.state = state;
-            store.add_hook_event(event).await.unwrap().unwrap();
+            add_event(&store, event).await.unwrap();
             let shown = store
                 .clone_by_handle(fixture.node, clone.handle)
                 .await
@@ -393,7 +410,7 @@ pub(crate) mod tests {
             let mut late = event(&clone, "first", "Stop", file);
             late.state = Some(State::Idle);
 
-            store.add_hook_event(late).await.unwrap().unwrap();
+            add_event(&store, late).await.unwrap();
 
             let shown = store
                 .clone_by_handle(fixture.node, clone.handle)
@@ -417,7 +434,7 @@ pub(crate) mod tests {
         let mut stop = event(&clone, "terminal", "Stop", "1");
         stop.state = Some(State::Idle);
 
-        store.add_hook_event(stop).await.unwrap().unwrap();
+        add_event(&store, stop).await.unwrap();
 
         let shown = store
             .clone_by_handle(fixture.node, clone.handle)
@@ -439,7 +456,7 @@ pub(crate) mod tests {
         let mut stop = event(&clone, "second", "Stop", "1");
         stop.state = Some(State::Idle);
 
-        store.add_hook_event(stop).await.unwrap().unwrap();
+        add_event(&store, stop).await.unwrap();
 
         let logged: Vec<(String, Value)> = change_log(&dir)
             .into_iter()

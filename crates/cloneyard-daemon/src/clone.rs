@@ -1577,7 +1577,7 @@ mod tests {
         let clone = with_clone(&node, State::Done).await;
         for (file, hook) in [("1", "SessionStart"), ("2", "PreToolUse"), ("3", "Stop")] {
             node.store
-                .add_hook_event(NewHookEvent {
+                .add_hook_events(vec![NewHookEvent {
                     clone_id: clone.id,
                     session: "s1".to_owned(),
                     hook: hook.to_owned(),
@@ -1590,9 +1590,10 @@ mod tests {
                     payload: "{}".to_owned(),
                     state: None,
                     hands_off: false,
-                })
+                }])
                 .await
                 .unwrap()
+                .remove(0)
                 .unwrap();
         }
         let mut client = connect(node);

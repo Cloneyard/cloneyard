@@ -5,13 +5,14 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::future::Future;
 use std::io::{self, Write as _};
-use std::mem::MaybeUninit;
+use std::mem::{self, MaybeUninit};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::process;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, anyhow, bail};
@@ -25,8 +26,10 @@ use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, openat, renameat, unlinka
 use rustix::io::Errno;
 use tokio::io::unix::AsyncFd;
 use tokio::sync::Notify;
+use tokio::task::{JoinError, JoinSet};
 use ulid::Ulid;
 
+use crate::node::Node;
 use crate::{decision, paths};
 
 /// The variable that tells `cy hook` the spool of its clone.
@@ -89,6 +92,12 @@ fn open_dir(dir: &Path) -> rustix::io::Result<OwnedFd> {
 /// The largest file a pass reads, so a clone can't make the daemon read a huge one.
 const LIMIT: u64 = 16 * 1024 * 1024;
 
+/// The most hook events a pass records in one transaction, which the other users of the database wait for.
+const GROUP: usize = 100;
+
+/// How many bytes of files end a group early, so a clone can't make the daemon hold a hundred of the largest ones.
+const GROUP_SIZE: usize = 16 * 1024 * 1024;
+
 /// The spool in a clone's directory.
 pub(crate) fn dir(clone_dir: &Path) -> PathBuf {
     clone_dir.join("spool")
@@ -98,9 +107,17 @@ pub(crate) fn dir(clone_dir: &Path) -> PathBuf {
 pub(crate) struct Spools {
     inotify: AsyncFd<OwnedFd>,
     watched: Mutex<HashMap<i32, (Ulid, PathBuf)>>,
-    /// Held during a pass, so no two passes take the same file.
-    passing: tokio::sync::Mutex<()>,
+    passing: Mutex<HashMap<Ulid, Arc<Passing>>>,
     passed: Notify,
+}
+
+/// What keeps the passes over the spool of one clone apart.
+#[derive(Default)]
+struct Passing {
+    /// Held during a pass, so no two passes take the same file.
+    alone: tokio::sync::Mutex<()>,
+    /// Whether a pass that `follow` started has yet to list the spool, so it takes a file that is new now too.
+    due: AtomicBool,
 }
 
 impl Spools {
@@ -115,7 +132,7 @@ impl Spools {
         Ok(Self {
             inotify: AsyncFd::new(inotify).context("cannot poll inotify")?,
             watched: Mutex::default(),
-            passing: tokio::sync::Mutex::new(()),
+            passing: Mutex::default(),
             passed: Notify::new(),
         })
     }
@@ -164,17 +181,13 @@ impl Spools {
         if let Err(error) = inotify::remove_watch(self.inotify.get_ref(), watch) {
             tracing::debug!(%clone, %error, "cannot remove the watch of a spool");
         }
-        let _passing = self.passing.lock().await;
-        pass(store, clone, &spool).await;
-        self.passed.notify_one();
+        self.take(store, clone, &spool).await;
     }
 
     /// Takes what the spool of clone `clone`, which has ended, still holds in its directory `clone_dir`, and stops watching it.
     pub(crate) async fn take_rest(&self, store: &Store, clone: Ulid, clone_dir: &Path) {
         self.unwatch(store, clone).await;
-        let _passing = self.passing.lock().await;
-        pass(store, clone, &dir(clone_dir)).await;
-        self.passed.notify_one();
+        self.take(store, clone, &dir(clone_dir)).await;
     }
 
     /// Takes what the watched spool of clone `clone` holds now.
@@ -185,60 +198,95 @@ impl Spools {
             .find(|(watched, _)| *watched == clone)
             .map(|(_, spool)| spool.clone());
         if let Some(spool) = spool {
-            let _passing = self.passing.lock().await;
-            pass(store, clone, &spool).await;
-            self.passed.notify_one();
+            self.take(store, clone, &spool).await;
         }
     }
 
-    /// Takes the events of a watched spool each time inotify reports a new file in it, until `stopped` completes.
-    pub(crate) async fn follow(&self, store: &Store, stopped: impl Future<Output = ()>) {
-        let mut stopped = pin!(stopped);
-        let mut buffer = [MaybeUninit::uninit(); 4096];
-        loop {
-            let mut ready = tokio::select! {
-                () = &mut stopped => return,
-                ready = self.inotify.readable() => match ready {
-                    Ok(ready) => ready,
-                    Err(error) => {
-                        tracing::error!(%error, "cannot poll inotify, so hook events wait for the next start");
-                        return;
-                    }
-                },
-            };
-            let mut changed: Vec<(Ulid, PathBuf)> = Vec::new();
-            let mut reader = inotify::Reader::new(self.inotify.get_ref(), &mut buffer);
-            loop {
-                match reader.next() {
-                    Ok(event) if event.events().contains(ReadFlags::QUEUE_OVERFLOW) => {
-                        changed.extend(self.lock().values().cloned());
-                    }
-                    Ok(event) => {
-                        changed.extend(self.lock().get(&event.wd()).cloned());
-                    }
-                    Err(Errno::WOULDBLOCK) => {
-                        ready.clear_ready();
-                        break;
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "cannot read inotify");
-                        ready.clear_ready();
-                        break;
-                    }
-                }
-            }
-            changed.sort_unstable();
-            changed.dedup();
-            let _passing = self.passing.lock().await;
-            for (clone, spool) in changed {
-                pass(store, clone, &spool).await;
-            }
-            self.passed.notify_one();
-        }
+    /// Takes what `spool` of clone `clone` holds, after the pass over it that runs, if one does.
+    async fn take(&self, store: &Store, clone: Ulid, spool: &Path) {
+        let passing = self.passing(clone);
+        let _alone = passing.alone.lock().await;
+        pass(store, clone, spool).await;
+        self.passed.notify_one();
+    }
+
+    fn passing(&self, clone: Ulid) -> Arc<Passing> {
+        let mut all = self.passing.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|_, passing| Arc::strong_count(passing) > 1);
+        Arc::clone(all.entry(clone).or_default())
     }
 
     fn lock(&self) -> MutexGuard<'_, HashMap<i32, (Ulid, PathBuf)>> {
         self.watched.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Takes the events of a watched spool each time inotify reports a new file in it, each clone's in a task of its own, until `stopped` completes and the passes that run have ended.
+pub(crate) async fn follow(node: Arc<Node>, stopped: impl Future<Output = ()>) {
+    let spools = &node.spools;
+    let mut stopped = pin!(stopped);
+    let mut buffer = [MaybeUninit::uninit(); 4096];
+    let mut passes = JoinSet::new();
+    loop {
+        let mut ready = tokio::select! {
+            () = &mut stopped => break,
+            Some(ended) = passes.join_next(), if !passes.is_empty() => {
+                log_failure(ended);
+                continue;
+            }
+            ready = spools.inotify.readable() => match ready {
+                Ok(ready) => ready,
+                Err(error) => {
+                    tracing::error!(%error, "cannot poll inotify, so hook events wait for the next start");
+                    break;
+                }
+            },
+        };
+        let mut changed: Vec<(Ulid, PathBuf)> = Vec::new();
+        let mut reader = inotify::Reader::new(spools.inotify.get_ref(), &mut buffer);
+        loop {
+            match reader.next() {
+                Ok(event) if event.events().contains(ReadFlags::QUEUE_OVERFLOW) => {
+                    changed.extend(spools.lock().values().cloned());
+                }
+                Ok(event) => {
+                    changed.extend(spools.lock().get(&event.wd()).cloned());
+                }
+                Err(Errno::WOULDBLOCK) => {
+                    ready.clear_ready();
+                    break;
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "cannot read inotify");
+                    ready.clear_ready();
+                    break;
+                }
+            }
+        }
+        changed.sort_unstable();
+        changed.dedup();
+        for (clone, spool) in changed {
+            let passing = spools.passing(clone);
+            if passing.due.swap(true, Ordering::AcqRel) {
+                continue;
+            }
+            let node = Arc::clone(&node);
+            passes.spawn(async move {
+                let _alone = passing.alone.lock().await;
+                passing.due.store(false, Ordering::Release);
+                pass(&node.store, clone, &spool).await;
+                node.spools.passed.notify_one();
+            });
+        }
+    }
+    while let Some(ended) = passes.join_next().await {
+        log_failure(ended);
+    }
+}
+
+fn log_failure(ended: Result<(), JoinError>) {
+    if let Err(error) = ended {
+        tracing::error!(%error, "a pass over a spool failed");
     }
 }
 
@@ -266,7 +314,7 @@ pub(crate) async fn pass_all(store: &Store, data_dir: &Path) {
     }
 }
 
-/// Takes the events in clone `clone`'s `spool` in name order, deleting each file after its commit; a file the database can't take stays, with the ones after it.
+/// Takes the events in clone `clone`'s `spool` in name order, deleting each file after its commit; files the database can't take stay, with the ones after them.
 async fn pass(store: &Store, clone: Ulid, spool: &Path) {
     let (dir, names) = match pending(spool) {
         Ok(pending) => pending,
@@ -276,20 +324,99 @@ async fn pass(store: &Store, clone: Ulid, spool: &Path) {
             return;
         }
     };
-    for name in names {
-        let path = spool.join(&name);
-        match take(store, clone, &dir, &name).await {
-            Ok(None) => {}
-            Ok(Some(reason)) => {
-                tracing::warn!(%clone, file = ?path, reason, "dropped a file of the spool");
-            }
-            Err(error) => {
-                tracing::error!(%clone, file = ?path, error = format!("{error:#}"), "cannot record a hook event");
-                return;
-            }
+    let mut pass = Pass {
+        store,
+        clone,
+        spool,
+        dir,
+        group: Vec::new(),
+        size: 0,
+    };
+    if let Err(error) = pass.take_all(names).await {
+        tracing::error!(%clone, spool = %spool.display(), error = format!("{error:#}"), "cannot record the events of a spool");
+    }
+}
+
+/// A pass over the spool of clone `clone`.
+struct Pass<'a> {
+    store: &'a Store,
+    clone: Ulid,
+    spool: &'a Path,
+    dir: OwnedFd,
+    /// The hook events it has read but not recorded yet, whose files are still there.
+    group: Vec<NewHookEvent>,
+    /// How many bytes the files of the group hold.
+    size: usize,
+}
+
+impl Pass<'_> {
+    async fn take_all(&mut self, names: Vec<String>) -> anyhow::Result<()> {
+        for name in names {
+            self.take(&name).await?;
         }
-        if let Err(error) = unlinkat(&dir, &name, AtFlags::empty()) {
-            tracing::warn!(%clone, file = ?path, %error, "cannot delete a hook event");
+        self.record().await
+    }
+
+    /// Takes the file `name`: a hook event joins the group, and anything else is recorded alone, after the group.
+    async fn take(&mut self, name: &str) -> anyhow::Result<()> {
+        let Some((at, event)) = parse_name(name) else {
+            self.delete(name, Some("invalid name"));
+            return Ok(());
+        };
+        let payload = match read(&self.dir, name) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.delete(name, Some(&format!("cannot read it: {error}")));
+                return Ok(());
+            }
+        };
+        let dropped = if event == TERMINAL_STATE {
+            self.record().await?;
+            terminal_state(self.store, self.clone, &payload).await?
+        } else if event == decision::EVENT {
+            self.record().await?;
+            decision::take(self.store, self.clone, name, at, &payload).await?
+        } else {
+            match hook_event(self.clone, name, at, event, &payload) {
+                Ok(event) => {
+                    self.group.push(event);
+                    self.size += payload.len();
+                    if self.group.len() >= GROUP || self.size >= GROUP_SIZE {
+                        self.record().await?;
+                    }
+                    return Ok(());
+                }
+                Err(invalid) => Some(invalid.to_string()),
+            }
+        };
+        self.delete(name, dropped.as_deref());
+        Ok(())
+    }
+
+    /// Records the group in one transaction and then deletes its files.
+    async fn record(&mut self) -> anyhow::Result<()> {
+        self.size = 0;
+        let group = mem::take(&mut self.group);
+        if group.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<String> = group.iter().map(|event| event.file.clone()).collect();
+        let added = self.store.add_hook_events(group).await?;
+        for (name, added) in names.iter().zip(added) {
+            let refused = added.err().map(|refused| refused.to_string());
+            self.delete(name, refused.as_deref());
+        }
+        Ok(())
+    }
+
+    /// Deletes the file `name`, which is recorded, or dropped for a reason.
+    fn delete(&self, name: &str, dropped: Option<&str>) {
+        let path = self.spool.join(name);
+        if let Some(reason) = dropped {
+            tracing::warn!(clone = %self.clone, file = ?path, reason, "dropped a file of the spool");
+        }
+        if let Err(error) = unlinkat(&self.dir, name, AtFlags::empty()) {
+            tracing::warn!(clone = %self.clone, file = ?path, %error, "cannot delete a file of the spool");
         }
     }
 }
@@ -313,26 +440,14 @@ fn pending(spool: &Path) -> rustix::io::Result<(OwnedFd, Vec<String>)> {
     Ok((dir, names))
 }
 
-/// Records the event in the file `name` of the spool `dir`, or gives why it drops the file.
-async fn take(
-    store: &Store,
+/// The hook event in the file `name` of clone `clone`'s spool, which ran at `at` and holds `payload`.
+fn hook_event(
     clone: Ulid,
-    dir: &OwnedFd,
     name: &str,
-) -> anyhow::Result<Option<String>> {
-    let Some((at, event)) = parse_name(name) else {
-        return Ok(Some("invalid name".to_owned()));
-    };
-    let payload = match read(dir, name) {
-        Ok(payload) => payload,
-        Err(error) => return Ok(Some(format!("cannot read it: {error}"))),
-    };
-    if event == TERMINAL_STATE {
-        return terminal_state(store, clone, &payload).await;
-    }
-    if event == decision::EVENT {
-        return decision::take(store, clone, name, at, &payload).await;
-    }
+    at: i64,
+    event: &str,
+    payload: &[u8],
+) -> Result<NewHookEvent, hook::Invalid> {
     let Hook {
         session_id,
         tool,
@@ -341,36 +456,30 @@ async fn take(
         state,
         hands_off,
         payload,
-    } = match hook::parse(event, &payload) {
-        Ok(hook) => hook,
-        Err(invalid) => return Ok(Some(invalid.to_string())),
-    };
+    } = hook::parse(event, payload)?;
     let (command, path) = match target {
         Some(Target::Command(command)) => (Some(command), None),
         Some(Target::Path(path)) => (None, Some(path)),
         None => (None, None),
     };
-    let added = store
-        .add_hook_event(NewHookEvent {
-            clone_id: clone,
-            session: session_id,
-            hook: event.to_owned(),
-            tool,
-            tool_use_id,
-            command,
-            path,
-            at,
-            file: name.to_owned(),
-            payload,
-            state: state.map(|state| match state {
-                hook::State::Working => State::Working,
-                hook::State::Blocked => State::Blocked,
-                hook::State::Idle => State::Idle,
-            }),
-            hands_off,
-        })
-        .await?;
-    Ok(added.err().map(|refused| refused.to_string()))
+    Ok(NewHookEvent {
+        clone_id: clone,
+        session: session_id,
+        hook: event.to_owned(),
+        tool,
+        tool_use_id,
+        command,
+        path,
+        at,
+        file: name.to_owned(),
+        payload,
+        state: state.map(|state| match state {
+            hook::State::Working => State::Working,
+            hook::State::Blocked => State::Blocked,
+            hook::State::Idle => State::Idle,
+        }),
+        hands_off,
+    })
 }
 
 /// What the regular file `name` in `dir` holds.
@@ -417,6 +526,8 @@ pub(crate) mod tests {
     use std::fs::{self, File};
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
     use std::time::Duration;
 
     use cloneyard_api::account::Provider;
@@ -427,10 +538,14 @@ pub(crate) mod tests {
     use serde_json::json;
     use tempfile::TempDir;
     use tokio::sync::oneshot;
+    use tokio::task::JoinHandle;
     use ulid::Ulid;
 
-    use super::{LIMIT, TERMINAL_STATE, dir, pass, pending, read, write};
+    use super::{
+        GROUP, GROUP_SIZE, LIMIT, TERMINAL_STATE, dir, follow, pass, pending, read, write,
+    };
     use crate::node::Node;
+    use crate::paths;
     use crate::router::tests::{new_repo, open_node};
 
     /// A working clone whose directory is `clones/<id>` in the node's data dir, on session `session`.
@@ -524,6 +639,42 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Writes `count` hook events into `spool` and gives the names of their files in order.
+    fn backlog(spool: &Path, session: &str, count: usize) -> Vec<String> {
+        let names: Vec<String> = (0..count)
+            .map(|at| format!("{at:020}-1-PreToolUse.json"))
+            .collect();
+        for name in &names {
+            fs::write(spool.join(name), payload(session)).unwrap();
+        }
+        names
+    }
+
+    fn database(dir: &TempDir) -> rusqlite::Connection {
+        rusqlite::Connection::open(paths::database(dir.path())).unwrap()
+    }
+
+    /// Makes the database fail to take the hook event of `file`, until the trigger `broken` is dropped.
+    fn break_at(dir: &TempDir, file: &str) {
+        database(dir)
+            .execute_batch(&format!(
+                "CREATE TRIGGER broken BEFORE INSERT ON hook_event WHEN NEW.file = '{file}' \
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END"
+            ))
+            .unwrap();
+    }
+
+    /// The files of the hook events, in the order they were recorded.
+    fn recorded(dir: &TempDir) -> Vec<String> {
+        database(dir)
+            .prepare("SELECT file FROM hook_event ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     #[tokio::test]
     async fn a_pass_takes_the_files_in_name_order_and_deletes_each() {
         let dir = TempDir::new().unwrap();
@@ -552,6 +703,62 @@ pub(crate) mod tests {
         );
         assert!(events.windows(2).all(|pair| pair[0].at <= pair[1].at));
         assert_eq!(names(&spool), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_group_that_fails_leaves_its_files_to_the_next_pass_which_keeps_the_order() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let files = backlog(&spool, "s1", 2 * GROUP + 5);
+        break_at(&dir, &files[GROUP + 5]);
+
+        pass(&node.store, clone.id, &spool).await;
+        let first = (recorded(&dir), names(&spool));
+        database(&dir).execute_batch("DROP TRIGGER broken").unwrap();
+        pass(&node.store, clone.id, &spool).await;
+
+        assert_eq!(first, (files[..GROUP].to_vec(), files[GROUP..].to_vec()));
+        assert_eq!(recorded(&dir), files);
+        assert_eq!(names(&spool), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn large_files_end_a_group_early() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let files = backlog(&spool, "s1", 3);
+        let large = json!({"session_id": "s1", "tool_name": "Read", "tool_response": "a".repeat(GROUP_SIZE / 2)});
+        for file in &files[..2] {
+            fs::write(spool.join(file), large.to_string()).unwrap();
+        }
+        break_at(&dir, &files[2]);
+
+        pass(&node.store, clone.id, &spool).await;
+
+        assert_eq!(recorded(&dir), files[..2]);
+        assert_eq!(names(&spool), files[2..]);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_state_waits_until_the_hook_events_before_it_are_recorded() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone_in(&node, dir.path(), "s1", Mode::Interactive).await;
+        let spool = spool(&clone_dir);
+        let mut files = backlog(&spool, "s1", 1);
+        files.push("00000000000000000001-1-TerminalState.json".to_owned());
+        fs::write(spool.join(&files[1]), r#"{"state":"idle"}"#).unwrap();
+        break_at(&dir, &files[0]);
+
+        pass(&node.store, clone.id, &spool).await;
+
+        let shown = node.store.clone_by_handle(node.id, clone.handle).await;
+        assert_eq!(shown.unwrap().unwrap().state, State::Working);
+        assert_eq!(names(&spool), files);
     }
 
     #[tokio::test]
@@ -690,35 +897,73 @@ pub(crate) mod tests {
         assert_eq!(names(elsewhere.path()), Vec::<String>::new());
     }
 
+    /// Follows the watched spools of `node` in a task, which ends once the sender sends.
+    fn follow_until_stopped(node: &Arc<Node>) -> (oneshot::Sender<()>, JoinHandle<()>) {
+        let (stop, stopped) = oneshot::channel();
+        let following = tokio::spawn(follow(Arc::clone(node), async {
+            let _ = stopped.await;
+        }));
+        (stop, following)
+    }
+
+    /// Waits for `spool` to have no file, for up to 10 s.
+    async fn wait_for_empty(spool: &Path) {
+        for _ in 0..1000 {
+            if names(spool).is_empty() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("{} still holds {:?}", spool.display(), names(spool));
+    }
+
     #[tokio::test]
-    async fn a_file_written_into_a_watched_spool_is_taken_while_the_node_follows_it() {
+    async fn the_files_written_into_a_watched_spool_are_taken_in_order_while_the_node_follows_it() {
         let dir = TempDir::new().unwrap();
         let node = open_node(&dir).await;
         let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
         let spool = node.spools.watch(clone.id, &clone_dir).unwrap();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let following = tokio::spawn({
-            let node = std::sync::Arc::clone(&node);
-            async move {
-                let stopped = async {
-                    let _ = stopped.await;
-                };
-                node.spools.follow(&node.store, stopped).await;
-            }
-        });
+        let (stop, following) = follow_until_stopped(&node);
 
-        write(&spool, "PreToolUse", &payload("s1")).unwrap();
-
-        for _ in 0..1000 {
-            if !hooks(&node, &clone).await.is_empty() {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
+        let mut files = Vec::new();
+        for _ in 0..200 {
+            let path = write(&spool, "PreToolUse", &payload("s1")).unwrap();
+            files.push(path.file_name().unwrap().to_str().unwrap().to_owned());
+            tokio::task::yield_now().await;
         }
+
+        wait_for_empty(&spool).await;
         stop.send(()).unwrap();
         following.await.unwrap();
-        assert_eq!(hooks(&node, &clone).await, ["PreToolUse"]);
-        assert_eq!(names(&spool), Vec::<String>::new());
+        assert_eq!(recorded(&dir), files);
+    }
+
+    #[tokio::test]
+    async fn an_event_is_recorded_while_a_pass_over_the_spool_of_another_clone_runs() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (busy, busy_dir) = add_clone(&node, dir.path(), "s1").await;
+        let (other, other_dir) = add_clone(&node, dir.path(), "s2").await;
+        let busy_spool = node.spools.watch(busy.id, &busy_dir).unwrap();
+        let other_spool = node.spools.watch(other.id, &other_dir).unwrap();
+        let (stop, following) = follow_until_stopped(&node);
+        let passing = node.spools.passing(busy.id);
+        let running = passing.alone.lock().await;
+
+        write(&busy_spool, "PreToolUse", &payload("s1")).unwrap();
+        while !passing.due.load(Ordering::Acquire) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        write(&other_spool, "Stop", &payload("s2")).unwrap();
+        wait_for_empty(&other_spool).await;
+        let while_running = (hooks(&node, &busy).await, hooks(&node, &other).await);
+        drop(running);
+        wait_for_empty(&busy_spool).await;
+        stop.send(()).unwrap();
+        following.await.unwrap();
+
+        assert_eq!(while_running, (Vec::new(), vec!["Stop".to_owned()]));
+        assert_eq!(hooks(&node, &busy).await, ["PreToolUse"]);
     }
 
     #[tokio::test]
