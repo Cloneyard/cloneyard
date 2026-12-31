@@ -291,7 +291,7 @@ mod tests {
     use self::Outcome::{Denied, Failed, Ran};
     use super::{command_start, in_checkout};
     use crate::clone::tests::{Fixture, add, fixture};
-    use crate::hook::tests::event;
+    use crate::hook::tests::{add_event, event};
     use crate::store::tests::{new_repo, open, open_at, sql};
     use crate::{
         ApiRequest, HandoffEnd, HandoffsOf, NewHookEvent, NewTelemetry, Proposal, SearchEnd, Store,
@@ -338,8 +338,9 @@ mod tests {
             Target::Nothing | Target::NoHook => (None, None),
         };
         if !matches!(target, Target::NoHook) {
-            store
-                .add_hook_event(NewHookEvent {
+            add_event(
+                store,
+                NewHookEvent {
                     clone_id: clone.id,
                     session: session.to_owned(),
                     hook: "PreToolUse".to_owned(),
@@ -352,10 +353,10 @@ mod tests {
                     payload: "{}".to_owned(),
                     state: None,
                     hands_off: false,
-                })
-                .await
-                .unwrap()
-                .unwrap();
+                },
+            )
+            .await
+            .unwrap();
         }
         let record = |at, event| NewTelemetry {
             session: session.to_owned(),
@@ -556,7 +557,7 @@ mod tests {
             &count.to_string(),
         );
         event.hands_off = true;
-        store.add_hook_event(event).await.unwrap().unwrap();
+        add_event(store, event).await.unwrap();
         let due = store.due_handoff(node).await.unwrap().unwrap();
         let failed = HandoffEnd::Failed {
             reason: "no answer".to_owned(),

@@ -389,7 +389,7 @@ pub(crate) mod tests {
 
     use super::{HandoffEnd, HandoffItem, HandoffLists, HandoffsOf, LeftHandoff};
     use crate::clone::tests::{Fixture, add, add_new, fixture, new_clone};
-    use crate::hook::tests::event;
+    use crate::hook::tests::{add_event, event};
     use crate::store::tests::{NOW, change_log, new_repo, open, open_at, sql};
     use crate::{NewClone, Store};
 
@@ -400,7 +400,7 @@ pub(crate) mod tests {
         event.at = at;
         event.payload = at.to_string();
         event.hands_off = matches!(hook, "SessionEnd" | "PreCompact");
-        store.add_hook_event(event).await.unwrap().unwrap();
+        add_event(store, event).await.unwrap();
     }
 
     /// The hook and the state of each handoff, in the order of their events, with the reason of a failed one.
@@ -499,7 +499,7 @@ pub(crate) mod tests {
 
         record(&store, &clone, "SessionEnd", 1).await;
         record(&store, &clone, "SessionEnd", 1).await;
-        store.add_hook_event(foreign).await.unwrap().unwrap_err();
+        add_event(&store, foreign).await.unwrap_err();
 
         assert_eq!(states(&dir), [state("SessionEnd", "due")]);
     }

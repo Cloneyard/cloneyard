@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::future::Future;
 use std::io::{self, Read as _, Write as _};
-use std::mem::MaybeUninit;
+use std::mem::{self, MaybeUninit};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt as _;
 use std::path::{Path, PathBuf};
@@ -87,6 +87,12 @@ fn open_dir(dir: &Path) -> rustix::io::Result<OwnedFd> {
 
 /// The largest file a pass reads, so a clone can't make the daemon read a huge one.
 const LIMIT: u64 = 16 * 1024 * 1024;
+
+/// The most hook events a pass records in one transaction, which the other users of the database wait for.
+const GROUP: usize = 100;
+
+/// How many bytes of files end a group early, so a clone can't make the daemon hold a hundred of the largest ones.
+const GROUP_SIZE: usize = 16 * 1024 * 1024;
 
 /// The spool in a clone's directory.
 pub(crate) fn dir(clone_dir: &Path) -> PathBuf {
@@ -265,7 +271,7 @@ pub(crate) async fn pass_all(store: &Store, data_dir: &Path) {
     }
 }
 
-/// Takes the events in clone `clone`'s `spool` in name order, deleting each file after its commit; a file the database can't take stays, with the ones after it.
+/// Takes the events in clone `clone`'s `spool` in name order, deleting each file after its commit; files the database can't take stay, with the ones after them.
 async fn pass(store: &Store, clone: Ulid, spool: &Path) {
     let (dir, names) = match pending(spool) {
         Ok(pending) => pending,
@@ -275,20 +281,99 @@ async fn pass(store: &Store, clone: Ulid, spool: &Path) {
             return;
         }
     };
-    for name in names {
-        let path = spool.join(&name);
-        match take(store, clone, &dir, &name).await {
-            Ok(None) => {}
-            Ok(Some(reason)) => {
-                tracing::warn!(%clone, file = ?path, reason, "dropped a file of the spool");
-            }
-            Err(error) => {
-                tracing::error!(%clone, file = ?path, error = format!("{error:#}"), "cannot record a hook event");
-                return;
-            }
+    let mut pass = Pass {
+        store,
+        clone,
+        spool,
+        dir,
+        group: Vec::new(),
+        size: 0,
+    };
+    if let Err(error) = pass.take_all(names).await {
+        tracing::error!(%clone, spool = %spool.display(), error = format!("{error:#}"), "cannot record the events of a spool");
+    }
+}
+
+/// A pass over the spool of clone `clone`.
+struct Pass<'a> {
+    store: &'a Store,
+    clone: Ulid,
+    spool: &'a Path,
+    dir: OwnedFd,
+    /// The hook events it has read but not recorded yet, whose files are still there.
+    group: Vec<NewHookEvent>,
+    /// How many bytes the files of the group hold.
+    size: usize,
+}
+
+impl Pass<'_> {
+    async fn take_all(&mut self, names: Vec<String>) -> anyhow::Result<()> {
+        for name in names {
+            self.take(&name).await?;
         }
-        if let Err(error) = unlinkat(&dir, &name, AtFlags::empty()) {
-            tracing::warn!(%clone, file = ?path, %error, "cannot delete a hook event");
+        self.record().await
+    }
+
+    /// Takes the file `name`: a hook event joins the group, and anything else is recorded alone, after the group.
+    async fn take(&mut self, name: &str) -> anyhow::Result<()> {
+        let Some((at, event)) = parse_name(name) else {
+            self.delete(name, Some("invalid name"));
+            return Ok(());
+        };
+        let payload = match read(&self.dir, name) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.delete(name, Some(&format!("cannot read it: {error}")));
+                return Ok(());
+            }
+        };
+        let dropped = if event == TERMINAL_STATE {
+            self.record().await?;
+            terminal_state(self.store, self.clone, &payload).await?
+        } else if event == decision::EVENT {
+            self.record().await?;
+            decision::take(self.store, self.clone, name, at, &payload).await?
+        } else {
+            match hook_event(self.clone, name, at, event, &payload) {
+                Ok(event) => {
+                    self.group.push(event);
+                    self.size += payload.len();
+                    if self.group.len() >= GROUP || self.size >= GROUP_SIZE {
+                        self.record().await?;
+                    }
+                    return Ok(());
+                }
+                Err(invalid) => Some(invalid.to_string()),
+            }
+        };
+        self.delete(name, dropped.as_deref());
+        Ok(())
+    }
+
+    /// Records the group in one transaction and then deletes its files.
+    async fn record(&mut self) -> anyhow::Result<()> {
+        self.size = 0;
+        let group = mem::take(&mut self.group);
+        if group.is_empty() {
+            return Ok(());
+        }
+        let names: Vec<String> = group.iter().map(|event| event.file.clone()).collect();
+        let added = self.store.add_hook_events(group).await?;
+        for (name, added) in names.iter().zip(added) {
+            let refused = added.err().map(|refused| refused.to_string());
+            self.delete(name, refused.as_deref());
+        }
+        Ok(())
+    }
+
+    /// Deletes the file `name`, which is recorded, or dropped for a reason.
+    fn delete(&self, name: &str, dropped: Option<&str>) {
+        let path = self.spool.join(name);
+        if let Some(reason) = dropped {
+            tracing::warn!(clone = %self.clone, file = ?path, reason, "dropped a file of the spool");
+        }
+        if let Err(error) = unlinkat(&self.dir, name, AtFlags::empty()) {
+            tracing::warn!(clone = %self.clone, file = ?path, %error, "cannot delete a file of the spool");
         }
     }
 }
@@ -312,26 +397,14 @@ fn pending(spool: &Path) -> rustix::io::Result<(OwnedFd, Vec<String>)> {
     Ok((dir, names))
 }
 
-/// Records the event in the file `name` of the spool `dir`, or gives why it drops the file.
-async fn take(
-    store: &Store,
+/// The hook event in the file `name` of clone `clone`'s spool, which ran at `at` and holds `payload`.
+fn hook_event(
     clone: Ulid,
-    dir: &OwnedFd,
     name: &str,
-) -> anyhow::Result<Option<String>> {
-    let Some((at, event)) = parse_name(name) else {
-        return Ok(Some("invalid name".to_owned()));
-    };
-    let payload = match read(dir, name) {
-        Ok(payload) => payload,
-        Err(error) => return Ok(Some(format!("cannot read it: {error}"))),
-    };
-    if event == TERMINAL_STATE {
-        return terminal_state(store, clone, &payload).await;
-    }
-    if event == decision::EVENT {
-        return decision::take(store, clone, name, at, &payload).await;
-    }
+    at: i64,
+    event: &str,
+    payload: &[u8],
+) -> Result<NewHookEvent, hook::Invalid> {
     let Hook {
         session_id,
         tool,
@@ -340,36 +413,30 @@ async fn take(
         state,
         hands_off,
         payload,
-    } = match hook::parse(event, &payload) {
-        Ok(hook) => hook,
-        Err(invalid) => return Ok(Some(invalid.to_string())),
-    };
+    } = hook::parse(event, payload)?;
     let (command, path) = match target {
         Some(Target::Command(command)) => (Some(command), None),
         Some(Target::Path(path)) => (None, Some(path)),
         None => (None, None),
     };
-    let added = store
-        .add_hook_event(NewHookEvent {
-            clone_id: clone,
-            session: session_id,
-            hook: event.to_owned(),
-            tool,
-            tool_use_id,
-            command,
-            path,
-            at,
-            file: name.to_owned(),
-            payload,
-            state: state.map(|state| match state {
-                hook::State::Working => State::Working,
-                hook::State::Blocked => State::Blocked,
-                hook::State::Idle => State::Idle,
-            }),
-            hands_off,
-        })
-        .await?;
-    Ok(added.err().map(|refused| refused.to_string()))
+    Ok(NewHookEvent {
+        clone_id: clone,
+        session: session_id,
+        hook: event.to_owned(),
+        tool,
+        tool_use_id,
+        command,
+        path,
+        at,
+        file: name.to_owned(),
+        payload,
+        state: state.map(|state| match state {
+            hook::State::Working => State::Working,
+            hook::State::Blocked => State::Blocked,
+            hook::State::Idle => State::Idle,
+        }),
+        hands_off,
+    })
 }
 
 /// What the regular file `name` in `dir` holds; the clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
@@ -440,8 +507,9 @@ pub(crate) mod tests {
     use tokio::sync::oneshot;
     use ulid::Ulid;
 
-    use super::{LIMIT, TERMINAL_STATE, dir, pass, pending, read, write};
+    use super::{GROUP, GROUP_SIZE, LIMIT, TERMINAL_STATE, dir, pass, pending, read, write};
     use crate::node::Node;
+    use crate::paths;
     use crate::router::tests::{new_repo, open_node};
 
     /// A working clone whose directory is `clones/<id>` in the node's data dir, on session `session`.
@@ -535,6 +603,42 @@ pub(crate) mod tests {
             .collect()
     }
 
+    /// Writes `count` hook events into `spool` and gives the names of their files in order.
+    fn backlog(spool: &Path, session: &str, count: usize) -> Vec<String> {
+        let names: Vec<String> = (0..count)
+            .map(|at| format!("{at:020}-1-PreToolUse.json"))
+            .collect();
+        for name in &names {
+            fs::write(spool.join(name), payload(session)).unwrap();
+        }
+        names
+    }
+
+    fn database(dir: &TempDir) -> rusqlite::Connection {
+        rusqlite::Connection::open(paths::database(dir.path())).unwrap()
+    }
+
+    /// Makes the database fail to take the hook event of `file`, until the trigger `broken` is dropped.
+    fn break_at(dir: &TempDir, file: &str) {
+        database(dir)
+            .execute_batch(&format!(
+                "CREATE TRIGGER broken BEFORE INSERT ON hook_event WHEN NEW.file = '{file}' \
+                 BEGIN SELECT RAISE(ABORT, 'broken'); END"
+            ))
+            .unwrap();
+    }
+
+    /// The files of the hook events, in the order they were recorded.
+    fn recorded(dir: &TempDir) -> Vec<String> {
+        database(dir)
+            .prepare("SELECT file FROM hook_event ORDER BY seq")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    }
+
     #[tokio::test]
     async fn a_pass_takes_the_files_in_name_order_and_deletes_each() {
         let dir = TempDir::new().unwrap();
@@ -563,6 +667,62 @@ pub(crate) mod tests {
         );
         assert!(events.windows(2).all(|pair| pair[0].at <= pair[1].at));
         assert_eq!(names(&spool), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn a_group_that_fails_leaves_its_files_to_the_next_pass_which_keeps_the_order() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let files = backlog(&spool, "s1", 2 * GROUP + 5);
+        break_at(&dir, &files[GROUP + 5]);
+
+        pass(&node.store, clone.id, &spool).await;
+        let first = (recorded(&dir), names(&spool));
+        database(&dir).execute_batch("DROP TRIGGER broken").unwrap();
+        pass(&node.store, clone.id, &spool).await;
+
+        assert_eq!(first, (files[..GROUP].to_vec(), files[GROUP..].to_vec()));
+        assert_eq!(recorded(&dir), files);
+        assert_eq!(names(&spool), Vec::<String>::new());
+    }
+
+    #[tokio::test]
+    async fn large_files_end_a_group_early() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone(&node, dir.path(), "s1").await;
+        let spool = spool(&clone_dir);
+        let files = backlog(&spool, "s1", 3);
+        let large = json!({"session_id": "s1", "tool_name": "Read", "tool_response": "a".repeat(GROUP_SIZE / 2)});
+        for file in &files[..2] {
+            fs::write(spool.join(file), large.to_string()).unwrap();
+        }
+        break_at(&dir, &files[2]);
+
+        pass(&node.store, clone.id, &spool).await;
+
+        assert_eq!(recorded(&dir), files[..2]);
+        assert_eq!(names(&spool), files[2..]);
+    }
+
+    #[tokio::test]
+    async fn a_terminal_state_waits_until_the_hook_events_before_it_are_recorded() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (clone, clone_dir) = add_clone_in(&node, dir.path(), "s1", Mode::Interactive).await;
+        let spool = spool(&clone_dir);
+        let mut files = backlog(&spool, "s1", 1);
+        files.push("00000000000000000001-1-TerminalState.json".to_owned());
+        fs::write(spool.join(&files[1]), r#"{"state":"idle"}"#).unwrap();
+        break_at(&dir, &files[0]);
+
+        pass(&node.store, clone.id, &spool).await;
+
+        let shown = node.store.clone_by_handle(node.id, clone.handle).await;
+        assert_eq!(shown.unwrap().unwrap().state, State::Working);
+        assert_eq!(names(&spool), files);
     }
 
     #[tokio::test]
