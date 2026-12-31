@@ -76,19 +76,8 @@ pub fn command(exe: &Path, policy: &Policy, inner: &Command) -> io::Result<Comma
     let mut outer = Command::new(exe);
     outer
         .arg("sandbox")
-        .arg(serde_json::to_string(policy).map_err(io::Error::other)?)
-        .arg("--")
-        .arg(program)
-        .args(inner.get_args());
-    for (name, value) in inner.get_envs() {
-        match value {
-            Some(value) => outer.env(name, value),
-            None => outer.env_remove(name),
-        };
-    }
-    if let Some(dir) = inner.get_current_dir() {
-        outer.current_dir(dir);
-    }
+        .arg(serde_json::to_string(policy).map_err(io::Error::other)?);
+    cloneyard_os::wrap(&mut outer, program, inner);
     Ok(outer)
 }
 

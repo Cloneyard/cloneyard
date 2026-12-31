@@ -102,8 +102,7 @@ impl Holder {
             .and_then(|child| {
                 let group = child
                     .id()
-                    .and_then(|pid| i32::try_from(pid).ok())
-                    .and_then(Pid::from_raw)
+                    .and_then(cloneyard_os::pid)
                     .with_context(|| format!("{name} ended at once"))?;
                 Ok((child, group))
             });

@@ -251,6 +251,7 @@ dependencies = [
  "axum",
  "cloneyard-api",
  "cloneyard-holder",
+ "cloneyard-os",
  "cloneyard-provider-claude",
  "cloneyard-rpc",
  "cloneyard-sandbox",
@@ -275,6 +276,7 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "cloneyard-api",
+ "cloneyard-os",
  "cloneyard-rpc",
  "close_fds",
  "pty-process",
@@ -288,10 +290,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "cloneyard-os"
+version = "0.0.1"
+dependencies = [
+ "rustix",
+ "thiserror",
+]
+
+[[package]]
 name = "cloneyard-provider-claude"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "cloneyard-os",
  "rustix",
  "serde",
  "serde_json",
@@ -318,6 +329,7 @@ dependencies = [
 name = "cloneyard-sandbox"
 version = "0.0.1"
 dependencies = [
+ "cloneyard-os",
  "close_fds",
  "io-uring",
  "landlock",

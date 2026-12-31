@@ -25,7 +25,7 @@ use cloneyard_provider_claude::{
 use cloneyard_rpc::{Connection, Upgrade};
 use cloneyard_scan::text::plain;
 use cloneyard_store::NewClone;
-use rustix::process::{Pid, Signal};
+use rustix::process::Signal;
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt as _};
 use tokio::process::{Child, Command};
 use tokio::time::Instant;
@@ -127,12 +127,7 @@ pub(crate) async fn run(
     {
         Ok(()) => Ok(Ok(clone)),
         Err(reason) => {
-            let reason = plain(&reason);
-            tracing::warn!(handle = %clone.handle, reason, "clone did not start");
-            node.tokens.revoke(id);
-            node.store
-                .set_clone_state(id, State::Error, Some(reason.clone()))
-                .await?;
+            let reason = not_started(node, &clone, &reason, "clone did not start").await?;
             Ok(Ok(Clone {
                 state: State::Error,
                 reason: Some(reason),
@@ -140,6 +135,22 @@ pub(crate) async fn run(
             }))
         }
     }
+}
+
+/// Logs `message` for a clone whose start failed, revokes its telemetry token, leaves it in `error`, and gives the reason without control characters.
+async fn not_started(
+    node: &Node,
+    clone: &Clone,
+    reason: &str,
+    message: &str,
+) -> anyhow::Result<String> {
+    let reason = plain(reason);
+    tracing::warn!(handle = %clone.handle, reason, "{message}");
+    node.tokens.revoke(clone.id);
+    node.store
+        .set_clone_state(clone.id, State::Error, Some(reason.clone()))
+        .await?;
+    Ok(reason)
 }
 
 /// What a new clone runs on and in.
@@ -477,11 +488,7 @@ async fn hold(
         .and_then(|pid| process::watch_holder(node, clone.id, clone.handle, pid, files))
     {
         // SIGTERM, as the holder passes it on to `claude`, which leads a session of its own.
-        if let Some(group) = child
-            .id()
-            .and_then(|pid| i32::try_from(pid).ok())
-            .and_then(Pid::from_raw)
-        {
+        if let Some(group) = child.id().and_then(cloneyard_os::pid) {
             process::signal(group, Signal::TERM);
         }
         let _ = child.wait().await;
@@ -506,11 +513,7 @@ async fn listening(holder: &mut Child, files: &paths::Holder) -> Result<(), Stri
         tokio::time::sleep(HOLDER_POLL).await;
     }
     let _ = holder.start_kill();
-    if let Some(group) = holder
-        .id()
-        .and_then(|pid| i32::try_from(pid).ok())
-        .and_then(Pid::from_raw)
-    {
+    if let Some(group) = holder.id().and_then(cloneyard_os::pid) {
         process::signal(group, Signal::KILL);
     }
     let _ = holder.wait().await;
@@ -637,12 +640,7 @@ pub(crate) async fn send(
         return Ok(Ok(started));
     }
     if let Err(reason) = resume(node, &started, Some(message)).await {
-        let reason = plain(&reason);
-        tracing::warn!(%handle, reason, "clone did not start again");
-        node.tokens.revoke(started.id);
-        node.store
-            .set_clone_state(started.id, State::Error, Some(reason.clone()))
-            .await?;
+        let reason = not_started(node, &started, &reason, "clone did not start again").await?;
         started.state = State::Error;
         started.reason = Some(reason);
     }
@@ -676,12 +674,7 @@ pub(crate) async fn attach(
         socket
     } else {
         if let Err(reason) = resume(node, &clone, None).await {
-            let reason = plain(&reason);
-            tracing::warn!(%handle, reason, "clone did not start again");
-            node.tokens.revoke(clone.id);
-            node.store
-                .set_clone_state(clone.id, State::Error, Some(reason.clone()))
-                .await?;
+            let reason = not_started(node, &clone, &reason, "clone did not start again").await?;
             return Ok(Err(AttachError::NotStarted { handle, reason }));
         }
         paths::holder(&node.runtime_dir, handle).socket
