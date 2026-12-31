@@ -84,6 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy rules edit` no longer leaves its file behind when Ctrl+C ends the editor ([#91](https://github.com/Cloneyard/cloneyard/issues/91)).
 - `cy project add`, `cy repo add` and `cy repo scan` of a repo that git can't read print git's message, and no longer say that the path is not in a git working tree ([#100](https://github.com/Cloneyard/cloneyard/issues/100)).
 - The states in `cy clones` stay up to date while the daemon records a backlog of another clone's hook events, and the daemon starts sooner after such a backlog ([#98](https://github.com/Cloneyard/cloneyard/issues/98)).
+- Many idle connections to the telemetry port no longer keep `cy` from the daemon, which closes the oldest one beyond 256 ([#93](https://github.com/Cloneyard/cloneyard/issues/93)).
 - Gradle and Maven no longer fail in a clone, where their homes are in the clones' caches ([#94](https://github.com/Cloneyard/cloneyard/issues/94)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
