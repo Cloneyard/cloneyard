@@ -25,19 +25,8 @@ pub fn command(
         .arg("--cols")
         .arg(size.cols.to_string())
         .arg("--rows")
-        .arg(size.rows.to_string())
-        .arg("--")
-        .arg(program.get_program())
-        .args(program.get_args());
-    for (name, value) in program.get_envs() {
-        match value {
-            Some(value) => holder.env(name, value),
-            None => holder.env_remove(name),
-        };
-    }
-    if let Some(dir) = program.get_current_dir() {
-        holder.current_dir(dir);
-    }
+        .arg(size.rows.to_string());
+    cloneyard_os::wrap(&mut holder, program.get_program(), program);
     holder
 }
 

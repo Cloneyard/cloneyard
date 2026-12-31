@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs::{self, DirBuilder, File};
 use std::future::Future;
-use std::io::{self, Read as _, Write as _};
+use std::io::{self, Write as _};
 use std::mem::{self, MaybeUninit};
 use std::os::fd::OwnedFd;
 use std::os::unix::fs::DirBuilderExt as _;
@@ -15,9 +15,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use cloneyard_api::clone::State;
 use cloneyard_holder::Report;
+use cloneyard_os::{ReadError, read_regular};
 use cloneyard_provider_claude::hook::{self, Hook, Target};
 use cloneyard_store::{NewHookEvent, Store};
 use rustix::fs::inotify::{self, CreateFlags, ReadFlags, WatchFlags};
@@ -481,24 +482,12 @@ fn hook_event(
     })
 }
 
-/// What the regular file `name` in `dir` holds; the clone can put anything there and change it at any time, so the checks are on the descriptor that is read, opened without following a link or waiting for a FIFO's writer.
+/// What the regular file `name` in `dir` holds.
 fn read(dir: &OwnedFd, name: &str) -> anyhow::Result<Vec<u8>> {
-    let file = File::from(openat(
-        dir,
-        name,
-        OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
-        Mode::empty(),
-    )?);
-    if !file.metadata()?.is_file() {
-        bail!("not a regular file");
-    }
-    let mut file = file.take(LIMIT + 1);
-    let mut payload = Vec::new();
-    file.read_to_end(&mut payload)?;
-    if file.limit() == 0 {
-        bail!("more than the {LIMIT} bytes a hook event may have");
-    }
-    Ok(payload)
+    read_regular(dir, name, LIMIT).map_err(|error| match error {
+        ReadError::TooLarge => anyhow!("more than the {LIMIT} bytes a hook event may have"),
+        error => error.into(),
+    })
 }
 
 /// Gives the clone the state in an OSC 7501 report of its terminal; `clear` and a state Cloneyard doesn't know change nothing.

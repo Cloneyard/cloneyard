@@ -269,9 +269,7 @@ pub(crate) fn watch_holder(
 
 /// What becomes readable once process `pid` has ended.
 pub(crate) fn exit_of_pid(pid: u32) -> Result<AsyncFd<OwnedFd>, String> {
-    i32::try_from(pid)
-        .ok()
-        .and_then(Pid::from_raw)
+    cloneyard_os::pid(pid)
         .ok_or_else(|| format!("{pid} is no pid"))
         .and_then(|pid| {
             pidfd_open(pid, PidfdFlags::empty())
@@ -367,7 +365,7 @@ fn register(
     if let Err(error) = leftover::record(&node.processes.records, id, pid) {
         tracing::warn!(%handle, error = format!("{error:#}"), "cannot record the process of a clone");
     }
-    if let Some(group) = i32::try_from(pid).ok().and_then(Pid::from_raw) {
+    if let Some(group) = cloneyard_os::pid(pid) {
         node.processes.lock().insert(
             id,
             Running {

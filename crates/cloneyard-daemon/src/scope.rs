@@ -67,19 +67,8 @@ fn in_scope(handle: Handle, start: Ulid, holder: &Command) -> Command {
             handle.to_string().to_lowercase(),
             start.to_string().to_lowercase()
         ))
-        .arg(format!("--description=Cloneyard holder of {handle}"))
-        .arg("--")
-        .arg(holder.get_program())
-        .args(holder.get_args());
-    for (name, value) in holder.get_envs() {
-        match value {
-            Some(value) => scoped.env(name, value),
-            None => scoped.env_remove(name),
-        };
-    }
-    if let Some(dir) = holder.get_current_dir() {
-        scoped.current_dir(dir);
-    }
+        .arg(format!("--description=Cloneyard holder of {handle}"));
+    cloneyard_os::wrap(&mut scoped, holder.get_program(), holder);
     scoped
 }
 
