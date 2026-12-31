@@ -1,4 +1,5 @@
 use std::env;
+use std::ffi::OsStr;
 use std::future::Future;
 use std::io::{self, IsTerminal as _};
 
@@ -7,7 +8,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tracing_subscriber::EnvFilter;
 
 use crate::config::parse_filter;
-use crate::{Config, Daemon, Log, Sandboxing, paths};
+use crate::{Config, Daemon, Log, Sandboxing, environment, paths};
 
 /// Runs the daemon in the foreground until SIGTERM or SIGINT.
 ///
@@ -38,6 +39,14 @@ pub fn run() -> anyhow::Result<()> {
             "this kernel has no Landlock, so clones won't start unless {} says unsandboxed = true",
             config_file.display()
         ),
+    }
+    let withheld = environment::withheld(&allowed_secrets);
+    if !withheld.is_empty() {
+        tracing::info!(
+            "clones don't get {}, which are named like secrets, unless env under [sandbox] in {} names them",
+            withheld.join(OsStr::new(", ")).display(),
+            config_file.display()
+        );
     }
     let runtime_dir = paths::runtime_dir()?;
     let data_dir = paths::data_dir()?;

@@ -1,9 +1,10 @@
 //! What clones don't get of the daemon's environment.
 
 use std::env;
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt as _;
 
+use cloneyard_provider_claude::foreign;
 use tokio::process::Command;
 
 /// What the names of variables that hold a secret end with, in upper or lower case.
@@ -19,11 +20,20 @@ const SECRETS: &[&[u8]] = &[
 
 /// Keeps the daemon's variables that are named like a secret from `command`, but the `allowed` ones.
 pub(crate) fn withhold_secrets(command: &mut Command, allowed: &[String]) {
-    for (name, _) in env::vars_os() {
-        if is_secret(&name) && !allowed.iter().any(|allowed| name == allowed.as_str()) {
-            command.env_remove(name);
-        }
+    for name in withheld(allowed) {
+        command.env_remove(name);
     }
+}
+
+/// The names of the daemon's variables that are named like a secret, but the `allowed` ones and those that `claude` never inherits, in order.
+pub(crate) fn withheld(allowed: &[String]) -> Vec<OsString> {
+    let mut names: Vec<OsString> = env::vars_os()
+        .map(|(name, _)| name)
+        .filter(|name| is_secret(name) && !foreign(name))
+        .filter(|name| !allowed.iter().any(|allowed| name == allowed.as_str()))
+        .collect();
+    names.sort();
+    names
 }
 
 fn is_secret(name: &OsStr) -> bool {
