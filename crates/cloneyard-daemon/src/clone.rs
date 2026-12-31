@@ -127,12 +127,7 @@ pub(crate) async fn run(
     {
         Ok(()) => Ok(Ok(clone)),
         Err(reason) => {
-            let reason = plain(&reason);
-            tracing::warn!(handle = %clone.handle, reason, "clone did not start");
-            node.tokens.revoke(id);
-            node.store
-                .set_clone_state(id, State::Error, Some(reason.clone()))
-                .await?;
+            let reason = not_started(node, &clone, &reason, "clone did not start").await?;
             Ok(Ok(Clone {
                 state: State::Error,
                 reason: Some(reason),
@@ -140,6 +135,22 @@ pub(crate) async fn run(
             }))
         }
     }
+}
+
+/// Logs `message` for a clone whose start failed, revokes its telemetry token, leaves it in `error`, and gives the reason without control characters.
+async fn not_started(
+    node: &Node,
+    clone: &Clone,
+    reason: &str,
+    message: &str,
+) -> anyhow::Result<String> {
+    let reason = plain(reason);
+    tracing::warn!(handle = %clone.handle, reason, "{message}");
+    node.tokens.revoke(clone.id);
+    node.store
+        .set_clone_state(clone.id, State::Error, Some(reason.clone()))
+        .await?;
+    Ok(reason)
 }
 
 /// What a new clone runs on and in.
@@ -637,12 +648,7 @@ pub(crate) async fn send(
         return Ok(Ok(started));
     }
     if let Err(reason) = resume(node, &started, Some(message)).await {
-        let reason = plain(&reason);
-        tracing::warn!(%handle, reason, "clone did not start again");
-        node.tokens.revoke(started.id);
-        node.store
-            .set_clone_state(started.id, State::Error, Some(reason.clone()))
-            .await?;
+        let reason = not_started(node, &started, &reason, "clone did not start again").await?;
         started.state = State::Error;
         started.reason = Some(reason);
     }
@@ -676,12 +682,7 @@ pub(crate) async fn attach(
         socket
     } else {
         if let Err(reason) = resume(node, &clone, None).await {
-            let reason = plain(&reason);
-            tracing::warn!(%handle, reason, "clone did not start again");
-            node.tokens.revoke(clone.id);
-            node.store
-                .set_clone_state(clone.id, State::Error, Some(reason.clone()))
-                .await?;
+            let reason = not_started(node, &clone, &reason, "clone did not start again").await?;
             return Ok(Err(AttachError::NotStarted { handle, reason }));
         }
         paths::holder(&node.runtime_dir, handle).socket
