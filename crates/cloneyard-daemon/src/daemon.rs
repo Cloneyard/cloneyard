@@ -11,11 +11,12 @@ use std::time::Duration;
 use anyhow::{Context as _, bail};
 use tokio::net::{TcpListener, UnixListener};
 use tokio::sync::oneshot;
-use tokio::task::JoinSet;
+use tokio::task::{JoinHandle, JoinSet};
 
+use crate::config::Retention;
 use crate::node::Node;
 use crate::sandbox::Sandboxing;
-use crate::{handoff, otlp, paths, process, router, search, spool};
+use crate::{handoff, otlp, paths, process, retention, router, search, spool};
 
 /// How long the receiver of telemetry has to answer its last requests at shutdown.
 const RECEIVER_GRACE: Duration = Duration::from_secs(1);
@@ -26,12 +27,13 @@ pub struct Daemon {
     listener: UnixListener,
     socket: PathBuf,
     node: Arc<Node>,
+    retention: Retention,
     data_lock: File,
     runtime_lock: File,
 }
 
 impl Daemon {
-    /// Takes the locks in `runtime_dir` and `data_dir`, listens for telemetry on `telemetry_port` of `127.0.0.1`, opens the database and listens on the socket, to start clones as `sandboxing` says; call it inside a tokio runtime.
+    /// Takes the locks in `runtime_dir` and `data_dir`, listens for telemetry on `telemetry_port` of `127.0.0.1`, opens the database and listens on the socket, to start clones as `sandboxing` says and to keep what they report for as long as `retention` says; call it inside a tokio runtime.
     ///
     /// # Errors
     ///
@@ -41,6 +43,7 @@ impl Daemon {
         data_dir: &Path,
         sandboxing: Sandboxing,
         telemetry_port: u16,
+        retention: Retention,
     ) -> anyhow::Result<Self> {
         create_private_dir(runtime_dir)?;
         let socket = paths::socket(runtime_dir);
@@ -80,6 +83,7 @@ impl Daemon {
             listener,
             socket,
             node,
+            retention,
             data_lock,
             runtime_lock,
         })
@@ -107,6 +111,7 @@ impl Daemon {
             listener,
             socket,
             node,
+            retention,
             data_lock,
             runtime_lock,
         } = self;
@@ -127,6 +132,7 @@ impl Daemon {
         }));
         let writing = tokio::spawn(handoff::write_due(Arc::clone(&node)));
         let searching = tokio::spawn(search::run_due(Arc::clone(&node)));
+        let dropping = tokio::spawn(retention::drop_old(Arc::clone(&node), retention));
         let mut connections = JoinSet::new();
         let mut shutdown = pin!(shutdown);
         tracing::info!(
@@ -162,14 +168,13 @@ impl Daemon {
         }
 
         connections.shutdown().await;
-        // A handoff that isn't written by now stays due for the next start, and so does a search that hasn't ended.
-        for (task, running) in [("handoff", writing), ("search", searching)] {
-            running.abort();
-            if let Err(error) = running.await
-                && !error.is_cancelled()
-            {
-                tracing::error!(%error, "the {task} task failed");
-            }
+        // What isn't done by now is left for the next start: a due handoff, a due search and old rows.
+        for (task, running) in [
+            ("handoff", writing),
+            ("search", searching),
+            ("retention", dropping),
+        ] {
+            abort(task, running).await;
         }
         node.processes.shutdown(process::GRACE).await;
         // Only now, as a clone sends its last telemetry while it ends.
@@ -195,6 +200,16 @@ impl Daemon {
         removed?;
         tracing::info!("daemon stopped");
         Ok(())
+    }
+}
+
+/// Ends the task `running`, and logs under its name `task` when it had failed before.
+async fn abort(task: &str, running: JoinHandle<()>) {
+    running.abort();
+    if let Err(error) = running.await
+        && !error.is_cancelled()
+    {
+        tracing::error!(%error, "the {task} task failed");
     }
 }
 
