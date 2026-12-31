@@ -1,4 +1,5 @@
 use std::env;
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::{TcpListener, TcpStream};
@@ -56,6 +57,12 @@ const TRY: &str = r#"try() {
     if error=$({ true <> "$1"; } 2>&1); then error=ok; fi
     echo "$1: ${error##*: }" >> "$out/devices"
 }"#;
+
+/// Reads each path in `$HOME/paths` and says in `read` what it holds or why the clone can't.
+const READ_PATHS: &str = r#"while IFS= read -r path; do
+    held=$(cat "$path" 2>&1)
+    echo "$path: ${held##*: }"
+done < "$HOME/paths" > "$out/read""#;
 
 const WAIT_FOR_GO: &str = r#"while [ ! -e "$HOME/go" ]; do sleep 0.02; done"#;
 
@@ -1555,6 +1562,71 @@ echo $? > "$out/push"
     );
     assert!(ping.contains("Permission denied"), "{ping}");
     assert_eq!(git(&repo, &["for-each-ref"]), refs);
+}
+
+/// Writes `text` to a new file at each of `paths` in the home of `node`, and all their paths to `$HOME/paths` for [`READ_PATHS`].
+fn write_in_home(node: &Node, paths: &[&str], text: &str) {
+    let home = node.home.path();
+    let mut list = String::new();
+    for path in paths {
+        let path = home.join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        writeln!(list, "{}", path.display()).unwrap();
+    }
+    fs::write(home.join("paths"), list).unwrap();
+}
+
+#[test]
+fn a_clone_reads_no_login_browser_profile_or_shell_history_in_the_home() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    let hidden = [
+        ".config/git/credentials",
+        ".config/glab-cli/config.yml",
+        ".config/containers/auth.json",
+        ".config/rclone/rclone.conf",
+        ".terraform.d/credentials.tfrc.json",
+        ".vault-token",
+        ".android/adbkey",
+        ".config/JetBrains/RustRover2026.3/c.kdbx",
+        ".pgpass",
+        ".my.cnf",
+        ".local/share/kwalletd/kdewallet.kwl",
+        ".config/mozilla/firefox/profiles.ini",
+        ".thunderbird/profiles.ini",
+        ".config/BraveSoftware/Brave-Browser/Local State",
+        ".config/microsoft-edge/Local State",
+        ".config/vivaldi/Local State",
+        "snap/firefox/common/.mozilla/firefox/profiles.ini",
+        "snap/chromium/common/chromium/Local State",
+        ".config/Claude/config.json",
+        ".codex/auth.json",
+        ".gemini/oauth_creds.json",
+        ".gem/credentials",
+        ".gradle/gradle.properties",
+        ".m2/settings.xml",
+        ".bash_history",
+        ".zsh_history",
+        ".local/share/fish/fish_history",
+    ];
+    let next_to_them = [".android/adbkey.pub", ".m2/toolchains.xml"];
+    write_in_home(&node, &[&hidden[..], &next_to_them].concat(), "readable");
+    fake_headless(&node, &format!("{RECORD}\n{READ_PATHS}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Print the logins"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    let home = node.home.path().display();
+    let denied = hidden.map(|path| format!("{home}/{path}: Permission denied\n"));
+    let read = next_to_them.map(|path| format!("{home}/{path}: readable\n"));
+    assert_eq!(
+        recorded(&node, &session, "read"),
+        denied.concat() + &read.concat()
+    );
 }
 
 #[test]

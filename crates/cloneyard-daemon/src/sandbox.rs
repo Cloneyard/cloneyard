@@ -20,7 +20,7 @@ use crate::{git, paths, rules};
 /// The program that enters the sandbox: the daemon's own binary, through `cy sandbox`.
 const ENTER: &str = "/proc/self/exe";
 
-/// The paths in a home that hold keys, tokens or logins.
+/// The paths in a home that hold keys, tokens or logins, shell histories included.
 const SECRETS: &[&str] = &[
     ".ssh",
     ".gnupg",
@@ -33,19 +33,46 @@ const SECRETS: &[&str] = &[
     ".config/gh",
     ".config/hub",
     ".config/gcloud",
+    ".config/git/credentials",
+    ".config/glab-cli",
+    ".config/containers/auth.json",
+    ".config/rclone",
+    ".terraform.d/credentials.tfrc.json",
+    ".vault-token",
+    ".android/adbkey",
+    ".config/JetBrains",
+    ".pgpass",
+    ".my.cnf",
     ".local/share/keyrings",
+    ".local/share/kwalletd",
     ".password-store",
     ".mozilla",
+    ".config/mozilla",
+    ".thunderbird",
     ".config/google-chrome",
     ".config/chromium",
+    ".config/BraveSoftware",
+    ".config/microsoft-edge",
+    ".config/vivaldi",
+    "snap/firefox",
+    "snap/chromium",
     ".claude",
     ".claude.json",
+    ".config/Claude",
+    ".codex",
+    ".gemini",
     ".cargo/credentials",
     ".cargo/credentials.toml",
     ".npmrc",
     ".pypirc",
     ".composer/auth.json",
     ".config/composer/auth.json",
+    ".gem/credentials",
+    ".gradle/gradle.properties",
+    ".m2/settings.xml",
+    ".bash_history",
+    ".zsh_history",
+    ".local/share/fish/fish_history",
 ];
 
 /// What a clone opens in `/dev`; neither `ptmx` nor `pts`, as `pts` holds the terminals of every session.
