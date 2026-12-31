@@ -36,7 +36,7 @@ use crate::node::Node;
 use crate::process::{self, GRACE};
 use crate::rules::Written;
 use crate::sandbox::{self, Sandboxing};
-use crate::{adoption, git, handoff, paths, property, rules, scope, spool};
+use crate::{adoption, environment, git, handoff, paths, property, rules, scope, spool};
 
 /// The size of an interactive clone's terminal until a terminal attaches to it.
 const TERMINAL: Size = Size {
@@ -335,7 +335,7 @@ fn path_from(bin: &Path, inherited: Option<OsString>) -> Result<OsString, String
         .map_err(|error| format!("cannot put {} on the PATH: {error}", bin.display()))
 }
 
-/// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, with its spool, `cy` on its `PATH` and its telemetry, in the sandbox, which reads the files `written` for it, unless the clone is unsandboxed, the clone's directory and its telemetry token.
+/// Marks the clone's checkout as trusted, without which Claude Code leaves out the repo's `allow` list, and gives `claude` in it, without the daemon's secrets and with its spool, `cy` on its `PATH` and its telemetry, in the sandbox, which reads the files `written` for it, unless the clone is unsandboxed, the clone's directory and its telemetry token.
 async fn prepare<'a>(
     node: &Node,
     clone: &'a Clone,
@@ -352,6 +352,7 @@ async fn prepare<'a>(
         .map_err(|error| format!("cannot resolve {}: {error}", clone.checkout))?;
     config::trust(account_dir, &folder.to_string_lossy())
         .map_err(|error| format!("cannot trust the checkout: {error:#}"))?;
+    environment::withhold_secrets(&mut claude);
     claude
         .current_dir(checkout)
         .env(spool::VARIABLE, spool::dir(clone_dir))
