@@ -3,12 +3,13 @@ use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::os::unix::ffi::OsStrExt as _;
 use std::os::unix::fs::PermissionsExt as _;
+use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt as _;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use common::{
-    Daemon, LOG_IN, Node, account_add, accounts_dir, add_crm, claude_dir, fake_claude,
+    Daemon, LOG_IN, NODE_TOML, Node, account_add, accounts_dir, add_crm, claude_dir, fake_claude,
     fake_claude_with_status, project_add, repo, set_origin, stderr_of_failure, stdout_of_success,
     wait_until,
 };
@@ -255,6 +256,40 @@ fn the_log_names_a_file_dropped_from_a_spool_without_control_characters() {
     assert!(
         dropped.contains(r"spool/\u{1b}]0;planted\u{7}.json"),
         "{dropped:?}"
+    );
+}
+
+#[test]
+fn the_log_names_a_hidden_path_in_node_toml_that_is_missing() {
+    let node = Node::new();
+    let home = node.home.path();
+    let config = home.join("config/cloneyard/node.toml");
+    let hidden = "[sandbox]\nhidden = [\"~/notes.txt\", \"~/ntoes.txt\"]\n";
+    fs::write(&config, format!("{NODE_TOML}{hidden}")).unwrap();
+    fs::write(home.join("notes.txt"), "").unwrap();
+    let log = home.join("log");
+    let mut daemon = node.cy("daemon");
+    daemon
+        .stdout(Stdio::null())
+        .stderr(File::create(&log).unwrap());
+
+    let _daemon = Daemon(daemon.spawn().unwrap());
+
+    wait_until("the daemon to listen", || {
+        UnixStream::connect(node.socket()).is_ok()
+    });
+    let logged = fs::read_to_string(&log).unwrap();
+    let warned: Vec<&str> = logged
+        .lines()
+        .filter_map(|line| line.split_once("cannot find ").map(|(_, rest)| rest))
+        .collect();
+    assert_eq!(
+        warned,
+        [format!(
+            "{}/ntoes.txt, which {} hides from clones",
+            home.display(),
+            config.display()
+        )]
     );
 }
 

@@ -1630,6 +1630,53 @@ fn a_clone_reads_no_login_browser_profile_or_shell_history_in_the_home() {
 }
 
 #[test]
+fn a_clone_of_a_repo_in_a_directory_that_node_toml_hides_commits_but_reads_nothing_else_there() {
+    let (node, _daemon) = node_with_sandbox(r#"hidden = ["~/code", "~/notes.txt"]"#);
+    write_in_home(
+        &node,
+        &["code/other/.env", "notes.txt", "todo.txt"],
+        "readable",
+    );
+    let web = repo_with_commit(&node.home.path().join("code/web"));
+    stdout_of_success(&project_add(&node, &web));
+    fake_headless(
+        &node,
+        &format!(
+            r#"{RECORD}
+{READ_PATHS}
+echo built > built.txt
+git add built.txt
+git -c user.name=Clone -c user.email=clone@example.com commit --quiet -m build
+git log --format=%s > "$out/commits"
+{ANSWER}"#
+        ),
+    );
+
+    let output = node
+        .cy("clone")
+        .args(["run", "--project", "web", "--account", "personal", "Build"])
+        .output()
+        .unwrap();
+    stdout_of_success(&output);
+    wait_for_state(
+        &node,
+        "CT-0001  web  web  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    let home = node.home.path().display();
+    assert_eq!(
+        recorded(&node, &session, "read"),
+        format!(
+            "{home}/code/other/.env: Permission denied\n\
+             {home}/notes.txt: Permission denied\n\
+             {home}/todo.txt: readable\n"
+        )
+    );
+    assert_eq!(recorded(&node, &session, "commits"), "build\nfirst\n");
+}
+
+#[test]
 fn a_clone_opens_the_devices_on_the_list_and_neither_a_terminal_of_its_own_nor_one_of_another_session()
  {
     let (node, _repo, _daemon) = node_with_project_and_account();
@@ -1670,13 +1717,13 @@ echo shared > "/dev/shm/$session" && mv "/dev/shm/$session" "$out/shm"
     assert_eq!(recorded(&node, &session, "shm"), "shared\n");
 }
 
-/// A project and an account on a node whose `node.toml` gives the sandbox `devices`, a TOML array.
-fn node_with_devices(devices: &str) -> (Node, Daemon) {
+/// A project and an account on a node whose `node.toml` has `setting` under `[sandbox]`.
+fn node_with_sandbox(setting: &str) -> (Node, Daemon) {
     let node = Node::new();
     fake_claude(&node, LOG_IN);
     fs::write(
         node.home.path().join("config/cloneyard/node.toml"),
-        format!("{NODE_TOML}[sandbox]\ndevices = {devices}\n"),
+        format!("{NODE_TOML}[sandbox]\n{setting}\n"),
     )
     .unwrap();
     let repo = repo_with_commit(&node.home.path().join("app"));
@@ -1688,7 +1735,7 @@ fn node_with_devices(devices: &str) -> (Node, Daemon) {
 
 #[test]
 fn a_clone_opens_the_devices_in_node_toml_too() {
-    let (node, _daemon) = node_with_devices(r#"["/dev/ptmx", "/dev/pts"]"#);
+    let (node, _daemon) = node_with_sandbox(r#"devices = ["/dev/ptmx", "/dev/pts"]"#);
     let (_pty, pts) = pty_process::blocking::open().unwrap();
     let terminal = ttyname(&pts, Vec::new()).unwrap().into_string().unwrap();
     fake_headless(
@@ -1711,7 +1758,7 @@ fn a_clone_opens_the_devices_in_node_toml_too() {
 
 #[test]
 fn a_clone_is_error_with_the_name_of_a_device_in_node_toml_that_is_missing() {
-    let (node, _daemon) = node_with_devices(r#"["/dev/cloneyard-missing"]"#);
+    let (node, _daemon) = node_with_sandbox(r#"devices = ["/dev/cloneyard-missing"]"#);
     fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
 
     stdout_of_success(&run(&node, "Say pong"));

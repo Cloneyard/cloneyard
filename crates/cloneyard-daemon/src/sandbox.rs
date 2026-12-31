@@ -14,6 +14,7 @@ use cloneyard_provider_claude as provider;
 use cloneyard_sandbox::Policy;
 use tokio::process::Command;
 
+use crate::config::Sandbox;
 use crate::node::Node;
 use crate::{git, paths, rules};
 
@@ -89,8 +90,11 @@ const DEVICES: &[&str] = &[
 /// How the daemon starts its clones.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sandboxing {
-    /// In the sandbox, where they also open the `devices` that `node.toml` names.
-    On { devices: Vec<PathBuf> },
+    /// In the sandbox, where they also open the `devices` that `node.toml` names and can't read what it names as `hidden`.
+    On {
+        devices: Vec<PathBuf>,
+        hidden: Vec<PathBuf>,
+    },
     /// Without it, as `node.toml` says `unsandboxed = true`.
     Off,
     /// Not at all, as the kernel has no Landlock and `node.toml`, at `config_file`, doesn't say `unsandboxed = true`.
@@ -98,13 +102,14 @@ pub enum Sandboxing {
 }
 
 impl Sandboxing {
-    /// `Off` when `unsandboxed`, otherwise `On` with `devices` on a kernel with Landlock and `Unavailable` on one without.
+    /// `Off` when `unsandboxed`, otherwise `On` with the settings of `sandbox` on a kernel with Landlock and `Unavailable` on one without.
     #[must_use]
-    pub fn new(unsandboxed: bool, devices: Vec<PathBuf>, config_file: &Path) -> Self {
+    pub fn new(unsandboxed: bool, sandbox: Sandbox, config_file: &Path) -> Self {
         if unsandboxed {
             Self::Off
         } else if cloneyard_sandbox::supported() {
-            Self::On { devices }
+            let Sandbox { devices, hidden } = sandbox;
+            Self::On { devices, hidden }
         } else {
             Self::Unavailable {
                 config_file: config_file.to_owned(),
@@ -188,7 +193,7 @@ async fn paths(
         PathBuf::from("/tmp"),
     ];
     writable.extend(DEVICES.iter().map(PathBuf::from));
-    if let Sandboxing::On { devices } = &node.sandboxing {
+    if let Sandboxing::On { devices, .. } = &node.sandboxing {
         writable.extend_from_slice(devices);
     }
     Ok(Paths {
@@ -198,12 +203,15 @@ async fn paths(
     })
 }
 
-/// The secrets in `home`, `/dev`, the data dir, the holders' directory, the accounts and the repos of the node.
+/// The secrets in `home`, what `node.toml` names as `hidden`, `/dev`, the data dir, the holders' directory, the accounts and the repos of the node.
 async fn hidden(node: &Node, home: Option<&Path>) -> anyhow::Result<Vec<PathBuf>> {
     let mut hidden: Vec<PathBuf> = home
         .into_iter()
         .flat_map(|home| SECRETS.iter().map(|secret| home.join(secret)))
         .collect();
+    if let Sandboxing::On { hidden: own, .. } = &node.sandboxing {
+        hidden.extend_from_slice(own);
+    }
     hidden.push(PathBuf::from("/dev"));
     hidden.push(node.data_dir.clone());
     hidden.push(paths::holders(&node.runtime_dir));
