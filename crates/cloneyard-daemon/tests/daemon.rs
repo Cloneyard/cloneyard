@@ -50,6 +50,7 @@ async fn start(dirs: &Dirs) -> Running {
         &dirs.runtime,
         &dirs.data,
         SANDBOXED,
+        Vec::new(),
         0,
         Retention::default(),
     )
@@ -227,6 +228,7 @@ async fn refuses_to_start_on_a_telemetry_port_in_use_and_names_the_setting() {
         &dirs.runtime,
         &dirs.data,
         SANDBOXED,
+        Vec::new(),
         port,
         Retention::default(),
     )
@@ -254,6 +256,7 @@ async fn refuses_a_second_daemon_on_the_same_data_dir() {
         &other_runtime,
         &dirs.data,
         SANDBOXED,
+        Vec::new(),
         0,
         Retention::default(),
     )
@@ -279,6 +282,7 @@ async fn refuses_a_second_instance() {
         &dirs.runtime,
         &dirs.data,
         SANDBOXED,
+        Vec::new(),
         0,
         Retention::default(),
     )

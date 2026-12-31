@@ -108,8 +108,10 @@ impl Sandboxing {
         if unsandboxed {
             Self::Off
         } else if cloneyard_sandbox::supported() {
-            let Sandbox { devices, hidden } = sandbox;
-            Self::On { devices, hidden }
+            Self::On {
+                devices: sandbox.devices,
+                hidden: sandbox.hidden,
+            }
         } else {
             Self::Unavailable {
                 config_file: config_file.to_owned(),

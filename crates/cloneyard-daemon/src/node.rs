@@ -21,7 +21,7 @@ use crate::search::Searches;
 use crate::spool::{self, Spools};
 use crate::{adoption, leftover, removal, repo, work};
 
-/// The state of the node that the handlers share: its id, its database, its data dir, how it sandboxes its clones, their processes, the program their hooks run and where their telemetry goes.
+/// The state of the node that the handlers share: its id, its database, its data dir, how it sandboxes its clones, the secrets they get, their processes, the program their hooks run and where their telemetry goes.
 pub(crate) struct Node {
     pub(crate) id: Ulid,
     pub(crate) store: Store,
@@ -29,6 +29,8 @@ pub(crate) struct Node {
     /// The daemon's runtime dir, with the sockets of the holders of interactive clones in `holders/`.
     pub(crate) runtime_dir: PathBuf,
     pub(crate) sandboxing: Sandboxing,
+    /// The daemon's variables that its clones get although they are named like a secret.
+    pub(crate) allowed_secrets: Vec<String>,
     pub(crate) processes: Processes,
     /// The daemon's own binary, as `cy hook` writes a clone's hook events.
     pub(crate) program: String,
@@ -65,6 +67,7 @@ impl Node {
         data_dir: &Path,
         runtime_dir: &Path,
         sandboxing: Sandboxing,
+        allowed_secrets: Vec<String>,
         telemetry_port: u16,
     ) -> anyhow::Result<Arc<Self>> {
         let program = env::current_exe().context("cannot find the daemon's own binary")?;
@@ -107,6 +110,7 @@ impl Node {
             data_dir: data_dir.to_owned(),
             runtime_dir: runtime_dir.to_owned(),
             sandboxing,
+            allowed_secrets,
             processes: Processes::new(records),
             program,
             spools,

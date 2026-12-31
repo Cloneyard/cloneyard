@@ -1779,10 +1779,15 @@ fn a_clone_is_error_with_the_name_of_a_device_in_node_toml_that_is_missing() {
 /// The daemon's variables in [`node_with_secrets`], all but `EDITION` named like a secret.
 const VARIABLES: [&str; 4] = ["EDITION", "GITHUB_TOKEN", "NPM_TOKEN", "STRIPE_SECRET_KEY"];
 
-/// A project and an account on a node whose daemon has [`VARIABLES`] in its environment.
-fn node_with_secrets() -> (Node, Daemon) {
+/// A project and an account on a node whose daemon has [`VARIABLES`] in its environment, and whose `node.toml` starts with `unsandboxed` and gives the sandbox `env`, a TOML array.
+fn node_with_secrets(unsandboxed: bool, env: &str) -> (Node, Daemon) {
     let node = Node::new();
     fake_claude(&node, LOG_IN);
+    fs::write(
+        node.home.path().join("config/cloneyard/node.toml"),
+        format!("unsandboxed = {unsandboxed}\n{NODE_TOML}[sandbox]\nenv = {env}\n"),
+    )
+    .unwrap();
     let repo = repo_with_commit(&node.home.path().join("app"));
     let mut daemon = node.cy("daemon");
     daemon
@@ -1804,7 +1809,7 @@ fn variables_of(node: &Node, session: &str) -> Vec<&'static str> {
 
 #[test]
 fn a_headless_clone_and_its_handoff_get_no_variable_of_the_daemon_that_is_named_like_a_secret() {
-    let (node, _daemon) = node_with_secrets();
+    let (node, _daemon) = node_with_secrets(false, "[]");
     fake_that_hands_off(&node);
     hand_off(&node, "Said pong.", "Say ping.");
 
@@ -1819,7 +1824,7 @@ fn a_headless_clone_and_its_handoff_get_no_variable_of_the_daemon_that_is_named_
 
 #[test]
 fn an_interactive_clone_gets_no_variable_of_the_daemon_that_is_named_like_a_secret() {
-    let (node, _daemon) = node_with_secrets();
+    let (node, _daemon) = node_with_secrets(false, "[]");
     fake_interactive(&node);
 
     stdout_of_success(&run_interactive(&node, None));
@@ -1827,6 +1832,48 @@ fn an_interactive_clone_gets_no_variable_of_the_daemon_that_is_named_like_a_secr
 
     let session = field(&show(&node, "CT-0001"), "session");
     assert_eq!(variables_of(&node, &session), ["EDITION"]);
+}
+
+#[test]
+fn a_headless_clone_gets_the_secrets_that_node_toml_names_but_its_handoff_does_not() {
+    let (node, _daemon) = node_with_secrets(false, r#"["NPM_TOKEN"]"#);
+    fake_that_hands_off(&node);
+    hand_off(&node, "Said pong.", "Say ping.");
+
+    stdout_of_success(&run(&node, "Say pong"));
+    stop_when_idle(&node, "CT-0001");
+    handoff_of(&node, "CT-0001");
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION", "NPM_TOKEN"]);
+    assert_eq!(variables_of(&node, "handoff"), ["EDITION"]);
+}
+
+#[test]
+fn an_interactive_clone_gets_the_secrets_that_node_toml_names() {
+    let (node, _daemon) = node_with_secrets(false, r#"["NPM_TOKEN"]"#);
+    fake_interactive(&node);
+
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION", "NPM_TOKEN"]);
+}
+
+#[test]
+fn an_unsandboxed_clone_gets_only_the_secrets_that_node_toml_names() {
+    let (node, _daemon) = node_with_secrets(true, r#"["NPM_TOKEN"]"#);
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000  unsandboxed",
+    );
+
+    let session = field(&show(&node, "CT-0001"), "session");
+    assert_eq!(variables_of(&node, &session), ["EDITION", "NPM_TOKEN"]);
 }
 
 #[test]

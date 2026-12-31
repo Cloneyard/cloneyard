@@ -18,6 +18,7 @@ pub fn run() -> anyhow::Result<()> {
     let config_file = paths::config_file()?;
     let config = Config::load(&config_file)?;
     init_logging(&config.log)?;
+    let allowed_secrets = config.sandbox.env.clone();
     let sandboxing = Sandboxing::new(config.unsandboxed, config.sandbox, &config_file);
     match &sandboxing {
         Sandboxing::On { hidden, .. } => {
@@ -48,6 +49,7 @@ pub fn run() -> anyhow::Result<()> {
                 &runtime_dir,
                 &data_dir,
                 sandboxing,
+                allowed_secrets,
                 config.telemetry.port,
                 config.retention,
             )

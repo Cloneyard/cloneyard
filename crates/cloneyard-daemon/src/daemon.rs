@@ -30,7 +30,7 @@ pub struct Daemon {
 }
 
 impl Daemon {
-    /// Takes the locks in `runtime_dir` and `data_dir`, listens for telemetry on `telemetry_port` of `127.0.0.1`, opens the database and listens on the socket, to start clones as `sandboxing` says and to keep what they report for as long as `retention` says; call it inside a tokio runtime.
+    /// Takes the locks in `runtime_dir` and `data_dir`, listens for telemetry on `telemetry_port` of `127.0.0.1`, opens the database and listens on the socket, to start clones as `sandboxing` says, with the variables in `allowed_secrets` although they are named like a secret, and to keep what they report for as long as `retention` says; call it inside a tokio runtime.
     ///
     /// # Errors
     ///
@@ -39,6 +39,7 @@ impl Daemon {
         runtime_dir: &Path,
         data_dir: &Path,
         sandboxing: Sandboxing,
+        allowed_secrets: Vec<String>,
         telemetry_port: u16,
         retention: Retention,
     ) -> anyhow::Result<Self> {
@@ -63,7 +64,14 @@ impl Daemon {
             .local_addr()
             .context("cannot read the telemetry port")?
             .port();
-        let node = Node::open(data_dir, runtime_dir, sandboxing, telemetry_port).await?;
+        let node = Node::open(
+            data_dir,
+            runtime_dir,
+            sandboxing,
+            allowed_secrets,
+            telemetry_port,
+        )
+        .await?;
 
         // Only the lock holder gets here, so a socket left on disk is stale.
         match fs::remove_file(&socket) {

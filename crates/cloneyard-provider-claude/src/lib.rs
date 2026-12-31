@@ -40,7 +40,8 @@ pub fn command(dir: &Path) -> Command {
 }
 
 /// Whether `claude` must not inherit the variable `name`.
-fn foreign(name: &OsStr) -> bool {
+#[must_use]
+pub fn foreign(name: &OsStr) -> bool {
     let bytes = name.as_bytes();
     bytes.starts_with(b"ANTHROPIC_") || bytes.starts_with(b"CLAUDE") || bytes.starts_with(b"OTEL_")
 }

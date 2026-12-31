@@ -92,7 +92,7 @@ impl<'a> Turn<'a> {
             .create(&dir)
             .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
         let mut claude = answer::command(account_dir, system, schema);
-        environment::withhold_secrets(&mut claude);
+        environment::withhold_secrets(&mut claude, &[]);
         claude.current_dir(&dir);
         if !self.clone.unsandboxed {
             claude = sandbox::enter(node, &dir, account_dir, &[], claude).await?;

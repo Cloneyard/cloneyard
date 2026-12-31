@@ -17,10 +17,10 @@ const SECRETS: &[&[u8]] = &[
     b"PRIVATE_KEY",
 ];
 
-/// Keeps the daemon's variables that are named like a secret from `command`.
-pub(crate) fn withhold_secrets(command: &mut Command) {
+/// Keeps the daemon's variables that are named like a secret from `command`, but the `allowed` ones.
+pub(crate) fn withhold_secrets(command: &mut Command, allowed: &[String]) {
     for (name, _) in env::vars_os() {
-        if is_secret(&name) {
+        if is_secret(&name) && !allowed.iter().any(|allowed| name == allowed.as_str()) {
             command.env_remove(name);
         }
     }
