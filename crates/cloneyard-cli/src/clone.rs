@@ -60,7 +60,7 @@ pub(crate) fn run(
         );
     }
     if let Some(from) = clone.from {
-        eprintln!("starts from the handoff of {from}");
+        output::note(format_args!("starts from the handoff of {from}"));
     }
     Ok(())
 }

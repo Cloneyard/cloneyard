@@ -31,6 +31,11 @@ pub(crate) fn line(line: impl Display) -> io::Result<()> {
     writeln!(stdout(), "{line}")
 }
 
+/// Prints `line` on stderr, where a failure has nowhere left to go.
+pub(crate) fn note(line: impl Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
 /// Asks `question` on `output` and gives the next line of `input` without the whitespace around it, or `None` at its end and when nobody reads the question.
 pub(crate) fn prompt(
     question: impl Display,

@@ -19,10 +19,10 @@ pub(crate) fn scan_and_propose(project: &str, repo: &Repo, yes: bool) -> anyhow:
     let scan = match scanned {
         Ok(scan) => scan,
         Err(error) => {
-            eprintln!(
+            output::note(format_args!(
                 "cannot scan {}: {error:#}; cy repo scan {} tries again",
                 repo.name, repo.path
-            );
+            ));
             return Ok(());
         }
     };

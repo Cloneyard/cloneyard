@@ -153,11 +153,11 @@ fn sizes(briefing: &Briefing) -> Vec<String> {
 /// Warns on stderr when the briefing is over its budget, as clones still get all of it.
 pub(crate) fn warn_over_budget(briefing: &Briefing) {
     if briefing.tokens > briefing.budget {
-        eprintln!(
+        output::note(format_args!(
             "warning: the briefing has {} tokens, over its budget of {}; clones still get all of it",
             grouped(briefing.tokens),
             grouped(briefing.budget)
-        );
+        ));
     }
 }
 

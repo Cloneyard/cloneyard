@@ -89,3 +89,16 @@ fn output_that_cannot_be_written_is_an_error() {
         "error: cannot write to stdout: No space left on device (os error 28)\n"
     );
 }
+
+#[test]
+fn an_error_that_cannot_be_written_still_fails_the_command() {
+    let node = Node::new();
+
+    let closed = node.cy("projects").stderr(closed()).output().unwrap();
+    let full = node.cy("projects").stderr(full()).output().unwrap();
+
+    assert_eq!(
+        [closed, full].map(|output| output.status.code()),
+        [Some(1); 2]
+    );
+}
