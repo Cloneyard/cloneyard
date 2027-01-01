@@ -2709,7 +2709,7 @@
         {
           "name": "project",
           "schema": {
-            "description": "The name of the only project to count, or every project when left out.",
+            "description": "The name of the only project to count, also one that removed projects had, or every project when left out.",
             "type": [
               "string",
               "null"
@@ -2758,7 +2758,7 @@
         {
           "name": "project",
           "schema": {
-            "description": "The name of the project whose clones count, or every project when left out.",
+            "description": "The name of the project whose clones count, also one that removed projects had, or every project when left out.",
             "type": [
               "string",
               "null"
@@ -3836,7 +3836,7 @@
             "description": "The turns that wrote the clones' handoffs, also those that failed."
           },
           "project": {
-            "description": "The name of the project.",
+            "description": "The name of the project. Removed projects count under the name they had, together with any other of that name.",
             "type": "string"
           }
         },

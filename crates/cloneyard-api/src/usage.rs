@@ -20,7 +20,7 @@ impl Method for Projects {
 pub struct ProjectsParams {
     /// The start of the period, in milliseconds since the Unix epoch; a day whose telemetry the node no longer keeps counts whole.
     pub since: i64,
-    /// The name of the only project to count, or every project when left out.
+    /// The name of the only project to count, also one that removed projects had, or every project when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
 }
@@ -35,7 +35,7 @@ pub struct ProjectsResult {
 /// What a project used, by what used it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ProjectUsage {
-    /// The name of the project.
+    /// The name of the project. Removed projects count under the name they had, together with any other of that name.
     pub project: String,
     /// The requests of its clones, as their telemetry reports them.
     pub clones: Usage,
@@ -71,7 +71,7 @@ impl Method for Tools {
 pub struct ToolsParams {
     /// The start of the period, in milliseconds since the Unix epoch.
     pub since: i64,
-    /// The name of the project whose clones count, or every project when left out.
+    /// The name of the project whose clones count, also one that removed projects had, or every project when left out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project: Option<String>,
 }

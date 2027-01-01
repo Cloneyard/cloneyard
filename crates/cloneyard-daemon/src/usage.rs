@@ -1,7 +1,6 @@
 use cloneyard_api::usage::{
     ProjectsError, ProjectsParams, ProjectsResult, ToolsError, ToolsParams, ToolsResult,
 };
-use ulid::Ulid;
 
 use crate::node::Node;
 
@@ -10,11 +9,10 @@ pub(crate) async fn projects(
     params: ProjectsParams,
 ) -> anyhow::Result<Result<ProjectsResult, ProjectsError>> {
     let ProjectsParams { since, project } = params;
-    let project_id = match project_id(node, project).await? {
-        Ok(project_id) => project_id,
-        Err(name) => return Ok(Err(ProjectsError::UnknownProject { name })),
-    };
-    let projects = node.store.project_usage(node.id, since, project_id).await?;
+    if let Some(name) = unknown(node, project.as_deref()).await? {
+        return Ok(Err(ProjectsError::UnknownProject { name }));
+    }
+    let projects = node.store.project_usage(node.id, since, project).await?;
     Ok(Ok(ProjectsResult { projects }))
 }
 
@@ -23,26 +21,18 @@ pub(crate) async fn tools(
     params: ToolsParams,
 ) -> anyhow::Result<Result<ToolsResult, ToolsError>> {
     let ToolsParams { since, project } = params;
-    let project_id = match project_id(node, project).await? {
-        Ok(project_id) => project_id,
-        Err(name) => return Ok(Err(ToolsError::UnknownProject { name })),
-    };
-    let tools = node.store.tool_usage(node.id, since, project_id).await?;
+    if let Some(name) = unknown(node, project.as_deref()).await? {
+        return Ok(Err(ToolsError::UnknownProject { name }));
+    }
+    let tools = node.store.tool_usage(node.id, since, project).await?;
     Ok(Ok(ToolsResult { tools }))
 }
 
-/// The id of the project named `name`, if one is named at all, or the name again when no project has it.
-async fn project_id(
-    node: &Node,
-    name: Option<String>,
-) -> anyhow::Result<Result<Option<Ulid>, String>> {
-    let Some(name) = name else {
-        return Ok(Ok(None));
-    };
-    let projects = node.store.projects(node.id).await?;
-    Ok(match projects.iter().find(|known| known.name == name) {
-        Some(project) => Ok(Some(project.id)),
-        None => Err(name),
+/// The name of `project`, when one is named that no project has or had.
+async fn unknown(node: &Node, project: Option<&str>) -> anyhow::Result<Option<String>> {
+    Ok(match project {
+        Some(name) if !node.store.has_had_project(name).await? => Some(name.to_owned()),
+        _ => None,
     })
 }
 

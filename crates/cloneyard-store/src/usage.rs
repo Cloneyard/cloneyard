@@ -12,6 +12,9 @@ use crate::store::Store;
 /// The milliseconds of a day.
 pub(crate) const DAY: i64 = 86_400_000;
 
+/// The SQL of a project's name, which is that from before when it is removed.
+const PROJECT: &str = "COALESCE(project.removed_name, project.name)";
+
 /// One tool call with what the counts need of it.
 struct Call {
     session: String,
@@ -43,7 +46,7 @@ struct Tally {
 }
 
 impl Store {
-    /// What each project of node `node_id` used at or after `since`, in milliseconds since the Unix epoch, or project `project_id` alone when given; sorted by name, without those that used nothing. A day whose model requests are no longer kept counts whole.
+    /// What the projects of node `node_id` used at or after `since`, in milliseconds since the Unix epoch, or those named `project` alone when given; sorted by name, without those that used nothing. Removed projects count under the name they had, together with any other of that name. A day whose model requests are no longer kept counts whole.
     ///
     /// # Errors
     ///
@@ -52,7 +55,7 @@ impl Store {
         &self,
         node_id: Ulid,
         since: i64,
-        project_id: Option<Ulid>,
+        project: Option<String>,
     ) -> anyhow::Result<Vec<ProjectUsage>> {
         self.call(move |connection| {
             let columns = USAGE.join(", ");
@@ -64,32 +67,25 @@ impl Store {
                      UNION ALL \
                      SELECT kind, clone_id, at, {columns} FROM own_turn \
                  ) \
-                 SELECT project.name, used.kind, {} FROM used \
+                 SELECT {PROJECT} AS name, used.kind, {} FROM used \
                  JOIN clone ON clone.id = used.clone_id \
                  JOIN project ON project.id = clone.project_id \
                  WHERE clone.node_id = ?1 AND used.at >= ?2 \
-                 AND (?3 IS NULL OR project.id = ?3) \
-                 GROUP BY project.id, used.kind",
+                 AND (?3 IS NULL OR {PROJECT} = ?3) \
+                 GROUP BY {PROJECT}, used.kind",
                 sums("used")
             ))?;
             let sums = statement
-                .query_map(
-                    (
-                        node_id.to_string(),
-                        since,
-                        project_id.map(|id| id.to_string()),
-                    ),
-                    |row| {
-                        let sums = [
-                            row.get(2)?,
-                            row.get(3)?,
-                            row.get(4)?,
-                            row.get(5)?,
-                            row.get(6)?,
-                        ];
-                        Ok((row.get(0)?, row.get(1)?, sums))
-                    },
-                )?
+                .query_map((node_id.to_string(), since, project), |row| {
+                    let sums = [
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                        row.get(5)?,
+                        row.get(6)?,
+                    ];
+                    Ok((row.get(0)?, row.get(1)?, sums))
+                })?
                 .collect::<rusqlite::Result<Vec<(String, String, _)>>>()?;
             let mut projects: BTreeMap<String, ProjectUsage> = BTreeMap::new();
             for (project, kind, sums) in sums {
@@ -115,7 +111,7 @@ impl Store {
         .context("cannot sum up the usage of the projects")
     }
 
-    /// The tool calls of the clones of node `node_id` that have a record at or after `since`, in milliseconds since the Unix epoch, of project `project_id` alone when given, per tool and command or path; sorted by the bytes of their results in total, most first.
+    /// The tool calls of the clones of node `node_id` that have a record at or after `since`, in milliseconds since the Unix epoch, of the projects that `project_usage` counts as `project` alone when given, per tool and command or path; sorted by the bytes of their results in total, most first.
     ///
     /// # Errors
     ///
@@ -124,11 +120,11 @@ impl Store {
         &self,
         node_id: Ulid,
         since: i64,
-        project_id: Option<Ulid>,
+        project: Option<String>,
     ) -> anyhow::Result<Vec<ToolUsage>> {
         self.call(move |connection| {
             // A record without a tool_use_id is a call of its own.
-            let mut statement = connection.prepare(
+            let mut statement = connection.prepare(&format!(
                 "WITH record AS ( \
                      SELECT clone_id, session_id, COALESCE(tool_use_id, 'result ' || seq) AS call, \
                      tool_name, at, success, result_size_bytes, 0 AS denied FROM tool_result \
@@ -153,16 +149,13 @@ impl Store {
                      WHERE clone_id = call.clone_id AND tool_use_id = call.call \
                      ORDER BY seq LIMIT 1 \
                  ) \
-                 WHERE clone.node_id = ?1 AND (?3 IS NULL OR clone.project_id = ?3) \
-                 ORDER BY call.session_id, call.at, call.call",
-            )?;
+                 WHERE clone.node_id = ?1 AND (?3 IS NULL OR clone.project_id IN \
+                     (SELECT id FROM project WHERE {PROJECT} = ?3)) \
+                 ORDER BY call.session_id, call.at, call.call"
+            ))?;
             let calls = statement
                 .query_map(
-                    (
-                        node_id.to_string(),
-                        since,
-                        project_id.map(|id| id.to_string()),
-                    ),
+                    (node_id.to_string(), since, project),
                     |row| {
                         Ok(Call {
                             session: row.get(0)?,
@@ -181,6 +174,25 @@ impl Store {
         })
         .await
         .context("cannot count the tool calls")
+    }
+
+    /// Whether a project is named `name`, or was when it was removed.
+    ///
+    /// # Errors
+    ///
+    /// When the database can't be read.
+    pub async fn has_had_project(&self, name: &str) -> anyhow::Result<bool> {
+        let context = format!("cannot look for project {name}");
+        let name = name.to_owned();
+        self.call(move |connection| {
+            Ok(connection.query_row(
+                &format!("SELECT EXISTS (SELECT 1 FROM project WHERE {PROJECT} = ?1)"),
+                [name],
+                |row| row.get(0),
+            )?)
+        })
+        .await
+        .context(context)
     }
 }
 
@@ -296,6 +308,7 @@ mod tests {
     use super::{DAY, command_start, in_checkout};
     use crate::clone::tests::{Fixture, add, fixture};
     use crate::hook::tests::{add_event, event};
+    use crate::removal::tests::{Shop, remove_shop, remove_web, removed_clone, shop};
     use crate::store::tests::{new_repo, open, open_at, sql};
     use crate::{
         ApiRequest, HandoffEnd, HandoffsOf, NewHookEvent, NewTelemetry, Proposal, SearchEnd, Store,
@@ -512,7 +525,7 @@ mod tests {
         .await;
 
         let in_app = store
-            .tool_usage(app.node, T, Some(app.project))
+            .tool_usage(app.node, T, Some("app".to_owned()))
             .await
             .unwrap();
         let everywhere = store.tool_usage(app.node, T - 2, None).await.unwrap();
@@ -605,7 +618,7 @@ mod tests {
 
         let every = store.project_usage(app.node, T, None).await.unwrap();
         let only_app = store
-            .project_usage(app.node, T, Some(app.project))
+            .project_usage(app.node, T, Some("app".to_owned()))
             .await
             .unwrap();
         let later = store.project_usage(app.node, T + 2, None).await.unwrap();
@@ -747,6 +760,74 @@ mod tests {
         assert!(before.2.is_some());
         assert_eq!(before.3.as_ref().unwrap().decisions.len(), 1);
         assert_eq!(kept().await, before);
+    }
+
+    #[tokio::test]
+    async fn a_removed_project_counts_as_before_and_together_with_a_new_one_of_its_name() {
+        let dir = TempDir::new().unwrap();
+        let Shop {
+            store, api, web, ..
+        } = shop(&dir).await;
+        let clone = removed_clone(&store, &web, "s1").await;
+        request(&store, &clone, T, 10).await;
+        call(&store, &clone, ("s1", 0), bash("cargo test"), Ran(Some(40))).await;
+        fail_to_hand_off(&store, web.node, &clone, 200).await;
+        let count = async || {
+            let mut counted = Vec::new();
+            for project in [None, Some("shop".to_owned())] {
+                let projects = store.project_usage(web.node, 0, project.clone()).await;
+                let tools = store.tool_usage(web.node, 0, project).await;
+                counted.push((projects.unwrap(), tools.unwrap()));
+            }
+            counted
+        };
+        let before = count().await;
+
+        remove_web(&store).await;
+        let without_the_repo = count().await;
+        remove_shop(&store).await;
+        let without_the_project = count().await;
+
+        let ProjectUsage {
+            clones, handoffs, ..
+        } = before[1].0[0];
+        assert_eq!((clones, handoffs), (used(10), used(200)));
+        assert_eq!(before[1].1[0].calls, 1);
+        assert_eq!([without_the_repo, without_the_project], [&before[..]; 2]);
+        let again = store
+            .add_project(web.node, "shop", Some(new_repo("/code/web")))
+            .await
+            .unwrap()
+            .unwrap();
+        let again = Fixture {
+            project: again.id,
+            repo: again.repos[0].id,
+            ..api
+        };
+        let clone = add(&store, &again, "s2").await;
+        request(&store, &clone, T, 5).await;
+        call(&store, &clone, ("s2", 9), bash("cargo test"), Ran(Some(40))).await;
+        for (projects, tools) in count().await {
+            let [shop] = projects.as_slice() else {
+                panic!("{projects:?}");
+            };
+            assert_eq!((shop.project.as_str(), shop.clones), ("shop", used(15)));
+            assert_eq!((shop.handoffs, tools[0].calls), (used(200), 2));
+        }
+    }
+
+    #[tokio::test]
+    async fn knows_the_name_of_a_project_and_of_a_removed_one_but_not_its_id() {
+        let dir = TempDir::new().unwrap();
+        let Shop { store, web, .. } = shop(&dir).await;
+        remove_shop(&store).await;
+
+        let mut known = Vec::new();
+        for name in ["blog", "shop", &web.project.to_string(), "crm"] {
+            known.push(store.has_had_project(name).await.unwrap());
+        }
+
+        assert_eq!(known, [true, true, false, false]);
     }
 
     #[tokio::test]
