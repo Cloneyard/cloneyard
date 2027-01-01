@@ -49,12 +49,21 @@ pub fn foreign(name: &OsStr) -> bool {
 /// The commands that a clone proposes decisions with; not all of `cy decision`, so that an unsandboxed one can't accept its own.
 const PROPOSE: [&str; 2] = ["cy decision add", "cy decision supersede"];
 
-/// The `--settings` of a clone: hooks that run `program hook <event>`, which no settings file in the checkout can turn off, `inside_sandbox`, Claude Code's own sandbox off, as its `bwrap` can't start inside Cloneyard's, and rules to propose a decision and to read each file in `read` without asking, as both need an approval that a headless clone can't get.
+/// The `--settings` of a clone: hooks that run `program hook <event>`, which no settings file in the checkout can turn off, `inside_sandbox`, Claude Code's own sandbox off, as its `bwrap` can't start inside Cloneyard's, rules to propose a decision and to read each file in `read` without asking, as both need an approval that a headless clone can't get, and, without `attribution`, no texts of Claude Code's for commits and pull requests, whatever the checkout's settings say.
 #[must_use]
-pub fn settings(program: &str, inside_sandbox: bool, read: &[PathBuf]) -> String {
+pub fn settings(
+    program: &str,
+    inside_sandbox: bool,
+    read: &[PathBuf],
+    attribution: bool,
+) -> String {
     let mut settings = json!({"hooks": hook::settings(program), "disableAllHooks": false});
     if inside_sandbox {
         settings["sandbox"] = json!({"enabled": false});
+    }
+    if !attribution {
+        // Empty texts alone keep the link to a session under Remote Control.
+        settings["attribution"] = json!({"commit": "", "pr": "", "sessionUrl": false});
     }
     let allow: Vec<String> = PROPOSE
         .iter()
@@ -114,7 +123,8 @@ mod tests {
     #[test]
     fn the_settings_let_a_clone_propose_a_decision_and_run_no_other_cy_command() {
         let allowed = [false, true].map(|inside| {
-            let settings: Value = serde_json::from_str(&settings("/bin/cy", inside, &[])).unwrap();
+            let settings: Value =
+                serde_json::from_str(&settings("/bin/cy", inside, &[], true)).unwrap();
             settings["permissions"].clone()
         });
 
@@ -127,7 +137,8 @@ mod tests {
     fn the_settings_let_the_clone_read_the_files_given_by_their_absolute_paths() {
         let read = [PathBuf::from("/data/briefings/scans/01K/scan.txt")];
 
-        let settings: Value = serde_json::from_str(&settings("/bin/cy", true, &read)).unwrap();
+        let settings: Value =
+            serde_json::from_str(&settings("/bin/cy", true, &read, true)).unwrap();
 
         assert_eq!(
             settings["permissions"]["allow"][2],
@@ -138,7 +149,7 @@ mod tests {
     #[test]
     fn the_settings_keep_the_hooks_on_and_turn_claude_codes_sandbox_off_only_inside_ours() {
         let [outside, inside] = [false, true].map(|inside| {
-            serde_json::from_str::<Value>(&settings("/bin/cy", inside, &[])).unwrap()
+            serde_json::from_str::<Value>(&settings("/bin/cy", inside, &[], true)).unwrap()
         });
 
         assert_eq!(outside["disableAllHooks"], json!(false));
@@ -148,6 +159,19 @@ mod tests {
         assert_eq!(
             inside["hooks"]["Stop"][0]["hooks"][0]["command"],
             json!("'/bin/cy' hook Stop")
+        );
+    }
+
+    #[test]
+    fn the_settings_name_the_attribution_only_to_turn_it_off() {
+        let [on, off] = [true, false].map(|attribution| {
+            serde_json::from_str::<Value>(&settings("/bin/cy", true, &[], attribution)).unwrap()
+        });
+
+        assert_eq!(on.get("attribution"), None);
+        assert_eq!(
+            off["attribution"],
+            json!({"commit": "", "pr": "", "sessionUrl": false})
         );
     }
 
