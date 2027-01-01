@@ -44,6 +44,8 @@ pub fn user_message(text: &str) -> String {
 pub enum Event {
     /// `system/init`: the session has started, with the provider's id of it.
     Init { session_id: String },
+    /// `assistant` in place of an answer, as the account has no login or one that Claude Code can't use any more; the `result` after it gives only the text.
+    LoginFailed,
     /// `result`: the turn has ended.
     Result(Outcome),
 }
@@ -62,6 +64,9 @@ pub fn parse(line: &str) -> Option<Event> {
         ("system", Some("init")) => Some(Event::Init {
             session_id: text(&event, "session_id")?.to_owned(),
         }),
+        ("assistant", _) if text(&event, "error") == Some("authentication_failed") => {
+            Some(Event::LoginFailed)
+        }
         ("result", _) => Some(Event::Result(outcome(&event))),
         _ => None,
     }
@@ -295,8 +300,16 @@ mod tests {
     }
 
     #[test]
+    fn an_assistant_line_with_authentication_failed_says_that_the_login_failed() {
+        let line = json!({"type": "assistant", "message": {}, "error": "authentication_failed"});
+
+        assert_eq!(parse(&line.to_string()), Some(Event::LoginFailed));
+    }
+
+    #[test]
     fn other_lines_are_no_event() {
         for line in [
+            json!({"type": "assistant", "message": {}, "error": "rate_limit"}).to_string(),
             json!({"type": "assistant", "message": {}}).to_string(),
             json!({"type": "system", "subtype": "api_retry", "attempt": 1}).to_string(),
             json!({"type": "system", "subtype": "init"}).to_string(),

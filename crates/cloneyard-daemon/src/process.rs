@@ -1,12 +1,13 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io;
+use std::mem;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use cloneyard_api::clone::{Handle, State};
+use cloneyard_api::clone::{Clone, Handle, State};
 use cloneyard_provider_claude::headless::{self, Event, Outcome};
 use cloneyard_rpc::frame::{self, Frame};
 use cloneyard_scan::text::plain;
@@ -228,15 +229,16 @@ pub(crate) fn signal(group: Pid, signal: Signal) {
     }
 }
 
-/// Watches `child`, the process of clone `id`, which knows of sessions `sessions`: sends it `prompt`, records the sessions it starts and the state each `result` leaves the clone in, and, once the process ends, how it ended.
+/// Watches `child`, the process of `clone`, which knows of sessions `sessions`: sends it `prompt`, records the sessions it starts and the state each `result` leaves the clone in, and, once the process ends, how it ended.
 pub(crate) fn watch(
     node: &Arc<Node>,
-    id: Ulid,
-    handle: Handle,
+    clone: &Clone,
     mut child: Child,
     prompt: String,
     sessions: Vec<String>,
 ) -> JoinHandle<()> {
+    let (id, handle) = (clone.id, clone.handle);
+    let account = clone.account.clone();
     let input: Input = Arc::new(tokio::sync::Mutex::new(child.stdin.take()));
     let takes = Takes::Stdin(Arc::clone(&input));
     let done = match child.id() {
@@ -248,7 +250,7 @@ pub(crate) fn watch(
         if !write(&input, &prompt).await {
             tracing::debug!(%handle, "cannot send the prompt");
         }
-        let stderr = follow(&node, id, handle, &mut child, &input, sessions).await;
+        let stderr = follow(&node, id, handle, &account, &mut child, &input, sessions).await;
         let status = child.wait().await;
         let left = Left::Cut(cut_short(status, stderr.as_deref()));
         ended(node, id, handle, left, done).await;
@@ -410,11 +412,12 @@ async fn ended(node: Arc<Node>, id: Ulid, handle: Handle, left: Left, done: watc
     let _ = done.send(true);
 }
 
-/// Reads the clone's output until it closes, then closes `input`, and gives the last line of its stderr.
+/// Reads the output of the clone on `account` until it closes, then closes `input`, and gives the last line of its stderr.
 async fn follow(
     node: &Node,
     id: Ulid,
     handle: Handle,
+    account: &str,
     child: &mut Child,
     input: &Input,
     mut sessions: Vec<String>,
@@ -425,6 +428,7 @@ async fn follow(
         .map(|stderr| tokio::spawn(log(handle, stderr)));
     if let Some(stdout) = child.stdout.take() {
         let mut stdout = BufReader::new(stdout);
+        let mut login_failed = false;
         loop {
             let line = match frame::read(&mut stdout).await {
                 Ok(Frame::Line(line)) => line,
@@ -445,9 +449,17 @@ async fn follow(
                     }
                     sessions.push(session_id);
                 }
+                Some(Event::LoginFailed) => login_failed = true,
                 Some(Event::Result(outcome)) => {
+                    let renew = mem::take(&mut login_failed);
                     let (state, reason) = match outcome {
                         Outcome::Done => (State::Idle, None),
+                        Outcome::Error { reason } if renew => (
+                            State::Error,
+                            Some(format!(
+                                "{reason}; cy account login {account} logs in again"
+                            )),
+                        ),
                         Outcome::Error { reason } => (State::Error, Some(reason)),
                     };
                     record(node, id, handle, state, reason).await;
@@ -606,8 +618,7 @@ mod tests {
         let child = sh(dir, script);
         let task = watch(
             &node,
-            clone.id,
-            clone.handle,
+            &clone,
             child,
             "Say pong".to_owned(),
             vec!["s1".to_owned()],
@@ -622,8 +633,7 @@ mod tests {
         let child = sh(dir, script);
         let task = watch(
             &node,
-            clone.id,
-            clone.handle,
+            &clone,
             child,
             "Say pong".to_owned(),
             vec!["s1".to_owned()],
@@ -711,6 +721,38 @@ mod tests {
             (clone.state, clone.reason.as_deref()),
             (State::Error, Some("Failed to refresh OAuth token"))
         );
+    }
+
+    #[tokio::test]
+    async fn a_turn_that_fails_for_the_login_names_the_command_that_logs_in_again_and_the_next_one_does_not()
+     {
+        let dir = TempDir::new().unwrap();
+        let failed = r#"{"type":"result","is_error":true,"terminal_reason":"api_error","result":"Login expired"}"#;
+        let script = format!(
+            "IFS= read -r first\n{INIT}\n\
+             echo '{{\"type\":\"assistant\",\"error\":\"authentication_failed\"}}'\n\
+             echo '{failed}'\n\
+             IFS= read -r second\necho '{failed}'\ncat > /dev/null"
+        );
+        let (node, clone, task) = start(&dir, &script).await;
+        wait_for_state(&node, &clone, State::Error).await;
+        let first = shown(&node, &clone).await.reason;
+        node.store.start_turn(clone.id).await.unwrap().unwrap();
+        node.processes
+            .send(clone.id, "Go on", Duration::from_secs(5))
+            .await;
+        wait_for_state(&node, &clone, State::Error).await;
+        let second = shown(&node, &clone).await.reason;
+
+        assert_eq!(
+            [first, second].map(Option::unwrap),
+            [
+                "api_error: Login expired; cy account login personal logs in again",
+                "api_error: Login expired"
+            ]
+        );
+        node.processes.stop(clone.id, Duration::from_secs(5)).await;
+        ended(task).await;
     }
 
     #[tokio::test]
@@ -918,14 +960,7 @@ mod tests {
         spool::write(&spool, "Stop", br#"{"session_id":"s1"}"#).unwrap();
         let child = sh(&dir, "exit 1");
 
-        let task = watch(
-            &node,
-            clone.id,
-            clone.handle,
-            child,
-            String::new(),
-            vec!["s1".to_owned()],
-        );
+        let task = watch(&node, &clone, child, String::new(), vec!["s1".to_owned()]);
 
         ended(task).await;
         let shown = shown(&node, &clone).await;
@@ -941,14 +976,7 @@ mod tests {
             &dir,
             &format!("{INIT}\nsleep 1000 & echo $! > \"$DIR/child\"; wait"),
         );
-        let task = watch(
-            &node,
-            clone.id,
-            clone.handle,
-            child,
-            String::new(),
-            Vec::new(),
-        );
+        let task = watch(&node, &clone, child, String::new(), Vec::new());
         wait_for(&dir.path().join("child")).await;
         let pid = std::fs::read_to_string(dir.path().join("child")).unwrap();
 
@@ -966,14 +994,7 @@ mod tests {
         let node = open_node(&dir).await;
         let clone = add_clone(&node).await;
         let child = sh(&dir, "trap '' TERM; touch \"$DIR/ready\"; sleep 1000");
-        let task = watch(
-            &node,
-            clone.id,
-            clone.handle,
-            child,
-            String::new(),
-            Vec::new(),
-        );
+        let task = watch(&node, &clone, child, String::new(), Vec::new());
         wait_for(&dir.path().join("ready")).await;
 
         let stopped = node
@@ -1010,14 +1031,7 @@ mod tests {
                 &dir,
                 &format!("{output}\ntouch \"$DIR/{ready}\"; sleep 1000"),
             );
-            tasks.push(watch(
-                &node,
-                clone.id,
-                clone.handle,
-                child,
-                String::new(),
-                Vec::new(),
-            ));
+            tasks.push(watch(&node, clone, child, String::new(), Vec::new()));
             wait_for(&dir.path().join(ready)).await;
         }
         wait_for_state(&node, &second, State::Idle).await;
