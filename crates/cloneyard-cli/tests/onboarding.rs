@@ -92,6 +92,7 @@ build             -
 branch            main                             repo crm-backend
 account           -
 allowed-accounts  -
+attribution       -
 "
     );
 }

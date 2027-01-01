@@ -381,6 +381,19 @@ async fn briefing(node: &Node, clone: &Clone) -> Result<Written, String> {
         .map_err(|error| format!("cannot write its briefing: {error:#}"))
 }
 
+/// The `--settings` of the clone, with the files `written` for it and its repo's `attribution` as it is now.
+async fn settings(node: &Node, clone: &Clone, written: &Written) -> Result<String, String> {
+    let properties = property::of_repo(node, &clone.project, &clone.repo)
+        .await
+        .map_err(|error| format!("cannot read its properties: {error:#}"))?;
+    Ok(provider::settings(
+        &node.program,
+        !clone.unsandboxed,
+        &written.named(),
+        property::text(&properties, Key::Attribution) != Some("off"),
+    ))
+}
+
 /// Starts a headless `claude` on `session`, with `message` as its first one.
 async fn spawn(
     node: &Arc<Node>,
@@ -391,7 +404,7 @@ async fn spawn(
     sessions: Vec<String>,
 ) -> Result<(), String> {
     let written = briefing(node, clone).await?;
-    let settings = provider::settings(&node.program, !clone.unsandboxed, &written.named());
+    let settings = settings(node, clone, &written).await?;
     let claude = headless::command(account_dir, session, &settings, &written.briefing);
     let (mut command, clone_dir, _) = prepare(node, clone, account_dir, &written, claude).await?;
     node.spools
@@ -430,7 +443,7 @@ async fn hold(
         .create(&holders)
         .map_err(|error| format!("cannot create {}: {error}", holders.display()))?;
     let written = briefing(node, clone).await?;
-    let settings = provider::settings(&node.program, !clone.unsandboxed, &written.named());
+    let settings = settings(node, clone, &written).await?;
     let claude = interactive::command(account_dir, session, &settings, &written.briefing, prompt);
     let (claude, clone_dir, token) = prepare(node, clone, account_dir, &written, claude).await?;
     let files = paths::holder(&node.runtime_dir, clone.handle);

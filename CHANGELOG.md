@@ -65,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The daemon drops hook events and telemetry after 30 days, or as many as `[retention] days` in `node.toml` says, while `cy clones` and `cy usage` go on counting their tokens and cost ([#97](https://github.com/Cloneyard/cloneyard/issues/97)).
 - Clones don't get the variables of the daemon that are named like a secret, such as `GITHUB_TOKEN` or `AWS_SECRET_ACCESS_KEY`, and the daemon logs their names at its start ([#95](https://github.com/Cloneyard/cloneyard/issues/95)).
 - `[sandbox] env` in `node.toml` names the ones that clones get anyway ([#95](https://github.com/Cloneyard/cloneyard/issues/95)).
+- `cy prop set attribution off` keeps Claude Code's `Co-Authored-By` line and its link out of the commits and pull requests of clones ([#117](https://github.com/Cloneyard/cloneyard/issues/117)).
 
 ### Fixed
 

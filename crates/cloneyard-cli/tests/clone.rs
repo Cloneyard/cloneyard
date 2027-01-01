@@ -418,7 +418,27 @@ fn settings(node: &Node) -> String {
         cy.to_str().unwrap(),
         true,
         &[scan_file(node), decisions_file(node)],
+        true,
     )
+}
+
+/// Sets the `attribution` property with `args` after the key.
+fn set_attribution(node: &Node, args: &[&str]) {
+    let output = node
+        .cy("prop")
+        .args(["set", "attribution"])
+        .args(args)
+        .output()
+        .unwrap();
+    stdout_of_success(&output);
+}
+
+/// The `attribution` in the `--settings` that the last `claude` on `session` got.
+fn attribution(node: &Node, session: &str) -> Option<serde_json::Value> {
+    let args = recorded(node, session, "args");
+    let settings = args.lines().skip_while(|arg| *arg != "--settings").nth(1);
+    let settings: serde_json::Value = serde_json::from_str(settings.unwrap()).unwrap();
+    settings.get("attribution").cloned()
 }
 
 /// The section of a briefing on the scan of repo `app` at the commit `HEAD` of `repo` is on, made today.
@@ -862,6 +882,30 @@ fn clone_run_without_an_account_runs_on_the_projects_default_one_or_says_it_has_
         recorded(&node, &session, "config-dir"),
         claude_dir(&node, "personal").to_str().unwrap()
     );
+}
+
+#[test]
+fn a_clone_starts_without_attribution_when_it_is_off_and_with_the_usual_one_when_its_repo_has_it_on()
+ {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_headless(&node, &format!("{RECORD}\n{ANSWER}"));
+    let run = |handle: &str| {
+        stdout_of_success(&run(&node, "Say pong"));
+        let session = field(&show(&node, handle), "session");
+        wait_until("the prompt", || record(&node, &session, "prompt").exists());
+        attribution(&node, &session)
+    };
+
+    set_attribution(&node, &["off"]);
+    let off = run("CT-0001");
+    set_attribution(&node, &["on", "--project", "app", "--repo", "app"]);
+    let on = run("CT-0002");
+
+    assert_eq!(
+        off,
+        Some(serde_json::json!({"commit": "", "pr": "", "sessionUrl": false}))
+    );
+    assert_eq!(on, None);
 }
 
 #[test]
@@ -3739,6 +3783,30 @@ fn clone_send_to_an_interactive_clone_whose_claude_ended_between_its_turns_resum
             settings(&node),
             briefing_of(&node, "CT-0001").display()
         )
+    );
+}
+
+#[test]
+fn a_clone_whose_claude_starts_again_gets_the_attribution_as_it_is_then() {
+    let (node, _repo, _daemon) = node_with_project_and_account();
+    fake_interactive(&node);
+    stdout_of_success(&run_interactive(&node, None));
+    wait_for_state(&node, &interactive("idle"));
+    let session = field(&show(&node, "CT-0001"), "session");
+    let before = attribution(&node, &session);
+    let first = recorded(&node, &session, "pids");
+    end_claude(&first, &recorded(&node, &session, "holder"));
+
+    set_attribution(&node, &["off"]);
+    stdout_of_success(&send(&node, "CT-0001", "Again"));
+    wait_until("the answer", || {
+        recorded(&node, &session, "messages") == "Again\n"
+    });
+
+    assert_eq!(before, None);
+    assert_eq!(
+        attribution(&node, &session),
+        Some(serde_json::json!({"commit": "", "pr": "", "sessionUrl": false}))
     );
 }
 

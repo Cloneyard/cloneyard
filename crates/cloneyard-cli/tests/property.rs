@@ -108,6 +108,7 @@ fn prop_set_refuses_an_unknown_key_a_wrong_value_and_a_layer_that_cannot_set_the
         prop(&node, &["set", "tset", "x"]),
         prop(&node, &["set", "branch", "a..b"]),
         prop(&node, &["set", "test", "make\nmake check"]),
+        prop(&node, &["set", "attribution", "false"]),
         prop(
             &node,
             &[
@@ -138,9 +139,10 @@ fn prop_set_refuses_an_unknown_key_a_wrong_value_and_a_layer_that_cannot_set_the
     assert_eq!(
         errors,
         [
-            "error: no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts\n",
+            "error: no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts, attribution\n",
             "error: branch takes the name of a branch, such as main or origin/main\n",
             "error: test takes a command on one line\n",
+            "error: attribution takes on or off\n",
             "error: allowed-accounts can't be set on a repo, only on a project\n",
             "error: account can't be set on a repo, only on your profile or a project\n",
         ]
@@ -197,6 +199,16 @@ fn prop_show_prints_every_property_with_its_value_and_layer_over_the_layers_aske
     for args in [
         &["set", "account", "personal"][..],
         &["set", "test", "make test"],
+        &["set", "attribution", "off"],
+        &[
+            "set",
+            "attribution",
+            "on",
+            "--project",
+            "app",
+            "--repo",
+            "web",
+        ],
         &["set", "install", "npm ci", "--project", "app"],
         &["set", "branch", "main", "--project", "app"],
         &[
@@ -231,7 +243,8 @@ fn prop_show_prints_every_property_with_its_value_and_layer_over_the_layers_aske
          build             -\n\
          branch            -\n\
          account           personal   profile\n\
-         allowed-accounts  -\n"
+         allowed-accounts  -\n\
+         attribution       off        profile\n"
     );
     assert_eq!(
         stdout_of_success(&repo),
@@ -241,7 +254,8 @@ fn prop_show_prints_every_property_with_its_value_and_layer_over_the_layers_aske
          build             -\n\
          branch            main            project app\n\
          account           personal        profile\n\
-         allowed-accounts  personal, work  project app\n"
+         allowed-accounts  personal, work  project app\n\
+         attribution       on              repo web\n"
     );
 }
 
@@ -330,7 +344,7 @@ fn prop_unset_names_the_key_project_or_repo_it_does_not_know() {
     assert_eq!(
         errors,
         [
-            "error: no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts\n",
+            "error: no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts, attribution\n",
             "error: no project crm\n",
             "error: no repo api in project app\n",
         ]

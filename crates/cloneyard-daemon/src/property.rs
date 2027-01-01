@@ -475,7 +475,7 @@ mod tests {
         );
         assert_eq!(
             error.to_string(),
-            "no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts"
+            "no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts, attribution"
         );
     }
 
@@ -494,6 +494,7 @@ mod tests {
             ("account", list(&["personal"])),
             ("allowed-accounts", text("personal")),
             ("allowed-accounts", list(&[])),
+            ("attribution", text("no")),
         ] {
             errors.push(
                 set_error(&mut client, set(Some("app"), None, key, value))
@@ -513,6 +514,7 @@ mod tests {
                 "account takes the name of an account",
                 "allowed-accounts takes one or more names of accounts",
                 "allowed-accounts takes one or more names of accounts",
+                "attribution takes on or off",
             ]
         );
     }
