@@ -71,12 +71,18 @@ fn change(
     };
     edit(&mut config, &path)?;
     let json = serde_json::to_vec_pretty(&config)?;
+    replace(dir, ".claude.json", &json)
+}
+
+/// Puts a file with `bytes` in place of `name` in `dir`, in one rename.
+pub(crate) fn replace(dir: &Path, name: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    let path = dir.join(name);
     // Under a random name, as a clone can write the account's directory and leave anything at a name it knows.
     tempfile::Builder::new()
-        .prefix(".claude.json.cloneyard-")
+        .prefix(&format!("{name}.cloneyard-"))
         .tempfile_in(dir)
         .and_then(|mut temporary| {
-            temporary.write_all(&json)?;
+            temporary.write_all(bytes)?;
             temporary.persist(&path)?;
             Ok(())
         })
@@ -84,7 +90,7 @@ fn change(
 }
 
 /// What the regular file at `path` holds, or `None` when it is missing.
-fn read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
+pub(crate) fn read(path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
     match read_regular(CWD, path, LIMIT) {
         Ok(json) => Ok(Some(json)),
         Err(ReadError::Open(Errno::NOENT)) => Ok(None),
