@@ -34,7 +34,7 @@ You get the log of the session between <session> tags: what the user wrote, the 
 Fill four lists. Each item is one short sentence that stands on its own, with the file paths, names and commands it is about:
 - done: what the session changed or found out and finished. Not what it only read, and nothing that failed or has no result.
 - in_progress: what it started and didn't finish, and where it stopped.
-- next_steps: what the user asked for or agreed to that is still to do, in order, with the limits the user set, such as what not to touch or what to wait for.
+- next_steps: what the user asked for or agreed to that is still to do, in order, with the limits the user set, such as what not to touch or what to wait for. A step for another repo also says what it needs from this one, such as the name of a field and its format.
 - open_questions: what the user or someone else still has to decide, as the session left it. Not what the log doesn't show you.
 Leave a list empty when there is nothing for it, without an item that says so. Add no advice of your own. Write at most 400 words in all.";
 
