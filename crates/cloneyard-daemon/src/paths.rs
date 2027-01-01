@@ -74,20 +74,26 @@ pub(crate) fn briefing(data_dir: &Path, id: Ulid) -> PathBuf {
 
 /// The last scan of the repo with `id`, as text, which the daemon writes at each start of a clone of the repo: in a directory of its own, as a clone that is shown the file alone would lose it at the next write.
 pub(crate) fn scan(data_dir: &Path, id: Ulid) -> PathBuf {
+    scan_dir(data_dir, id).join("scan.txt")
+}
+
+pub(crate) fn scan_dir(data_dir: &Path, id: Ulid) -> PathBuf {
     data_dir
         .join("briefings")
         .join("scans")
         .join(id.to_string())
-        .join("scan.txt")
 }
 
 /// The decisions that hold in the project with `id`, one JSON object a line, which the daemon writes at each start of a clone of the project: in a directory of its own, as the scan.
 pub(crate) fn decisions(data_dir: &Path, id: Ulid) -> PathBuf {
+    decisions_dir(data_dir, id).join("decisions.jsonl")
+}
+
+pub(crate) fn decisions_dir(data_dir: &Path, id: Ulid) -> PathBuf {
     data_dir
         .join("briefings")
         .join("decisions")
         .join(id.to_string())
-        .join("decisions.jsonl")
 }
 
 /// Where each running `cy` command keeps its working files, in a directory of its own.

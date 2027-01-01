@@ -150,7 +150,7 @@ error: clone CT-0003 has 1 commit and 1 file that are nowhere else (notes.md); -
 
 A clone that is refused doesn't keep the others named with it from being removed, and the command then exits with 1.
 
-What a removed clone used stays in [`cy usage`](/cloneyard/telemetry#per-project), and so do its [decisions](/cloneyard/decisions) and its [handoff](#handoffs), which the repo's next clone and `--from` still start from, also when it isn't written yet. For every other command the clone is gone, and no other clone gets its handle. Claude Code keeps the session's transcript in the account's directory.
+What a removed clone used stays in [`cy usage`](/cloneyard/telemetry#per-project), and so do its [decisions](/cloneyard/decisions) and its [handoff](#handoffs), which the repo's next clone and `--from` still start from, also when it isn't written yet. [Removing the repo or its project](/cloneyard/projects#removing) takes the decisions along and skips a handoff that isn't written yet. For every other command the clone is gone, and no other clone gets its handle. Claude Code keeps the session's transcript in the account's directory.
 
 ## Handoffs
 

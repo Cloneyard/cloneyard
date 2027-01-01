@@ -25,6 +25,7 @@ mod output;
 mod ping;
 mod project;
 mod property;
+mod removal;
 mod repo;
 mod review;
 mod rpc;
@@ -293,6 +294,14 @@ enum ProjectCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Remove a project whose clones are all removed, with its repos and their rules, properties, decisions and scans, after asking; the repos' own directories stay
+    Rm {
+        /// The name of the project
+        project: String,
+        /// Remove it without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -347,6 +356,16 @@ enum RepoCommand {
         #[arg(long)]
         name: Option<String>,
         /// Set every property the scan proposes without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Remove a repo whose clones are all removed from its project, with its rules, properties, decisions and scan, after asking; its own directory stays
+    Rm {
+        /// The project the repo is in
+        project: String,
+        /// The name of the repo in its project
+        repo: String,
+        /// Remove it without asking
         #[arg(long, short)]
         yes: bool,
     },
@@ -533,6 +552,7 @@ fn run_project(command: ProjectCommand) -> anyhow::Result<()> {
             name,
             yes,
         } => project::add(&project, directory, name, yes),
+        ProjectCommand::Rm { project, yes } => project::remove(&project, yes),
     }
 }
 
@@ -545,6 +565,7 @@ fn run_repo(command: RepoCommand) -> anyhow::Result<()> {
             name,
             yes,
         } => repo::add(&project, &target, directory, name, yes),
+        RepoCommand::Rm { project, repo, yes } => repo::remove(&project, &repo, yes),
         RepoCommand::Scan { target } => repo::scan(&target),
     }
 }

@@ -23,5 +23,5 @@ Measured on Claude Code 2.1.323: a headless clone's `Read` of the file was denie
 - The file is as old as the repo's last scan: nothing scans again after the add, so a new commit reaches clones only after `cy repo scan`, at the next start of a clone of the repo.
 - A running clone may read a newer scan than the one its briefing names, once another clone of its repo has started.
 - An unsandboxed clone can write the file; the next start writes it again.
-- The file is never removed, as a briefing isn't. The `briefings/scans/<repo id>.txt` of earlier builds stays too, as an interactive clone that outlived the upgrade reads its scan there. A session from before the upgrade that starts again names that path until a compaction, and can't read it.
+- The file goes with its repo ([ADR 0029](0029-a-removed-project-or-repo-keeps-its-row-and-gives-up-its-name.md)), and so does the `briefings/scans/<repo id>.txt` of earlier builds, which stays until then, as an interactive clone that outlived the upgrade reads its scan there. A session from before the upgrade that starts again names that path until a compaction, and can't read it.
 - The sandbox's `visible` paths must exist, so the directory is listed only once the file is written: a write that fails fails the start with `cannot write its briefing: …`.

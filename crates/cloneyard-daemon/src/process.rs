@@ -597,6 +597,7 @@ mod tests {
             .add_clone(node.id, clone, |handle| format!("branch-{handle}"))
             .await
             .unwrap()
+            .unwrap()
     }
 
     fn sh(dir: &TempDir, script: &str) -> Child {
@@ -1024,6 +1025,7 @@ mod tests {
                 |handle| format!("branch-{handle}"),
             )
             .await
+            .unwrap()
             .unwrap();
         let mut tasks = Vec::new();
         for (clone, ready, output) in [(&first, "first", ""), (&second, "second", RESULT)] {

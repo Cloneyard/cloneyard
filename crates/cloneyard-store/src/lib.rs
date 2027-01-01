@@ -7,6 +7,7 @@ mod hook;
 mod layer;
 mod own_turn;
 mod property;
+mod removal;
 mod retention;
 mod rules;
 mod scan;
@@ -23,6 +24,7 @@ pub use handoff::{DueHandoff, HandoffEnd, HandoffItem, HandoffLists, HandoffsOf,
 pub use hook::{NewHookEvent, Refused};
 pub use layer::UnknownLayer;
 pub use property::StoredProperty;
+pub use removal::Gone;
 pub use rules::Rules;
 pub use search::{DueSearch, Found, SearchEnd};
 pub use store::{NewRepo, RemoteOwner, Store};

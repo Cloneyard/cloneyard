@@ -177,6 +177,75 @@
       }
     },
     {
+      "name": "project.remove",
+      "summary": "Removes a project whose clones are all removed, with its repos, and returns what goes with it",
+      "description": "The rules, properties, decisions and scans of the project and its repos go, and its name and the repos' paths and remotes are free again. The repos' own directories aren't touched, and what its clones used still counts under its name.",
+      "params": [
+        {
+          "name": "dry_run",
+          "schema": {
+            "description": "Whether to only return what would go and keep it all.",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Removed",
+        "schema": {
+          "$ref": "#/components/schemas/Removed"
+        }
+      },
+      "errors": [
+        {
+          "code": 1005,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1006,
+          "message": "Project still has clones",
+          "data": {
+            "type": "object",
+            "properties": {
+              "clones": {
+                "description": "Sorted.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Handle"
+                }
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "clones"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "repo.add",
       "summary": "Adds the git repo at a path to a project",
       "params": [
@@ -322,6 +391,107 @@
             "required": [
               "project",
               "name"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
+      "name": "repo.remove",
+      "summary": "Removes a repo whose clones are all removed from its project, and returns what goes with it",
+      "description": "Its rules, properties, decisions and scan go, and its name, path and remote are free again. The repo's own directory isn't touched, and what its clones used still counts.",
+      "params": [
+        {
+          "name": "dry_run",
+          "schema": {
+            "description": "Whether to only return what would go and keep it all.",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "description": "The name of the repo in its project.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "project",
+          "required": true,
+          "schema": {
+            "description": "The name of the project the repo is in.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Removed",
+        "schema": {
+          "$ref": "#/components/schemas/Removed"
+        }
+      },
+      "errors": [
+        {
+          "code": 1400,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1407,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1408,
+          "message": "Repo still has clones",
+          "data": {
+            "type": "object",
+            "properties": {
+              "clones": {
+                "description": "Sorted.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Handle"
+                }
+              },
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name",
+              "clones"
             ]
           }
         }
@@ -2709,7 +2879,7 @@
         {
           "name": "project",
           "schema": {
-            "description": "The name of the only project to count, or every project when left out.",
+            "description": "The name of the only project to count, also one that removed projects had, or every project when left out.",
             "type": [
               "string",
               "null"
@@ -2758,7 +2928,7 @@
         {
           "name": "project",
           "schema": {
-            "description": "The name of the project whose clones count, or every project when left out.",
+            "description": "The name of the project whose clones count, also one that removed projects had, or every project when left out.",
             "type": [
               "string",
               "null"
@@ -3836,7 +4006,7 @@
             "description": "The turns that wrote the clones' handoffs, also those that failed."
           },
           "project": {
-            "description": "The name of the project.",
+            "description": "The name of the project. Removed projects count under the name they had, together with any other of that name.",
             "type": "string"
           }
         },
@@ -4043,6 +4213,46 @@
             "type": "string"
           }
         ]
+      },
+      "Removed": {
+        "description": "What goes with a removed project or repo.",
+        "properties": {
+          "decisions": {
+            "description": "The decisions of any status.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "properties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repos": {
+            "description": "The names of the repos that go, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "description": "Whether the project, when it goes, or one of those repos has rules.",
+            "type": "boolean"
+          },
+          "scans": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repos",
+          "rules",
+          "properties",
+          "decisions",
+          "scans"
+        ],
+        "type": "object"
       },
       "Repo": {
         "properties": {

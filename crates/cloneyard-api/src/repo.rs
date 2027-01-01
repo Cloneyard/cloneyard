@@ -1,7 +1,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::project::Repo;
+use crate::clone::Handle;
+use crate::project::{Removed, Repo, still_has_clones};
 use crate::{ErrorCode, Method, MethodError};
 
 pub struct Add;
@@ -56,11 +57,7 @@ pub enum AddError {
 impl MethodError for AddError {
     // repo.* has the codes 1400 to 1499.
     const ERRORS: &'static [ErrorCode] = &[
-        ErrorCode {
-            variant: "UnknownProject",
-            code: 1400,
-            message: "No such project",
-        },
+        UNKNOWN_PROJECT,
         PATH_NOT_ABSOLUTE,
         NOT_IN_WORK_TREE,
         ErrorCode {
@@ -81,6 +78,12 @@ impl MethodError for AddError {
     ];
 }
 
+const UNKNOWN_PROJECT: ErrorCode = ErrorCode {
+    variant: "UnknownProject",
+    code: 1400,
+    message: "No such project",
+};
+
 const PATH_NOT_ABSOLUTE: ErrorCode = ErrorCode {
     variant: "PathNotAbsolute",
     code: 1401,
@@ -92,6 +95,64 @@ const NOT_IN_WORK_TREE: ErrorCode = ErrorCode {
     code: 1402,
     message: "Path is not in a git working tree",
 };
+
+pub struct Remove;
+
+impl Method for Remove {
+    const NAME: &'static str = "repo.remove";
+    const SUMMARY: Option<&'static str> = Some(
+        "Removes a repo whose clones are all removed from its project, and returns what goes with it",
+    );
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Its rules, properties, decisions and scan go, and its name, path and remote are free again. The repo's own directory isn't touched, and what its clones used still counts.",
+    );
+    type Params = RemoveParams;
+    type Result = Removed;
+    type Error = RemoveError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveParams {
+    /// The name of the project the repo is in.
+    pub project: String,
+    /// The name of the repo in its project.
+    pub name: String,
+    /// Whether to only return what would go and keep it all.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum RemoveError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    #[error("no repo {name} in project {project}")]
+    UnknownRepo { project: String, name: String },
+    /// Clones of the repo are still on the list, ended ones included.
+    #[error("repo {name} of project {project} {}", still_has_clones(clones))]
+    HasClones {
+        project: String,
+        name: String,
+        /// Sorted.
+        clones: Vec<Handle>,
+    },
+}
+
+impl MethodError for RemoveError {
+    const ERRORS: &'static [ErrorCode] = &[
+        UNKNOWN_PROJECT,
+        ErrorCode {
+            variant: "UnknownRepo",
+            code: 1407,
+            message: "No such repo in the project",
+        },
+        ErrorCode {
+            variant: "HasClones",
+            code: 1408,
+            message: "Repo still has clones",
+        },
+    ];
+}
 
 /// The host and path of a remote's URL, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS forms alike, without the user, a token, the port or `.git`; `None` for a local path, a `file://` URL and any other form.
 #[must_use]

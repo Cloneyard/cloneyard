@@ -2,13 +2,15 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use cloneyard_api::project::Repo;
-use cloneyard_api::repo::{AddError, AddParams, ScanError, ScanParams, ScanResult, normalize};
+use cloneyard_api::project::{Removed, Repo};
+use cloneyard_api::repo::{
+    AddError, AddParams, RemoveError, RemoveParams, ScanError, ScanParams, ScanResult, normalize,
+};
 use cloneyard_store::{NewRepo, Store};
 use ulid::Ulid;
 
-use crate::git;
 use crate::node::Node;
+use crate::{git, removal};
 
 /// Adds the repo whose working tree holds the path to the project, at its top level with symlinks resolved.
 pub(crate) async fn add(node: &Node, params: AddParams) -> anyhow::Result<Result<Repo, AddError>> {
@@ -27,6 +29,27 @@ pub(crate) async fn add(node: &Node, params: AddParams) -> anyhow::Result<Result
         ..repo
     };
     node.store.add_repo(node.id, &project, repo).await
+}
+
+/// Removes the repo and then deletes the files that Cloneyard wrote for its clones, so a daemon that is cut in between finishes at its next start.
+pub(crate) async fn remove(
+    node: &Node,
+    params: RemoveParams,
+) -> anyhow::Result<Result<Removed, RemoveError>> {
+    let RemoveParams {
+        project,
+        name,
+        dry_run,
+    } = params;
+    let (removed, gone) = match node.store.remove_repo(&project, &name, dry_run).await? {
+        Ok(removed) => removed,
+        Err(error) => return Ok(Err(error)),
+    };
+    if !dry_run {
+        tracing::info!(project, repo = name, "removed a repo");
+    }
+    removal::clear(node, gone, &format!("repo {name} of project {project}")).await?;
+    Ok(Ok(removed))
 }
 
 /// Scans the repo whose working tree holds the path and keeps the scan, as `Store::keep_scan` decides, with the remote of the path's `origin`.

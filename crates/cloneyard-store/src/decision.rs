@@ -365,7 +365,7 @@ pub(crate) struct Project {
     pub(crate) name: String,
 }
 
-const PROJECTS: &str = "SELECT id, name FROM project ORDER BY name";
+const PROJECTS: &str = "SELECT id, name FROM project WHERE removed_name IS NULL ORDER BY name";
 
 fn project_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     Ok(Project {
@@ -579,7 +579,7 @@ fn repo_id(
 ) -> rusqlite::Result<Option<String>> {
     changes
         .query_row(
-            "SELECT id FROM repo WHERE project_id = ?1 AND name = ?2",
+            "SELECT id FROM repo WHERE project_id = ?1 AND name = ?2 AND removed_name IS NULL",
             [project_id, name],
             |row| row.get(0),
         )
@@ -609,7 +609,7 @@ pub(crate) struct Origin {
     pub(crate) at: i64,
 }
 
-/// Adds `new` with the next number of its project on its node.
+/// Adds `new` with the next number of its project on its node, above those of the decisions that went with a removed repo.
 pub(crate) fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid> {
     let New {
         project_id,
@@ -621,7 +621,11 @@ pub(crate) fn insert(changes: &mut Changes<'_>, new: New) -> anyhow::Result<Ulid
         from,
     } = new;
     let number: i64 = changes.query_row(
-        "SELECT COALESCE(MAX(number), 0) + 1 FROM decision WHERE project_id = ?1 AND node_id = ?2",
+        "SELECT MAX( \
+             COALESCE((SELECT MAX(number) FROM decision \
+                 WHERE project_id = ?1 AND node_id = ?2), 0), \
+             COALESCE((SELECT MAX(last_decision) FROM repo WHERE project_id = ?1), 0) \
+         ) + 1",
         [&project_id, &node_id],
         |row| row.get(0),
     )?;

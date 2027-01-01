@@ -1,7 +1,10 @@
 use anyhow::Context as _;
-use cloneyard_api::project::{AddError, AddParams, ListResult, Project};
+use cloneyard_api::project::{
+    AddError, AddParams, ListResult, Project, RemoveError, RemoveParams, Removed,
+};
 
 use crate::node::Node;
+use crate::removal;
 use crate::repo::{self, NotFound};
 
 /// Adds a project, with the repo whose working tree holds the path, at its top level with symlinks resolved, when there is a path.
@@ -30,6 +33,23 @@ pub(crate) async fn list(node: &Node) -> anyhow::Result<ListResult> {
     Ok(ListResult {
         projects: node.store.projects(node.id).await?,
     })
+}
+
+/// Removes the project with its repos and then deletes the files that Cloneyard wrote for its clones, so a daemon that is cut in between finishes at its next start.
+pub(crate) async fn remove(
+    node: &Node,
+    params: RemoveParams,
+) -> anyhow::Result<Result<Removed, RemoveError>> {
+    let RemoveParams { name, dry_run } = params;
+    let (removed, gone) = match node.store.remove_project(&name, dry_run).await? {
+        Ok(removed) => removed,
+        Err(error) => return Ok(Err(error)),
+    };
+    if !dry_run {
+        tracing::info!(project = name, "removed a project");
+    }
+    removal::clear(node, gone, &format!("project {name}")).await?;
+    Ok(Ok(removed))
 }
 
 #[cfg(test)]

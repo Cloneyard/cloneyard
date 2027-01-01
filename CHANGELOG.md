@@ -68,6 +68,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `cy prop set attribution off` keeps Claude Code's `Co-Authored-By` line and its link out of the commits and pull requests of clones ([#117](https://github.com/Cloneyard/cloneyard/issues/117)).
 - `cy account login <name>` logs in to an account again once its login has run out, and its clones go on at their next message ([#119](https://github.com/Cloneyard/cloneyard/issues/119)).
 - `cy clone show` names that command when a headless clone's last turn failed for its login ([#119](https://github.com/Cloneyard/cloneyard/issues/119)).
+- `cy project rm <project>` and `cy repo rm <project> <repo>` remove a project or a repo that has no clones left, after saying what goes and asking, and its usage still counts ([#118](https://github.com/Cloneyard/cloneyard/issues/118)).
 
 ### Fixed
 

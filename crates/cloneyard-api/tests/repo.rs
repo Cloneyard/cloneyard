@@ -1,5 +1,8 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::repo::{AddError, CommandKind, RepoCommand, ScanError, normalize};
+use cloneyard_api::clone::Handle;
+use cloneyard_api::repo::{
+    AddError, CommandKind, RemoveError, RemoveParams, RepoCommand, ScanError, normalize,
+};
 use serde_json::{Value, json};
 
 fn errors() -> [AddError; 6] {
@@ -227,4 +230,57 @@ fn gives_no_remote_for_a_local_url_or_another_form() {
     for url in urls {
         assert_eq!(normalize(url), None, "{url}");
     }
+}
+
+#[test]
+fn a_refused_removal_of_a_repo_has_its_own_code_and_names_the_clones_to_remove() {
+    let (project, name) = ("shop".to_owned(), "web".to_owned());
+    let errors = [
+        RemoveError::UnknownProject {
+            name: project.clone(),
+        },
+        RemoveError::UnknownRepo {
+            project: project.clone(),
+            name: name.clone(),
+        },
+        RemoveError::HasClones {
+            project,
+            name,
+            clones: vec![Handle::new(1)],
+        },
+    ];
+
+    let encoded = errors.clone().map(|error| {
+        let (code, data) = error.encode().unwrap();
+        (code.code, data)
+    });
+    assert_eq!(
+        encoded,
+        [
+            (1400, json!({"name": "shop"})),
+            (1407, json!({"project": "shop", "name": "web"})),
+            (
+                1408,
+                json!({"project": "shop", "name": "web", "clones": ["CT-0001"]})
+            ),
+        ]
+    );
+    assert_eq!(
+        errors.map(|error| error.to_string()),
+        [
+            "no project shop",
+            "no repo web in project shop",
+            "repo web of project shop still has clones; \
+             remove them first with cy clone rm CT-0001",
+        ]
+    );
+}
+
+#[test]
+fn a_removal_of_a_repo_is_no_dry_run_unless_it_says_so() {
+    let params = json!({"project": "shop", "name": "web"});
+
+    let params: RemoveParams = serde_json::from_value(params).unwrap();
+
+    assert!(!params.dry_run);
 }

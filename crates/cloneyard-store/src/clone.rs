@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::hook::Refused;
+use crate::removal::repo_is_removed;
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
 
@@ -45,7 +46,7 @@ pub struct NewClone {
 }
 
 impl Store {
-    /// Adds a `working` clone on node `node_id` with the node's next handle, the branch that `branch` names for that handle, and its first session.
+    /// Adds a `working` clone on node `node_id` with the node's next handle, the branch that `branch` names for that handle, and its first session, or nothing and gives `None` when its repo is removed.
     ///
     /// # Errors
     ///
@@ -55,42 +56,51 @@ impl Store {
         node_id: Ulid,
         clone: NewClone,
         branch: impl FnOnce(Handle) -> String + Send + 'static,
-    ) -> anyhow::Result<Clone> {
+    ) -> anyhow::Result<Option<Clone>> {
         let id = clone.id;
-        self.write(move |changes| {
-            let number = changes.next_number("clone_handle")?;
-            let handle = Handle::new(
-                u32::try_from(number).with_context(|| format!("no handle left after {number}"))?,
-            );
-            changes.insert(
-                Entity::Clone,
-                &[
-                    ("id", json!(clone.id)),
-                    ("node_id", json!(node_id)),
-                    ("handle", json!(number)),
-                    ("project_id", json!(clone.project_id)),
-                    ("repo_id", json!(clone.repo_id)),
-                    ("account_id", json!(clone.account_id)),
-                    ("mode", json!(clone.mode)),
-                    ("state", json!(State::Working)),
-                    ("reason", Value::Null),
-                    ("branch", json!(branch(handle))),
-                    ("checkout", json!(clone.checkout)),
-                    ("unsandboxed", json!(clone.unsandboxed)),
-                    ("handoff_id", json!(clone.handoff)),
-                ],
-            )?;
-            changes.insert(
-                Entity::Session,
-                &[
-                    ("id", json!(Ulid::generate())),
-                    ("clone_id", json!(clone.id)),
-                    ("provider_id", json!(clone.session)),
-                ],
-            )
-        })
-        .await
-        .context("cannot add a clone")?;
+        let added = self
+            .write(move |changes| {
+                if repo_is_removed(changes, &clone.repo_id.to_string())? {
+                    return Ok(false);
+                }
+                let number = changes.next_number("clone_handle")?;
+                let handle = Handle::new(
+                    u32::try_from(number)
+                        .with_context(|| format!("no handle left after {number}"))?,
+                );
+                changes.insert(
+                    Entity::Clone,
+                    &[
+                        ("id", json!(clone.id)),
+                        ("node_id", json!(node_id)),
+                        ("handle", json!(number)),
+                        ("project_id", json!(clone.project_id)),
+                        ("repo_id", json!(clone.repo_id)),
+                        ("account_id", json!(clone.account_id)),
+                        ("mode", json!(clone.mode)),
+                        ("state", json!(State::Working)),
+                        ("reason", Value::Null),
+                        ("branch", json!(branch(handle))),
+                        ("checkout", json!(clone.checkout)),
+                        ("unsandboxed", json!(clone.unsandboxed)),
+                        ("handoff_id", json!(clone.handoff)),
+                    ],
+                )?;
+                changes.insert(
+                    Entity::Session,
+                    &[
+                        ("id", json!(Ulid::generate())),
+                        ("clone_id", json!(clone.id)),
+                        ("provider_id", json!(clone.session)),
+                    ],
+                )?;
+                Ok(true)
+            })
+            .await
+            .context("cannot add a clone")?;
+        if !added {
+            return Ok(None);
+        }
         let clone = self
             .call(move |connection| read(connection, "clone.id = ?1", [id.to_string()]))
             .await
@@ -99,6 +109,7 @@ impl Store {
             .into_iter()
             .next()
             .with_context(|| format!("no clone {id}"))
+            .map(Some)
     }
 
     /// Sets the state of clone `id`, with `reason` for `error`.
@@ -322,7 +333,7 @@ impl Store {
             .await
     }
 
-    /// The clone of node `node_id` with `handle`, also when it is removed, or `None` when the node never had it: for what outlives the clone's files, such as its handoff.
+    /// The clone of node `node_id` with `handle`, also when it is removed, or `None` when the node never had it or its project is removed too: for what outlives the clone's files, such as its handoff.
     ///
     /// # Errors
     ///
@@ -332,7 +343,8 @@ impl Store {
         node_id: Ulid,
         handle: Handle,
     ) -> anyhow::Result<Option<Clone>> {
-        self.with_handle(node_id, handle, "").await
+        self.with_handle(node_id, handle, " AND project.removed_name IS NULL")
+            .await
     }
 
     async fn with_handle(
@@ -446,7 +458,8 @@ fn read(
 ) -> anyhow::Result<Vec<Clone>> {
     let mut statement = connection.prepare(&format!(
         "SELECT clone.id, clone.handle, project.name, account.name, clone.mode, clone.state, \
-         clone.reason, clone.branch, clone.checkout, clone.unsandboxed, repo.name, \
+         clone.reason, clone.branch, clone.checkout, clone.unsandboxed, \
+         COALESCE(repo.removed_name, repo.name), \
          (SELECT left_by.handle FROM handoff JOIN clone AS left_by ON left_by.id = handoff.clone_id \
          WHERE handoff.id = clone.handoff_id) FROM clone \
          JOIN project ON project.id = clone.project_id \
@@ -648,6 +661,7 @@ pub(crate) mod tests {
         store
             .add_clone(fixture.node, clone, |handle| format!("branch-{handle}"))
             .await
+            .unwrap()
             .unwrap()
     }
 

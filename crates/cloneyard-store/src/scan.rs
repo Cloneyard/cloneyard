@@ -133,7 +133,7 @@ fn read_scan(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cloneyard_api::project::Repo;
     use cloneyard_api::repo::{Capped, Ci, History, ScanResult};
     use tempfile::TempDir;
@@ -141,7 +141,7 @@ mod tests {
 
     use crate::store::tests::{change_log, new_repo, open, sql};
 
-    fn scan(at: i64) -> ScanResult {
+    pub(crate) fn scan(at: i64) -> ScanResult {
         ScanResult {
             at,
             remote: None,

@@ -1,5 +1,6 @@
 use cloneyard_api::MethodError;
-use cloneyard_api::project::{AddError, AddParams};
+use cloneyard_api::clone::Handle;
+use cloneyard_api::project::{AddError, AddParams, RemoveError, RemoveParams};
 use serde_json::{Value, json};
 
 fn errors() -> [AddError; 5] {
@@ -110,4 +111,46 @@ fn the_params_of_project_add_need_a_name_or_a_path() {
     let error = serde_json::from_value::<AddParams>(json!({})).unwrap_err();
 
     assert_eq!(error.to_string(), "a project needs a name or a path");
+}
+
+#[test]
+fn a_refused_removal_of_a_project_has_its_own_code_and_names_the_clones_to_remove() {
+    let errors = [
+        RemoveError::UnknownProject {
+            name: "shop".to_owned(),
+        },
+        RemoveError::HasClones {
+            name: "shop".to_owned(),
+            clones: vec![Handle::new(1), Handle::new(12)],
+        },
+    ];
+
+    let encoded = errors.clone().map(|error| {
+        let (code, data) = error.encode().unwrap();
+        (code.code, data)
+    });
+    assert_eq!(
+        encoded,
+        [
+            (1005, json!({"name": "shop"})),
+            (
+                1006,
+                json!({"name": "shop", "clones": ["CT-0001", "CT-0012"]})
+            ),
+        ]
+    );
+    assert_eq!(
+        errors.map(|error| error.to_string()),
+        [
+            "no project shop",
+            "project shop still has clones; remove them first with cy clone rm CT-0001 CT-0012",
+        ]
+    );
+}
+
+#[test]
+fn a_removal_of_a_project_is_no_dry_run_unless_it_says_so() {
+    let params: RemoveParams = serde_json::from_value(json!({"name": "shop"})).unwrap();
+
+    assert!(!params.dry_run);
 }

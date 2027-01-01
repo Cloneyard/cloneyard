@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use ulid::Ulid;
 
 use crate::own_turn::{Kind, add_own_turn};
+use crate::removal::repo_is_removed;
 use crate::store::{Store, ulid};
 use crate::write::Entity;
 
@@ -87,13 +88,26 @@ impl Store {
             .context("cannot read the handoff that is due")
     }
 
-    /// Records what became of due handoff `id` and what its turn used; one that is written also covers the older ones its clone has due, which become skipped.
+    /// Records what became of due handoff `id` and what its turn used; one that is written also covers the older ones its clone has due, which become skipped. Of a clone whose repo is removed, only what the turn used is recorded.
     ///
     /// # Errors
     ///
     /// When there is no such handoff, or the database can't be read or written.
     pub async fn end_handoff(&self, id: Ulid, end: HandoffEnd, used: Usage) -> anyhow::Result<()> {
         self.write(move |changes| {
+            let turn: Option<(String, String)> = changes
+                .query_row(
+                    "SELECT handoff.event_id, clone.repo_id FROM handoff \
+                     JOIN clone ON clone.id = handoff.clone_id WHERE handoff.id = ?1",
+                    [id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let (event, repo_id) = turn.with_context(|| format!("no handoff {id}"))?;
+            add_own_turn(changes, Kind::Handoff, &event, used)?;
+            if repo_is_removed(changes, &repo_id)? {
+                return Ok(());
+            }
             let mut fields = vec![("id", json!(id))];
             let written = matches!(end, HandoffEnd::Written(_));
             match end {
@@ -111,12 +125,6 @@ impl Store {
                 HandoffEnd::Skipped => fields.push(("state", json!("skipped"))),
             }
             changes.update(Entity::Handoff, &fields)?;
-            let event: String = changes.query_row(
-                "SELECT event_id FROM handoff WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )?;
-            add_own_turn(changes, Kind::Handoff, &event, used)?;
             if !written {
                 return Ok(());
             }
@@ -279,7 +287,8 @@ fn last(
                 "SELECT handoff.id, handoff.clone_id, session.provider_id, hook_event.at, \
                  hook_event.hook = 'PreCompact', handoff.state, handoff.reason, \
                  handoff.cost_usd_micros, handoff.done, handoff.in_progress, handoff.next_steps, \
-                 handoff.open_questions, clone.handle, repo.name, clone.branch FROM handoff \
+                 handoff.open_questions, clone.handle, \
+                 COALESCE(repo.removed_name, repo.name), clone.branch FROM handoff \
                  JOIN clone ON clone.id = handoff.clone_id \
                  JOIN repo ON repo.id = clone.repo_id \
                  JOIN hook_event ON hook_event.id = handoff.event_id \
@@ -359,8 +368,8 @@ fn last(
 fn handle_and_repo(connection: &Connection, clone: Ulid) -> anyhow::Result<(Handle, String)> {
     connection
         .query_row(
-            "SELECT clone.handle, repo.name FROM clone JOIN repo ON repo.id = clone.repo_id \
-             WHERE clone.id = ?1",
+            "SELECT clone.handle, COALESCE(repo.removed_name, repo.name) FROM clone \
+             JOIN repo ON repo.id = clone.repo_id WHERE clone.id = ?1",
             [clone.to_string()],
             |row| Ok((Handle::new(row.get(0)?), row.get(1)?)),
         )

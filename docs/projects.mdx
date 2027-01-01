@@ -95,6 +95,31 @@ A repo whose `origin` is a path on the machine, or that has none, has no remote,
 
 `cy repo scan` describes a repo before you add it, and the daemon keeps the last [scan](/cloneyard/repo-scan) under the repo's remote, where an add of the repo later finds it.
 
+## Removing
+
+`cy project rm` removes a project with its repos, and `cy repo rm` one repo of a project. `cy` names what goes and asks first:
+
+```text frame="terminal" title="cy project rm crm"
+project crm with repos crm-backend, crm-frontend
+goes for good: rules, 4 properties, 12 decisions, 2 scans
+y removes it, anything else keeps it: y
+removed project crm
+```
+
+`--yes` removes without asking, which a command without a terminal needs.
+
+A project or a repo with clones in `cy clones`, ended ones included, is refused:
+
+```text frame="terminal" title="cy repo rm crm crm-frontend"
+error: repo crm-frontend of project crm still has clones; remove them first with cy clone rm CT-0004
+```
+
+- The repo's own directory stays as it is. New clones of other repos can read it from then on, as the sandbox hides only the repos on the node; [`hidden`](/cloneyard/sandbox#paths-of-your-own) keeps it from them.
+- The name, the path and the remote are free again. To move a repo to another project, remove it and add it there; it starts without its rules, properties, decisions and [handoff](/cloneyard/clones#handoffs).
+- What its clones used stays in [`cy usage`](/cloneyard/telemetry#per-project).
+- A handoff or a search for decisions that wasn't done yet is skipped.
+- The text of its clones' handoffs stays in the database, and the copies in `backups/` in the data directory keep everything from before.
+
 ## Clones
 
 A clone gets a checkout of one repo, which `--repo` names; in a project with one repo it can be left out.
