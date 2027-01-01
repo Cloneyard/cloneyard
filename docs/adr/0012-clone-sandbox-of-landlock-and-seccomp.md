@@ -27,7 +27,7 @@ Claude Code's native sandbox gives way. Its `bwrap` fails inside Landlock, which
 - A hidden path inside a writable one, such as a repo in `/tmp`, can't be hidden, so a clone of it ends `error`.
 - A clone still sees its account's login, which Claude Code needs, the rest of the daemon's environment, TCP and UDP, localhost included, the files of other processes in `/tmp`, and the names of the files in hidden directories. On a kernel older than 6.12 it can signal the user's other processes.
 - A secret in a variable of another name, such as the password in a `DATABASE_URL`, still reaches a clone, and so does one written in a file that isn't hidden, such as `~/.zshrc`. A clone without the sandbox can also read the daemon's own environment in `/proc`.
-- An account's directory is its clones', like a checkout's `.git`: Cloneyard runs `claude` on it outside the sandbox only for the login of `cy account add`, before any clone used it.
+- An account's directory is its clones', like a checkout's `.git`: Cloneyard runs `claude` on it outside the sandbox only for the login of `cy account add`, before any clone used it, and logs in again in a directory of its own ([ADR 0009](0009-account-login-in-the-cli.md)).
 - A program that opens a terminal of its own, such as `script`, fails in a clone unless `node.toml` names `/dev/ptmx` and `/dev/pts`, which open the user's other terminals to clones too.
 - `git fetch` and `git push` to `origin` fail in a checkout, since the repo is hidden apart from its objects.
 - Clones share caches of their own, so their first build downloads the dependencies again, and a clone can poison the caches of other clones but not the user's.
