@@ -54,6 +54,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "rpc.discover",
             "project.add",
             "project.list",
+            "project.remove",
             "repo.add",
             "repo.remove",
             "repo.scan",
@@ -94,6 +95,7 @@ fn lists_every_method_and_which_of_them_take_params() {
         with_params,
         [
             "project.add",
+            "project.remove",
             "repo.add",
             "repo.remove",
             "repo.scan",

@@ -143,6 +143,29 @@ pub struct Repo {
     pub remote: Option<String>,
 }
 
+pub struct Remove;
+
+impl Method for Remove {
+    const NAME: &'static str = "project.remove";
+    const SUMMARY: Option<&'static str> = Some(
+        "Removes a project whose clones are all removed, with its repos, and returns what goes with it",
+    );
+    const DESCRIPTION: Option<&'static str> = Some(
+        "The rules, properties, decisions and scans of the project and its repos go, and its name and the repos' paths and remotes are free again. The repos' own directories aren't touched, and what its clones used still counts under its name.",
+    );
+    type Params = RemoveParams;
+    type Result = Removed;
+    type Error = RemoveError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveParams {
+    pub name: String,
+    /// Whether to only return what would go and keep it all.
+    #[serde(default)]
+    pub dry_run: bool,
+}
+
 /// What goes with a removed project or repo.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Removed {

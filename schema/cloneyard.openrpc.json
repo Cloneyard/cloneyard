@@ -177,6 +177,75 @@
       }
     },
     {
+      "name": "project.remove",
+      "summary": "Removes a project whose clones are all removed, with its repos, and returns what goes with it",
+      "description": "The rules, properties, decisions and scans of the project and its repos go, and its name and the repos' paths and remotes are free again. The repos' own directories aren't touched, and what its clones used still counts under its name.",
+      "params": [
+        {
+          "name": "dry_run",
+          "schema": {
+            "description": "Whether to only return what would go and keep it all.",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Removed",
+        "schema": {
+          "$ref": "#/components/schemas/Removed"
+        }
+      },
+      "errors": [
+        {
+          "code": 1005,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1006,
+          "message": "Project still has clones",
+          "data": {
+            "type": "object",
+            "properties": {
+              "clones": {
+                "description": "Sorted.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Handle"
+                }
+              },
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "clones"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "repo.add",
       "summary": "Adds the git repo at a path to a project",
       "params": [

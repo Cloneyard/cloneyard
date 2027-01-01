@@ -109,6 +109,7 @@ pub fn document() -> Document {
         method::<rpc::Discover>(&mut generator),
         method::<project::Add>(&mut generator),
         method::<project::List>(&mut generator),
+        method::<project::Remove>(&mut generator),
         method::<repo::Add>(&mut generator),
         method::<repo::Remove>(&mut generator),
         method::<repo::Scan>(&mut generator),

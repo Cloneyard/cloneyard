@@ -417,7 +417,7 @@ mod tests {
         Clone, Events, EventsError, EventsParams, List, Remove, RemoveError, RemoveParams, State,
     };
     use cloneyard_api::project::{Project, Repo};
-    use cloneyard_api::repo;
+    use cloneyard_api::{project, repo};
     use cloneyard_rpc::ClientError;
     use tempfile::TempDir;
 
@@ -876,6 +876,41 @@ mod tests {
         }
         assert!(!scan.parent().unwrap().exists() && !file.exists());
         assert!(kept.exists() && kept_file.exists() && decisions.exists());
+    }
+
+    #[tokio::test]
+    async fn a_removed_project_takes_what_its_clones_were_shown_along_and_a_dry_run_nothing() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (shop, api, web) = shop(&node).await;
+        let blog = node
+            .store
+            .add_project(node.id, "blog", Some(new_repo("blog", "/code/blog")))
+            .await
+            .unwrap()
+            .unwrap();
+        let of_blog = show(&dir, &blog, &blog.repos[0]);
+        let of_shop = [show(&dir, &shop, &api), show(&dir, &shop, &web)].concat();
+        let mut client = connect(node);
+        let params = |dry_run| project::RemoveParams {
+            name: "shop".to_owned(),
+            dry_run,
+        };
+
+        let told = client.request::<project::Remove>(params(true)).await;
+        assert!(of_shop.iter().all(|file| file.exists()));
+        let removed = client.request::<project::Remove>(params(false)).await;
+        let again = client.request::<project::Remove>(params(false)).await;
+
+        let removed = removed.unwrap();
+        assert_eq!(removed.repos, ["api", "web"]);
+        assert_eq!(told.unwrap(), removed);
+        assert!(
+            matches!(&again, Err(ClientError::Method(project::RemoveError::UnknownProject { name })) if name == "shop"),
+            "{again:?}"
+        );
+        assert!(!of_shop.iter().any(|file| file.exists()));
+        assert!(of_blog.iter().all(|file| file.exists()));
     }
 
     #[tokio::test]

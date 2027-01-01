@@ -1,6 +1,6 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::clone::Handle;
-use cloneyard_api::project::{AddError, AddParams, RemoveError};
+use cloneyard_api::project::{AddError, AddParams, RemoveError, RemoveParams};
 use serde_json::{Value, json};
 
 fn errors() -> [AddError; 5] {
@@ -146,4 +146,11 @@ fn a_refused_removal_of_a_project_has_its_own_code_and_names_the_clones_to_remov
             "project shop still has clones; remove them first with cy clone rm CT-0001 CT-0012",
         ]
     );
+}
+
+#[test]
+fn a_removal_of_a_project_is_no_dry_run_unless_it_says_so() {
+    let params: RemoveParams = serde_json::from_value(json!({"name": "shop"})).unwrap();
+
+    assert!(!params.dry_run);
 }
