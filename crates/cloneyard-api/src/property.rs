@@ -288,11 +288,13 @@ pub enum Key {
     Account,
     /// The names of the accounts the project's clones may run on, one or more; only on a project.
     AllowedAccounts,
+    /// `off` for clones whose commits and pull requests don't say that an agent made them, and `on` for what the repo's own settings say, or else the provider.
+    Attribution,
 }
 
 impl Key {
     /// Every key, in the order the API lists them.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Install,
         Self::Test,
         Self::Lint,
@@ -300,6 +302,7 @@ impl Key {
         Self::Branch,
         Self::Account,
         Self::AllowedAccounts,
+        Self::Attribution,
     ];
 
     /// The key as the API and the CLI name it, such as `allowed-accounts`.
@@ -313,6 +316,7 @@ impl Key {
             Self::Branch => "branch",
             Self::Account => "account",
             Self::AllowedAccounts => "allowed-accounts",
+            Self::Attribution => "attribution",
         }
     }
 
@@ -320,9 +324,12 @@ impl Key {
     #[must_use]
     pub fn layers(self) -> &'static [LayerKind] {
         match self {
-            Self::Install | Self::Test | Self::Lint | Self::Build | Self::Branch => {
-                &[LayerKind::Profile, LayerKind::Project, LayerKind::Repo]
-            }
+            Self::Install
+            | Self::Test
+            | Self::Lint
+            | Self::Build
+            | Self::Branch
+            | Self::Attribution => &[LayerKind::Profile, LayerKind::Project, LayerKind::Repo],
             Self::Account => &[LayerKind::Profile, LayerKind::Project],
             Self::AllowedAccounts => &[LayerKind::Project],
         }
@@ -342,6 +349,7 @@ impl Key {
             Self::Branch => "the name of a branch, such as main or origin/main",
             Self::Account => "the name of an account",
             Self::AllowedAccounts => "one or more names of accounts",
+            Self::Attribution => "on or off",
         }
     }
 
@@ -369,6 +377,9 @@ impl Key {
                     }
                 }
                 (!kept.is_empty()).then_some(Value::List(kept))
+            }
+            (Self::Attribution, Value::Text(switch)) => {
+                matches!(switch.as_str(), "on" | "off").then_some(Value::Text(switch))
             }
             _ => None,
         }

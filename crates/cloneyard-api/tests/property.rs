@@ -59,7 +59,8 @@ fn a_key_reads_back_from_the_text_it_shows_as_and_serializes_as() {
             "build",
             "branch",
             "account",
-            "allowed-accounts"
+            "allowed-accounts",
+            "attribution"
         ]
     );
     assert_eq!(
@@ -69,8 +70,7 @@ fn a_key_reads_back_from_the_text_it_shows_as_and_serializes_as() {
 }
 
 #[test]
-fn the_commands_and_the_branch_take_every_layer_the_account_no_repo_and_the_allowed_ones_a_project()
-{
+fn the_account_takes_no_repo_the_allowed_ones_a_project_and_any_other_key_every_layer() {
     let all = [LayerKind::Profile, LayerKind::Project, LayerKind::Repo];
 
     assert_eq!(
@@ -83,6 +83,7 @@ fn the_commands_and_the_branch_take_every_layer_the_account_no_repo_and_the_allo
             &all[..],
             &all[..2],
             &all[1..2],
+            &all[..],
         ]
     );
 }
@@ -143,6 +144,16 @@ fn an_account_is_a_name_and_the_allowed_ones_a_list_of_one_or_more_without_repea
             None,
             "{refused:?}"
         );
+    }
+}
+
+#[test]
+fn the_attribution_is_on_or_off() {
+    for switch in ["on", "off"] {
+        assert_eq!(Key::Attribution.check(text(switch)), Some(text(switch)));
+    }
+    for refused in [text(""), text("Off"), text("false"), list(&["off"])] {
+        assert_eq!(Key::Attribution.check(refused.clone()), None, "{refused:?}");
     }
 }
 
@@ -239,9 +250,9 @@ fn each_error_of_property_set_has_its_own_code_and_says_what_is_wrong() {
                 "No such property",
                 json!({
                     "key": "tset",
-                    "known": ["install", "test", "lint", "build", "branch", "account", "allowed-accounts"]
+                    "known": ["install", "test", "lint", "build", "branch", "account", "allowed-accounts", "attribution"]
                 }),
-                "no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts".to_owned()
+                "no property tset; the properties are install, test, lint, build, branch, account, allowed-accounts, attribution".to_owned()
             ),
             (
                 1603,

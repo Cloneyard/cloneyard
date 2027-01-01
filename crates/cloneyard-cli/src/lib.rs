@@ -292,7 +292,7 @@ enum ProjectCommand {
 enum PropCommand {
     /// Set a property of your profile, or of a project or a repo, and print what it is now
     Set {
-        /// The property: install, test, lint, build, branch, account or allowed-accounts
+        /// The property: install, test, lint, build, branch, account, allowed-accounts or attribution
         key: String,
         /// The value; allowed-accounts takes one or more
         #[arg(required = true)]
@@ -306,7 +306,7 @@ enum PropCommand {
     },
     /// Remove a property from your profile, or from a project or a repo, and print what it falls back to
     Unset {
-        /// The property: install, test, lint, build, branch, account or allowed-accounts
+        /// The property: install, test, lint, build, branch, account, allowed-accounts or attribution
         key: String,
         /// Remove the property of this project instead
         #[arg(long)]

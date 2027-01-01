@@ -351,7 +351,8 @@ fn describes_property_set_with_its_params_its_result_and_its_errors() {
             "build",
             "branch",
             "account",
-            "allowed-accounts"
+            "allowed-accounts",
+            "attribution"
         ]
     );
 }

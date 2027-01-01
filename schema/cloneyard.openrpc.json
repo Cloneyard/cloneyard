@@ -3953,6 +3953,11 @@
             "const": "allowed-accounts",
             "description": "The names of the accounts the project's clones may run on, one or more; only on a project.",
             "type": "string"
+          },
+          {
+            "const": "attribution",
+            "description": "`off` for clones whose commits and pull requests don't say that an agent made them, and `on` for what the repo's own settings say, or else the provider.",
+            "type": "string"
           }
         ]
       },
