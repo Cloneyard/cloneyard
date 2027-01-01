@@ -600,6 +600,7 @@ pub(crate) mod tests {
                 |handle| format!("branch-{handle}"),
             )
             .await
+            .unwrap()
             .unwrap();
         (clone, clone_dir)
     }

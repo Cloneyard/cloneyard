@@ -96,7 +96,7 @@ pub(crate) async fn run(
         .with_context(|| format!("{} is not valid UTF-8", checkout.display()))?
         .to_owned();
     let session_id = Uuid::new_v4();
-    let clone = node
+    let added = node
         .store
         .add_clone(
             node.id,
@@ -114,6 +114,12 @@ pub(crate) async fn run(
             |handle| format!("cloneyard/{}", handle.to_string().to_lowercase()),
         )
         .await?;
+    let Some(clone) = added else {
+        return Ok(Err(RunError::UnknownRepo {
+            project: project.name,
+            name: repo.name,
+        }));
+    };
     match start(
         node,
         &clone,
@@ -884,6 +890,7 @@ mod tests {
                 |handle| format!("branch-{handle}"),
             )
             .await
+            .unwrap()
             .unwrap();
         node.store
             .set_clone_state(clone.id, state, None)

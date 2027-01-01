@@ -7,6 +7,7 @@ use ulid::Ulid;
 
 use crate::decision::{New, Origin, insert, pick, projects_in_write, read};
 use crate::own_turn::{Kind, add_own_turn};
+use crate::removal::repo_is_removed;
 use crate::store::{Store, ulid};
 use crate::write::{Changes, Entity};
 
@@ -124,7 +125,7 @@ impl Store {
         .context("cannot try the failed searches for decisions again")
     }
 
-    /// Records what became of due search `id` and what its turn used, and gives how many of the decisions it found were added as proposed: one that changes a decision which another proposed or rejected one would replace already is left out. A search that is done also covers the older ones of its clone that are due or failed, which become skipped.
+    /// Records what became of due search `id` and what its turn used, and gives how many of the decisions it found were added as proposed: one that changes a decision which another proposed or rejected one would replace already is left out. A search that is done also covers the older ones of its clone that are due or failed, which become skipped. Of a clone whose repo is removed, only what the turn used is recorded.
     ///
     /// # Errors
     ///
@@ -136,13 +137,21 @@ impl Store {
                 SearchEnd::Failed { reason } => ("failed", Some(reason), None),
                 SearchEnd::Skipped => ("skipped", None, None),
             };
-            set_state(changes, &id.to_string(), state, reason)?;
-            let event: String = changes.query_row(
-                "SELECT event_id FROM decision_search WHERE id = ?1",
-                [id.to_string()],
-                |row| row.get(0),
-            )?;
+            let turn: Option<(String, String)> = changes
+                .query_row(
+                    "SELECT decision_search.event_id, clone.repo_id FROM decision_search \
+                     JOIN clone ON clone.id = decision_search.clone_id \
+                     WHERE decision_search.id = ?1",
+                    [id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let (event, repo_id) = turn.with_context(|| format!("no decision_search {id}"))?;
             add_own_turn(changes, Kind::Decisions, &event, used)?;
+            if repo_is_removed(changes, &repo_id)? {
+                return Ok(0);
+            }
+            set_state(changes, &id.to_string(), state, reason)?;
             let Some(found) = found else {
                 return Ok(0);
             };
@@ -311,7 +320,7 @@ fn due(connection: &Connection, node_id: Ulid) -> anyhow::Result<Option<DueSearc
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use cloneyard_api::account::Provider;
     use cloneyard_api::clone::{Clone, State, Usage};
     use cloneyard_api::decision::{Decision, ListError, Number, SearchResult, Status, Unsearched};
@@ -373,7 +382,7 @@ mod tests {
         }
     }
 
-    fn found(text: &str, supersedes: Option<u32>) -> Found {
+    pub(crate) fn found(text: &str, supersedes: Option<u32>) -> Found {
         Found {
             text: text.to_owned(),
             said: "by offset, like everywhere".to_owned(),

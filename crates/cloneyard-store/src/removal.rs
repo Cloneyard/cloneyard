@@ -23,6 +23,15 @@ enum Of {
     Repo,
 }
 
+/// Whether repo `id` is removed, as it is with its project.
+pub(crate) fn repo_is_removed(changes: &Changes<'_>, id: &str) -> rusqlite::Result<bool> {
+    changes.query_row(
+        "SELECT removed_name IS NOT NULL FROM repo WHERE id = ?1",
+        [id],
+        |row| row.get(0),
+    )
+}
+
 /// The ids of the rows that go with a project or a repo, apart from its own.
 struct Belongings {
     /// The id and the name of each repo, by name.
@@ -323,9 +332,10 @@ pub(crate) mod tests {
     use ulid::Ulid;
 
     use super::Gone;
-    use crate::clone::tests::{Fixture, add};
-    use crate::handoff::tests::record;
+    use crate::clone::tests::{Fixture, add, new_clone};
+    use crate::handoff::tests::{USED, record};
     use crate::scan::tests::scan;
+    use crate::search::tests::found;
     use crate::store::tests::{change_log, open, sql};
     use crate::{HandoffEnd, HandoffsOf, NewRepo, SearchEnd, Store};
 
@@ -852,6 +862,70 @@ pub(crate) mod tests {
                 format!("SELECT state || COALESCE(': ' || reason, '') FROM {table} ORDER BY rowid");
             assert_eq!(texts(&dir, &states), ["skipped", "skipped", "due"]);
         }
+    }
+
+    #[tokio::test]
+    async fn what_a_turn_used_while_its_repo_was_removed_counts_and_its_result_does_not() {
+        let dir = TempDir::new().unwrap();
+        let Shop { store, web, .. } = shop(&dir).await;
+        let clone = removed_clone(&store, &web, "s1").await;
+        record(&store, &clone, "SessionEnd", 1).await;
+        let handoff = store.due_handoff(web.node).await.unwrap().unwrap();
+        let skipped = HandoffEnd::Skipped;
+        store
+            .end_handoff(handoff.id, skipped, Usage::default())
+            .await
+            .unwrap();
+        let search = store.due_search(web.node).await.unwrap().unwrap();
+        remove_web(&store).await;
+        let before = left(&dir);
+
+        let lists = crate::HandoffLists {
+            done: vec!["Added the export.".to_owned()],
+            ..crate::HandoffLists::default()
+        };
+        store
+            .end_handoff(handoff.id, HandoffEnd::Written(lists), USED)
+            .await
+            .unwrap();
+        let found = SearchEnd::Done(vec![found("Exports are CSV files.", None)]);
+        let added = store.end_search(search.id, found, USED).await.unwrap();
+
+        assert_eq!((added, left(&dir)), (0, before));
+        for table in ["handoff", "decision_search"] {
+            let states = texts(&dir, &format!("SELECT state FROM {table}"));
+            assert_eq!(states, ["skipped"]);
+        }
+        let usage = store.project_usage(web.node, 0, None).await.unwrap();
+        assert_eq!((usage[0].handoffs, usage[0].decisions), (USED, USED));
+    }
+
+    #[tokio::test]
+    async fn no_clone_is_added_to_a_removed_repo_or_project_and_no_handle_is_used_up() {
+        let dir = TempDir::new().unwrap();
+        let Shop {
+            store,
+            api,
+            web,
+            blog,
+        } = shop(&dir).await;
+        let add_to = async |fixture: &Fixture, session: &str| {
+            store
+                .add_clone(fixture.node, new_clone(fixture, session), |handle| {
+                    format!("branch-{handle}")
+                })
+                .await
+                .unwrap()
+        };
+
+        remove_web(&store).await;
+        let to_web = add_to(&web, "s1").await;
+        remove_shop(&store).await;
+        let to_api = add_to(&api, "s2").await;
+        let to_blog = add_to(&blog, "s3").await;
+
+        assert_eq!((to_web, to_api), (None, None));
+        assert_eq!(to_blog.unwrap().handle, Handle::new(1));
     }
 
     #[tokio::test]
