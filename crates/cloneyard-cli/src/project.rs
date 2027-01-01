@@ -80,7 +80,10 @@ fn add_url(
 }
 
 fn added(project: &Project, yes: bool) -> anyhow::Result<()> {
-    println!("added project {} ({})", project.name, project.id);
+    output::line(format_args!(
+        "added project {} ({})",
+        project.name, project.id
+    ))?;
     match project.repos.first() {
         Some(repo) => onboarding::scan_and_propose(&project.name, repo, yes),
         None => Ok(()),
@@ -125,7 +128,7 @@ pub(crate) fn list() -> anyhow::Result<()> {
         })
         .collect();
     for line in output::table(&rows, 0..0) {
-        println!("{line}");
+        output::line(line)?;
     }
     Ok(())
 }

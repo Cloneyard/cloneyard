@@ -5,7 +5,7 @@ use cloneyard_api::property::{Key, Proposal, Propose, ProposeParams, Set, SetPar
 use cloneyard_api::repo::{Scan, ScanParams};
 use cloneyard_scan::text::headline;
 
-use crate::output::table;
+use crate::output::{self, prompt, table};
 use crate::{connection, property, repo};
 
 /// Scans `repo` of `project`, then asks about each property the scan proposes and sets the values taken: with `yes` every proposed one, and without a terminal on stdin none, printing the commands that would set them. A repo that can't be scanned stays added, with a warning.
@@ -19,18 +19,18 @@ pub(crate) fn scan_and_propose(project: &str, repo: &Repo, yes: bool) -> anyhow:
     let scan = match scanned {
         Ok(scan) => scan,
         Err(error) => {
-            eprintln!(
+            output::note(format_args!(
                 "cannot scan {}: {error:#}; cy repo scan {} tries again",
                 repo.name, repo.path
-            );
+            ));
             return Ok(());
         }
     };
     let headline = headline(&repo.path, &scan);
     if scan.head.is_some() {
-        println!("scanned {headline}");
+        output::line(format_args!("scanned {headline}"))?;
     } else {
-        println!("{headline}");
+        output::line(headline)?;
     }
     let params = ProposeParams {
         project: project.to_owned(),
@@ -48,12 +48,12 @@ pub(crate) fn scan_and_propose(project: &str, repo: &Repo, yes: bool) -> anyhow:
             .map(|proposal| (proposal.key, proposal.value))
             .collect()
     } else if io::stdin().is_terminal() {
-        println!();
-        ask(&proposals, &mut io::stdin().lock(), &mut io::stdout())?
+        output::line("")?;
+        ask(&proposals, &mut io::stdin().lock(), &mut output::stdout())?
     } else {
-        println!("the scan proposes these properties, which only a terminal or --yes sets:");
+        output::line("the scan proposes these properties, which only a terminal or --yes sets:")?;
         for proposal in &proposals {
-            println!("{}", command(project, &repo.name, proposal));
+            output::line(command(project, &repo.name, proposal))?;
         }
         return Ok(());
     };
@@ -77,12 +77,12 @@ fn set(project: &str, repo: &str, taken: Vec<(Key, String)>) -> anyhow::Result<(
         Ok(lines)
     })?;
     for line in lines {
-        println!("{line}");
+        output::line(line)?;
     }
     Ok(())
 }
 
-/// Asks about each proposal on `output` and gives the values taken, reading the answers from `input`: Enter takes the value, a number one of the candidates, `e` a value typed on the next line and `s` nothing; the end of the input skips the rest.
+/// Asks about each proposal on `output` and gives the values taken, reading the answers from `input`: Enter takes the value, a number one of the candidates, `e` a value typed on the next line and `s` nothing; the end of the input skips the rest, and so does an output that nobody reads.
 fn ask(
     proposals: &[Proposal],
     input: &mut impl BufRead,
@@ -128,7 +128,7 @@ fn ask(
 enum Answer {
     Take(String),
     Skip,
-    /// The input ended.
+    /// The input ended, or nobody reads the questions.
     End,
 }
 
@@ -141,18 +141,15 @@ fn answer(
     output: &mut impl Write,
 ) -> io::Result<Answer> {
     loop {
-        write!(output, "{question}")?;
-        output.flush()?;
-        let Some(line) = read_line(input)? else {
+        let Some(line) = prompt(question, input, output)? else {
             return Ok(Answer::End);
         };
         match line.as_str() {
             "" => return Ok(Answer::Take(proposal.value.clone())),
             "s" => return Ok(Answer::Skip),
             "e" => {
-                write!(output, "{} = ", proposal.key)?;
-                output.flush()?;
-                let Some(value) = read_line(input)? else {
+                let question = format_args!("{} = ", proposal.key);
+                let Some(value) = prompt(question, input, output)? else {
                     return Ok(Answer::End);
                 };
                 if !value.is_empty() {
@@ -176,15 +173,6 @@ fn answer(
             }
         }
     }
-}
-
-/// The next line of `input` without the whitespace around it, or `None` at its end.
-pub(crate) fn read_line(input: &mut impl BufRead) -> io::Result<Option<String>> {
-    let mut line = String::new();
-    if input.read_line(&mut line)? == 0 {
-        return Ok(None);
-    }
-    Ok(Some(line.trim().to_owned()))
 }
 
 /// The `cy prop set` command that sets `proposal` on repo `repo` of `project`.

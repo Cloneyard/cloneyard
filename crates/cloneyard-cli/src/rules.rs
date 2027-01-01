@@ -13,7 +13,7 @@ use cloneyard_daemon::paths;
 use cloneyard_daemon::work::WorkDir;
 
 use crate::connection;
-use crate::output::{grouped, table};
+use crate::output::{self, grouped, table};
 
 /// Prints the briefing of the layers asked for, then the size of the repo's commands, of the section on its scan, of each layer with rules, of the whole and of the decisions and the handoff on top of it, with a warning on stderr when the briefing is over its budget.
 pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
@@ -21,12 +21,12 @@ pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Res
     let briefing =
         connection::with_client(async |client| Ok(client.request::<Show>(params).await?))?;
     if briefing.text.is_empty() {
-        println!("no rules");
+        output::line("no rules")?;
         return Ok(());
     }
-    println!("{}", briefing.text);
+    output::line(&briefing.text)?;
     for line in sizes(&briefing) {
-        println!("{line}");
+        output::line(line)?;
     }
     warn_over_budget(&briefing);
     Ok(())
@@ -52,7 +52,7 @@ pub(crate) fn edit(project: Option<String>, repo: Option<String>) -> anyhow::Res
     let after =
         fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;
     if after == before {
-        println!("rules unchanged");
+        output::line("rules unchanged")?;
         return Ok(());
     }
     let whose = match (&project, &repo) {
@@ -66,10 +66,10 @@ pub(crate) fn edit(project: Option<String>, repo: Option<String>) -> anyhow::Res
         text: after,
     };
     let saved = connection::with_client(async |client| Ok(client.request::<Set>(params).await?))?;
-    println!(
+    output::line(format_args!(
         "saved the rules of {whose} ({} tokens)",
         grouped(edited(&saved)?.tokens)
-    );
+    ))?;
     warn_over_budget(&saved);
     Ok(())
 }
@@ -153,11 +153,11 @@ fn sizes(briefing: &Briefing) -> Vec<String> {
 /// Warns on stderr when the briefing is over its budget, as clones still get all of it.
 pub(crate) fn warn_over_budget(briefing: &Briefing) {
     if briefing.tokens > briefing.budget {
-        eprintln!(
+        output::note(format_args!(
             "warning: the briefing has {} tokens, over its budget of {}; clones still get all of it",
             grouped(briefing.tokens),
             grouped(briefing.budget)
-        );
+        ));
     }
 }
 
