@@ -115,7 +115,7 @@ An interactive clone's `claude` runs in the sandbox on a terminal that its holde
 Claude Code's own sandbox is off in clones, since its `bwrap` needs to mount, which Landlock forbids. A clone runs `claude` with `--settings '{"sandbox":{"enabled":false}}'` and `DISABLE_AUTOUPDATER=1`.
 
 <Aside type="caution">
-Don't run `claude` on an account's directory yourself: its clones write there, and Claude Code would run the hooks and settings they left.
+Don't run `claude` on an account's directory yourself: its clones write there, and Claude Code would run the hooks and settings they left. To log in again, use [`cy account login`](/cloneyard/clones#a-login-that-ran-out).
 </Aside>
 
 ## Without Landlock

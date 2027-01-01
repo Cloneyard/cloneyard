@@ -15,8 +15,9 @@ use rustix::process::{Pid, Resource, Rlimit, prlimit};
 use rustix::termios::{LocalModes, ttyname};
 
 use common::{
-    Daemon, LOG_IN, NO_DECISIONS, NODE_TOML, Node, account_add, add_crm, bin_path, claude_dir,
-    entries, fake_claude, project_add, stderr_of_failure, stdout_of_success, wait_until,
+    Daemon, LOG_IN, NO_DECISIONS, NODE_TOML, Node, account_add, account_login, add_crm, bin_path,
+    claude_dir, entries, fake_claude, log_in_as, project_add, stderr_of_failure, stdout_of_success,
+    wait_until,
 };
 
 mod common;
@@ -647,6 +648,47 @@ fn a_clone_whose_result_is_an_error_or_that_ends_without_one_is_error_with_the_r
     assert_eq!(
         field(&show(&node, "CT-0002"), "reason"),
         "claude ended without a result (exit status: 1): Not logged in"
+    );
+}
+
+#[test]
+fn a_clone_that_stopped_at_the_login_goes_on_after_account_login() {
+    let node = Node::new();
+    fake_claude(&node, &log_in_as("me@example.com", "old"));
+    let repo = repo_with_commit(&node.home.path().join("app"));
+    let _daemon = start_daemon(&node);
+    stdout_of_success(&project_add(&node, &repo));
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    fake_headless(
+        &node,
+        r#"while IFS= read -r message; do
+    printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$session"
+    if [ "$(cat "$CLAUDE_CONFIG_DIR/.credentials.json")" = new ]; then
+        echo '{"type":"result","is_error":false,"result":"pong"}'
+    else
+        echo '{"type":"assistant","error":"authentication_failed"}'
+        echo '{"type":"result","is_error":true,"terminal_reason":"api_error","result":"Login expired"}'
+    fi
+done"#,
+    );
+    stdout_of_success(&run(&node, "Say pong"));
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  error  0 in  0 out  0 cache  $0.0000",
+    );
+    let reason = field(&show(&node, "CT-0001"), "reason");
+    fake_claude(&node, &log_in_as("me@example.com", "new"));
+
+    stdout_of_success(&account_login(&node, "personal").output().unwrap());
+    stdout_of_success(&send(&node, "CT-0001", "Go on"));
+
+    wait_for_state(
+        &node,
+        "CT-0001  app  app  personal  headless  idle  0 in  0 out  0 cache  $0.0000",
+    );
+    assert_eq!(
+        reason,
+        "api_error: Login expired; cy account login personal logs in again"
     );
 }
 

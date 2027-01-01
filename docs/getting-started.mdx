@@ -98,7 +98,7 @@ Without an absolute `XDG_RUNTIME_DIR`, both `cy daemon` and `cy ping` stop with 
    added account personal (01M84Z9N24BDSV22G338Z4YTBT)
    ```
 
-   Before these lines, `claude auth login` opens your browser to sign in. It logs in to a config directory of the account's own, `accounts/personal/claude` in the data directory, never to `~/.claude`, and Cloneyard marks Claude Code's theme picker and welcome screen as seen there. A taken name fails before the login, and a cancelled or failed login adds nothing.
+   Before these lines, `claude auth login` opens your browser to sign in. It logs in to a config directory of the account's own, `accounts/personal/claude` in the data directory, never to `~/.claude`, and Cloneyard marks Claude Code's theme picker and welcome screen as seen there. A taken name fails before the login, and a cancelled or failed login adds nothing. Once the login [runs out](/cloneyard/clones#a-login-that-ran-out), `cy account login personal` logs in again.
 
    Make it the account your clones run on unless you name another:
 

@@ -424,7 +424,7 @@ async fn spawn(
         }
     };
     tracing::info!(handle = %clone.handle, checkout = clone.checkout, "clone started");
-    process::watch(node, clone.id, clone.handle, child, message, sessions);
+    process::watch(node, clone, child, message, sessions);
     Ok(())
 }
 

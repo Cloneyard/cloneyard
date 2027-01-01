@@ -274,6 +274,14 @@ pub fn project_add(node: &Node, path: &Path) -> Output {
 pub const LOG_IN: &str = r#"echo '{"accessToken": "test"}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
 echo '{"numStartups": 0}' > "$CLAUDE_CONFIG_DIR/.claude.json""#;
 
+/// A login of the Claude account `email` whose credentials are `token`.
+pub fn log_in_as(email: &str, token: &str) -> String {
+    format!(
+        r#"echo '{token}' > "$CLAUDE_CONFIG_DIR/.credentials.json"
+echo '{{"oauthAccount": {{"accountUuid": "{email}", "organizationUuid": "o1", "emailAddress": "{email}", "organizationName": "Acme"}}}}' > "$CLAUDE_CONFIG_DIR/.claude.json""#
+    )
+}
+
 pub const STATUS: &str = r#"if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then
     echo '{"loggedIn": true}'
 else
@@ -326,6 +334,13 @@ pub fn bin_path(node: &Node) -> OsString {
 pub fn account_add(node: &Node, name: &str) -> Command {
     let mut cy = node.cy("account");
     cy.args(["add", name]).env("PATH", bin_path(node));
+    cy
+}
+
+/// `cy account login <name>`, which finds the fake `claude` first on its `PATH`.
+pub fn account_login(node: &Node, name: &str) -> Command {
+    let mut cy = node.cy("account");
+    cy.args(["login", name]).env("PATH", bin_path(node));
     cy
 }
 

@@ -9,9 +9,9 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use common::{
-    Daemon, LOG_IN, NODE_TOML, Node, account_add, accounts_dir, add_crm, claude_dir, fake_claude,
-    fake_claude_with_status, project_add, repo, set_origin, stderr_of_failure, stdout_of_success,
-    wait_until,
+    Daemon, LOG_IN, NODE_TOML, Node, account_add, account_login, accounts_dir, add_crm, claude_dir,
+    fake_claude, fake_claude_with_status, log_in_as, project_add, repo, set_origin,
+    stderr_of_failure, stdout_of_success, wait_until,
 };
 
 mod common;
@@ -981,4 +981,173 @@ fn account_add_names_the_claude_json_that_is_not_an_object() {
         )
     );
     assert_no_accounts(&node);
+}
+
+/// A node whose account `personal` has the login `old` of me@example.com, and its daemon.
+fn node_with_a_login() -> (Node, Daemon) {
+    let node = Node::new();
+    fake_claude(&node, &log_in_as("me@example.com", "old"));
+    let daemon = node.start_daemon();
+    stdout_of_success(&account_add(&node, "personal").output().unwrap());
+    (node, daemon)
+}
+
+/// Asserts that account `personal` has the login `token`, and that no other login was left behind.
+fn assert_login(node: &Node, token: &str) {
+    let login = claude_dir(node, "personal").join(".credentials.json");
+    assert_eq!(fs::read_to_string(login).unwrap(), format!("{token}\n"));
+    let left =
+        fs::read_dir(node.home.path().join("data/cloneyard/work")).map_or(0, Iterator::count);
+    assert_eq!(left, 0);
+}
+
+#[test]
+fn account_login_gives_the_account_a_new_login_and_keeps_the_rest_of_its_directory() {
+    let (node, _daemon) = node_with_a_login();
+    let dir = claude_dir(&node, "personal");
+    fs::write(dir.join("history.jsonl"), "mine\n").unwrap();
+    let config = fs::read(dir.join(".claude.json")).unwrap();
+    let accounts = stdout_of_success(&node.cy("accounts").output().unwrap());
+    let new = log_in_as("me@example.com", "new");
+    fake_claude(
+        &node,
+        &format!("{new}\ntouch \"$CLAUDE_CONFIG_DIR/history.jsonl\""),
+    );
+
+    let stdout = stdout_of_success(&account_login(&node, "personal").output().unwrap());
+
+    assert_eq!(
+        stdout,
+        "log in as me@example.com (Acme)\naccount personal has a new login\n"
+    );
+    assert_login(&node, "new");
+    assert_eq!(fs::read(dir.join("history.jsonl")).unwrap(), b"mine\n");
+    assert_eq!(fs::read(dir.join(".claude.json")).unwrap(), config);
+    assert_eq!(
+        stdout_of_success(&node.cy("accounts").output().unwrap()),
+        accounts
+    );
+}
+
+#[test]
+fn account_login_runs_in_a_private_working_directory() {
+    let (node, _daemon) = node_with_a_login();
+    let new = log_in_as("me@example.com", "new");
+    fake_claude(
+        &node,
+        &format!(
+            "{new}\nprintf '%s ' \"$CLAUDE_CONFIG_DIR\" > \"$HOME/login-dir\"\n\
+             stat -c %a \"$CLAUDE_CONFIG_DIR\" >> \"$HOME/login-dir\""
+        ),
+    );
+
+    stdout_of_success(&account_login(&node, "personal").output().unwrap());
+
+    let login_dir = fs::read_to_string(node.home.path().join("login-dir")).unwrap();
+    let prefix = node.home.path().join("data/cloneyard/work/login-");
+    assert!(
+        login_dir.starts_with(prefix.to_str().unwrap()) && login_dir.ends_with(" 700\n"),
+        "{login_dir}"
+    );
+}
+
+#[test]
+fn account_login_keeps_the_old_login_when_the_new_one_fails_or_logs_nothing_in() {
+    let (node, _daemon) = node_with_a_login();
+
+    for login in ["exit 1", "exit 0"] {
+        fake_claude(&node, login);
+
+        let stderr = stderr_of_failure(&account_login(&node, "personal").output().unwrap());
+
+        assert_eq!(
+            stderr,
+            "error: claude auth login did not log in, so account personal keeps its old login\n",
+            "{login}"
+        );
+        assert_login(&node, "old");
+    }
+}
+
+#[test]
+fn account_login_keeps_the_old_login_when_ctrl_c_stops_the_new_one() {
+    let (node, _daemon) = node_with_a_login();
+    let started = node.home.path().join("login-started");
+    fake_claude(&node, "touch \"$HOME/login-started\"\nexec sleep 30");
+    let cy = account_login(&node, "personal")
+        .process_group(0)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    wait_until("the login to start", || started.exists());
+
+    let group = format!("-{}", cy.id());
+    let kill = Command::new("kill")
+        .args(["-INT", "--", &group])
+        .status()
+        .unwrap();
+    let output = cy.wait_with_output().unwrap();
+
+    assert!(kill.success());
+    assert_eq!(
+        stderr_of_failure(&output),
+        "error: claude auth login did not log in, so account personal keeps its old login\n"
+    );
+    assert_login(&node, "old");
+}
+
+#[test]
+fn account_login_refuses_the_login_of_another_claude_account() {
+    let (node, _daemon) = node_with_a_login();
+    fake_claude(&node, &log_in_as("work@example.com", "new"));
+
+    let stderr = stderr_of_failure(&account_login(&node, "personal").output().unwrap());
+
+    assert_eq!(
+        stderr,
+        "error: that is the login of work@example.com (Acme), \
+         so account personal keeps its old one, of me@example.com (Acme)\n"
+    );
+    assert_login(&node, "old");
+}
+
+#[test]
+fn account_login_refuses_a_login_that_names_no_claude_account() {
+    let (node, _daemon) = node_with_a_login();
+    fake_claude(&node, LOG_IN);
+
+    let stderr = stderr_of_failure(&account_login(&node, "personal").output().unwrap());
+
+    assert_eq!(
+        stderr,
+        "error: claude auth login did not say whose login it is, \
+         so account personal keeps its old one\n"
+    );
+    assert_login(&node, "old");
+}
+
+#[test]
+fn account_login_refuses_an_account_without_a_known_login_or_that_the_node_does_not_have_before_claude_runs()
+ {
+    let (node, _daemon) = node_with_a_login();
+    let config = claude_dir(&node, "personal").join(".claude.json");
+    fs::write(&config, "{}").unwrap();
+    fake_claude(&node, "touch \"$HOME/login-ran\"");
+
+    let stderr = ["personal", "work"]
+        .map(|name| stderr_of_failure(&account_login(&node, name).output().unwrap()));
+
+    assert_eq!(
+        stderr,
+        [
+            format!(
+                "error: cannot tell which Claude account personal was logged in to: {} names none\n",
+                config.display()
+            ),
+            "error: no account work\n".to_owned()
+        ]
+    );
+    assert!(!node.home.path().join("login-ran").exists());
+    assert_login(&node, "old");
 }
