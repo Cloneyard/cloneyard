@@ -11,7 +11,7 @@ use cloneyard_daemon::spool;
 use cloneyard_scan::text;
 
 use crate::connection;
-use crate::output::table;
+use crate::output::{self, table};
 
 /// The spool of the clone that `cy` runs in, when it runs in one.
 fn spool() -> Option<PathBuf> {
@@ -28,7 +28,7 @@ fn propose_in_clone(
         bail!("a clone proposes decisions only for its own project, so leave out --project");
     }
     propose(spool, proposal)?;
-    println!("proposed the decision; it holds once your user accepts it");
+    output::line("proposed the decision; it holds once your user accepts it")?;
     Ok(())
 }
 
@@ -60,7 +60,7 @@ pub(crate) fn add(
         text,
     };
     let added = connection::with_client(async |client| Ok(client.request::<Add>(params).await?))?;
-    println!("{}", added.number);
+    output::line(added.number)?;
     Ok(())
 }
 
@@ -85,7 +85,7 @@ pub(crate) fn supersede(
     };
     let added =
         connection::with_client(async |client| Ok(client.request::<Supersede>(params).await?))?;
-    println!("{}", added.number);
+    output::line(added.number)?;
     Ok(())
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn accept(project: Option<String>, number: Number) -> anyhow::Result<
     let params = NumberParams { project, number };
     let accepted =
         connection::with_client(async |client| Ok(client.request::<Accept>(params).await?))?;
-    println!("accepted {}", accepted.number);
+    output::line(format_args!("accepted {}", accepted.number))?;
     Ok(())
 }
 
@@ -103,7 +103,7 @@ pub(crate) fn reject(project: Option<String>, number: Number) -> anyhow::Result<
     let params = NumberParams { project, number };
     let rejected =
         connection::with_client(async |client| Ok(client.request::<Reject>(params).await?))?;
-    println!("rejected {}", rejected.number);
+    output::line(format_args!("rejected {}", rejected.number))?;
     Ok(())
 }
 
@@ -113,7 +113,7 @@ pub(crate) fn list(project: Option<String>, all: bool) -> anyhow::Result<()> {
     let listed =
         connection::with_client(async |client| Ok(client.request::<List>(params).await?))?;
     for line in lines(&listed, all) {
-        println!("{line}");
+        output::line(line)?;
     }
     Ok(())
 }

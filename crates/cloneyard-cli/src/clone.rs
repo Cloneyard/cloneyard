@@ -10,7 +10,7 @@ use cloneyard_api::handoff::{self, Handoff, Item};
 use cloneyard_scan::text::{self, plain};
 
 use crate::output::{cost, table, tokens};
-use crate::{connection, report};
+use crate::{connection, output, report};
 
 // The daemon waits up to 60 s for the handoff the clone starts from, and the checkout of a large repo takes a while.
 const RUN_TIMEOUT: Duration = Duration::from_secs(180);
@@ -51,7 +51,7 @@ pub(crate) fn run(
     let clone = connection::with_client_within(RUN_TIMEOUT, async |client| {
         Ok(client.request::<Run>(params).await?)
     })?;
-    println!("{}", clone.handle);
+    output::line(clone.handle)?;
     if clone.state == State::Error {
         bail!(
             "clone {} did not start: {}",
@@ -78,7 +78,7 @@ pub(crate) fn send(handle: Handle, message: String) -> anyhow::Result<()> {
             clone.reason.as_deref().unwrap_or("no reason given")
         );
     }
-    println!("{} {}", clone.state, clone.handle);
+    output::line(format_args!("{} {}", clone.state, clone.handle))?;
     Ok(())
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn list() -> anyhow::Result<()> {
         })
         .collect();
     for line in table(&rows, 6..10) {
-        println!("{line}");
+        output::line(line)?;
     }
     Ok(())
 }
@@ -142,7 +142,7 @@ pub(crate) fn show(handle: Handle) -> anyhow::Result<()> {
     lines.extend(handoff.map_or_default(handoff_lines));
     lines.extend(event_lines(&events, now()));
     for (key, value) in lines {
-        println!("{key:8}  {value}");
+        output::line(format_args!("{key:8}  {value}"))?;
     }
     Ok(())
 }
@@ -268,7 +268,7 @@ pub(crate) fn stop(handle: Handle) -> anyhow::Result<()> {
     let clone = connection::with_client_within(STOP_TIMEOUT, async |client| {
         Ok(client.request::<Stop>(HandleParams { handle }).await?)
     })?;
-    println!("{} {}", clone.state, clone.handle);
+    output::line(format_args!("{} {}", clone.state, clone.handle))?;
     Ok(())
 }
 
@@ -280,10 +280,10 @@ pub(crate) fn remove(handles: Vec<Handle>, force: bool) -> ExitCode {
             Ok(client
                 .request::<Remove>(RemoveParams { handle, force })
                 .await?)
-        });
-        match removed {
-            Ok(()) => println!("removed {handle}"),
-            Err(error) => code = report(Err(error)),
+        })
+        .and_then(|()| Ok(output::line(format_args!("removed {handle}"))?));
+        if let Err(error) = removed {
+            code = report(Err(error));
         }
     }
     code

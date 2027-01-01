@@ -7,7 +7,7 @@ use cloneyard_api::usage::{ProjectUsage, Projects, ProjectsParams, ToolUsage, To
 use cloneyard_scan::text::plain;
 
 use crate::connection;
-use crate::output::{cost, table, tokens};
+use crate::output::{self, cost, table, tokens};
 
 /// How far back from now to count, such as `30m`, `12h` or `7d`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +62,7 @@ pub(crate) fn projects(period: Period, project: Option<String>) -> anyhow::Resul
         connection::with_client(async |client| Ok(client.request::<Projects>(params).await?))?
             .projects;
     for line in project_lines(&projects) {
-        println!("{line}");
+        output::line(line)?;
     }
     Ok(())
 }
@@ -76,7 +76,7 @@ pub(crate) fn tools(period: Period, project: Option<String>) -> anyhow::Result<(
     let tools =
         connection::with_client(async |client| Ok(client.request::<Tools>(params).await?))?.tools;
     for line in lines(&tools) {
-        println!("{line}");
+        output::line(line)?;
     }
     Ok(())
 }

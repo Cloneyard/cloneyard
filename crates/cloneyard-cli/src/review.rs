@@ -12,7 +12,7 @@ use cloneyard_scan::text::{self, plain};
 
 use crate::connection;
 use crate::decision::only_the_user;
-use crate::onboarding::read_line;
+use crate::output::{self, prompt};
 
 /// Asks about each proposed decision of a project, or accepts them all with `yes`, and names the clones whose sessions are still to be looked through.
 pub(crate) fn review(project: Option<String>, yes: bool) -> anyhow::Result<()> {
@@ -26,7 +26,7 @@ pub(crate) fn review(project: Option<String>, yes: bool) -> anyhow::Result<()> {
         Ok((searched, client.request::<List>(params).await?))
     })?;
     let project = searched.project;
-    let mut output = io::stdout();
+    let mut output = output::stdout();
     if listed.proposed == 0 {
         writeln!(output, "no proposed decisions")?;
     } else if yes || io::stdin().is_terminal() {
@@ -118,7 +118,7 @@ impl fmt::Display for Settled {
     }
 }
 
-/// Asks about each proposed one of `decisions` on `output`, unless `all` accepts them, reads the answers from `input` and has `settle` carry out each at once; the end of the input skips the rest.
+/// Asks about each proposed one of `decisions` on `output`, unless `all` accepts them, reads the answers from `input` and has `settle` carry out each at once; the end of the input skips the rest, and so does an output that nobody reads.
 fn ask(
     decisions: &[Decision],
     mut all: bool,
@@ -182,19 +182,15 @@ enum Answer {
     /// Accept this one and the rest.
     All,
     Skip,
-    /// The input ended.
+    /// The input ended, or nobody reads the questions.
     End,
 }
 
 /// The answer about a proposal, asked again until it is one.
 fn answer(input: &mut impl BufRead, output: &mut impl Write) -> io::Result<Answer> {
     loop {
-        write!(
-            output,
-            "Enter accepts, r rejects, e edits, s skips, a accepts this and the rest: "
-        )?;
-        output.flush()?;
-        let Some(line) = read_line(input)? else {
+        let question = "Enter accepts, r rejects, e edits, s skips, a accepts this and the rest: ";
+        let Some(line) = prompt(question, input, output)? else {
             return Ok(Answer::End);
         };
         match line.as_str() {
@@ -203,9 +199,7 @@ fn answer(input: &mut impl BufRead, output: &mut impl Write) -> io::Result<Answe
             "a" => return Ok(Answer::All),
             "s" => return Ok(Answer::Skip),
             "e" => {
-                write!(output, "the decision: ")?;
-                output.flush()?;
-                let Some(text) = read_line(input)? else {
+                let Some(text) = prompt("the decision: ", input, output)? else {
                     return Ok(Answer::End);
                 };
                 if !text.is_empty() {

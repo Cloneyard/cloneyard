@@ -6,7 +6,7 @@ use anyhow::{Context as _, anyhow, bail};
 use cloneyard_api::account::{Account, Add, AddError, AddParams, List, Provider};
 use cloneyard_daemon::paths;
 
-use crate::{claude, connection};
+use crate::{claude, connection, output};
 
 /// Logs in to Claude Code in a new directory, `accounts/<name>/claude` in the data dir, and adds it as account `name`; on a failure it removes the directory again.
 pub(crate) fn add(name: &str) -> anyhow::Result<()> {
@@ -42,9 +42,12 @@ pub(crate) fn add(name: &str) -> anyhow::Result<()> {
         .with_context(|| format!("cannot create {}", home.display()))?;
     let account = log_in_and_add(name, &dir, dir_name).map_err(|error| discard(&home, error))?;
     if accounts.is_empty() {
-        println!("Hello there.");
+        output::line("Hello there.")?;
     }
-    println!("added account {} ({})", account.name, account.id);
+    output::line(format_args!(
+        "added account {} ({})",
+        account.name, account.id
+    ))?;
     Ok(())
 }
 
@@ -90,11 +93,14 @@ pub(crate) fn list() -> anyhow::Result<()> {
         .unwrap_or_default();
     for account in &accounts {
         match &account.dir {
-            Some(dir) => println!(
+            Some(dir) => output::line(format_args!(
                 "{:width$}  {:provider_width$}  {dir}",
                 account.name, account.provider
-            ),
-            None => println!("{:width$}  {}", account.name, account.provider),
+            ))?,
+            None => output::line(format_args!(
+                "{:width$}  {}",
+                account.name, account.provider
+            ))?,
         }
     }
     Ok(())

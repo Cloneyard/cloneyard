@@ -1,3 +1,5 @@
+#![warn(clippy::print_stdout)]
+
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::ExitCode;
