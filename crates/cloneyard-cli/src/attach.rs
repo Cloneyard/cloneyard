@@ -20,6 +20,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::mpsc;
 
 use crate::connection::{self, DaemonClient};
+use crate::output;
 
 /// Ctrl+], as a terminal sends it, which detaches.
 const DETACH: u8 = 0x1d;
@@ -60,8 +61,8 @@ pub(crate) fn run(handle: Handle) -> anyhow::Result<()> {
     let _ = tcflush(io::stdin(), QueueSelector::IFlush);
     restored?;
     match attached? {
-        End::Detached => println!("detached from {handle}"),
-        End::Ended => println!("clone {handle} ended"),
+        End::Detached => output::line(format_args!("detached from {handle}"))?,
+        End::Ended => output::line(format_args!("clone {handle} ended"))?,
     }
     Ok(())
 }

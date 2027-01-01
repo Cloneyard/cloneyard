@@ -5,7 +5,7 @@ use cloneyard_api::property::{
 };
 
 use crate::connection;
-use crate::output::table;
+use crate::output::{self, table};
 
 /// Prints every property with its value and the layer it comes from, or `-` for one that no layer sets.
 pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Result<()> {
@@ -13,7 +13,7 @@ pub(crate) fn show(project: Option<String>, repo: Option<String>) -> anyhow::Res
     let properties =
         connection::with_client(async |client| Ok(client.request::<Show>(params).await?))?;
     for line in lines(&properties) {
-        println!("{line}");
+        output::line(line)?;
     }
     Ok(())
 }
@@ -39,7 +39,7 @@ pub(crate) fn set(
     };
     let properties =
         connection::with_client(async |client| Ok(client.request::<Set>(params).await?))?;
-    println!("{}", line(of(&properties, key)?));
+    output::line(line(of(&properties, key)?))?;
     Ok(())
 }
 
@@ -56,7 +56,7 @@ pub(crate) fn unset(
     };
     let properties =
         connection::with_client(async |client| Ok(client.request::<Unset>(params).await?))?;
-    println!("{}", line(of(&properties, key)?));
+    output::line(line(of(&properties, key)?))?;
     Ok(())
 }
 

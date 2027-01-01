@@ -1,3 +1,4 @@
+use std::io::Write as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -12,7 +13,7 @@ use cloneyard_daemon::paths;
 use cloneyard_daemon::work::WorkDir;
 use cloneyard_scan::text::render;
 
-use crate::{connection, onboarding, project, url};
+use crate::{connection, onboarding, output, project, url};
 
 /// A scan reads every source file of a commit, which takes seconds in a large repo.
 pub(crate) const SCAN_TIMEOUT: Duration = Duration::from_secs(300);
@@ -77,10 +78,10 @@ fn request_add(project: &str, path: &Path, name: Option<String>) -> anyhow::Resu
 }
 
 fn added(project: &str, repo: &Repo, yes: bool) -> anyhow::Result<()> {
-    println!(
+    output::line(format_args!(
         "added repo {} to project {project} ({})",
         repo.name, repo.id
-    );
+    ))?;
     onboarding::scan_and_propose(project, repo, yes)
 }
 
@@ -94,7 +95,7 @@ pub(crate) fn scan(target: &Path) -> anyhow::Result<()> {
     let scan = connection::with_client_within(SCAN_TIMEOUT, async |client| {
         Ok(client.request::<Scan>(params).await?)
     })?;
-    print!("{}", render(&path, &scan));
+    write!(output::stdout(), "{}", render(&path, &scan))?;
     Ok(())
 }
 
@@ -105,7 +106,7 @@ fn scan_url(url: &str) -> anyhow::Result<()> {
     let removed = dir.close();
     let scan = scanned?;
     removed?;
-    print!("{}", render(url, &scan));
+    write!(output::stdout(), "{}", render(url, &scan))?;
     Ok(())
 }
 

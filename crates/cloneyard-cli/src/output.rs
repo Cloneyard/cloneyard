@@ -1,4 +1,57 @@
+use std::fmt::Display;
+use std::io::{self, BufRead, ErrorKind, Write};
 use std::ops::Range;
+
+/// Stdout, which drops what it gets once its reader is gone, so that a command still ends its work; only a flush tells.
+pub(crate) struct Stdout(io::Stdout);
+
+pub(crate) fn stdout() -> Stdout {
+    Stdout(io::stdout())
+}
+
+impl Write for Stdout {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        match self.0.write(buf) {
+            Err(error) if error.kind() == ErrorKind::BrokenPipe => Ok(buf.len()),
+            written => written.map_err(|error| unwritten(&error)),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.0.flush().map_err(|error| unwritten(&error))
+    }
+}
+
+fn unwritten(error: &io::Error) -> io::Error {
+    io::Error::new(error.kind(), format!("cannot write to stdout: {error}"))
+}
+
+/// Prints `line` on stdout.
+pub(crate) fn line(line: impl Display) -> io::Result<()> {
+    writeln!(stdout(), "{line}")
+}
+
+/// Prints `line` on stderr, where a failure has nowhere left to go.
+pub(crate) fn note(line: impl Display) {
+    let _ = writeln!(io::stderr(), "{line}");
+}
+
+/// Asks `question` on `output` and gives the next line of `input` without the whitespace around it, or `None` at its end and when nobody reads the question.
+pub(crate) fn prompt(
+    question: impl Display,
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+) -> io::Result<Option<String>> {
+    match write!(output, "{question}").and_then(|()| output.flush()) {
+        Err(error) if error.kind() == ErrorKind::BrokenPipe => return Ok(None),
+        asked => asked?,
+    }
+    let mut line = String::new();
+    if input.read_line(&mut line)? == 0 {
+        return Ok(None);
+    }
+    Ok(Some(line.trim().to_owned()))
+}
 
 /// The rows as lines of columns two spaces apart, the columns in `right` aligned to the right, without spaces at the end.
 pub(crate) fn table(rows: &[Vec<String>], right: Range<usize>) -> Vec<String> {
