@@ -354,6 +354,7 @@ impl Left {
             handle,
             repo,
             branch,
+            ..
         } = &self.handoff;
         let place = if *repo == self.repo {
             "this repo".to_owned()
@@ -532,6 +533,7 @@ pub(crate) fn tokens(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
@@ -756,7 +758,7 @@ mod tests {
         assert_eq!(briefing.scan, 48);
     }
 
-    /// The handoff that clone CT-0002 of repo `web` left on 2026-11-05, for a clone of repo `repo`.
+    /// The handoff that clone CT-0002 of repo `web` left on 2026-11-05, after CT-0001 in the same repo, for a clone of repo `repo`.
     fn left_for(repo: &str) -> Left {
         Left {
             repo: repo.to_owned(),
@@ -777,6 +779,7 @@ mod tests {
                 handle: Handle::new(2),
                 repo: "web".to_owned(),
                 branch: "cloneyard/ct-0002".to_owned(),
+                repos: BTreeMap::from([(Handle::new(1), "web".to_owned())]),
             },
         }
     }
