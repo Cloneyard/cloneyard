@@ -66,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Clones don't get the variables of the daemon that are named like a secret, such as `GITHUB_TOKEN` or `AWS_SECRET_ACCESS_KEY`, and the daemon logs their names at its start ([#95](https://github.com/Cloneyard/cloneyard/issues/95)).
 - `[sandbox] env` in `node.toml` names the ones that clones get anyway ([#95](https://github.com/Cloneyard/cloneyard/issues/95)).
 - `cy prop set attribution off` keeps Claude Code's `Co-Authored-By` line and its link out of the commits and pull requests of clones ([#117](https://github.com/Cloneyard/cloneyard/issues/117)).
+- `cy account login <name>` logs in to an account again once its login has run out, and its clones go on at their next message ([#119](https://github.com/Cloneyard/cloneyard/issues/119)).
+- `cy clone show` names that command when a headless clone's last turn failed for its login ([#119](https://github.com/Cloneyard/cloneyard/issues/119)).
 
 ### Fixed
 
