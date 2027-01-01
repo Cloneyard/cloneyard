@@ -92,5 +92,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Many idle connections to the telemetry port no longer keep `cy` from the daemon, which closes the oldest one beyond 256 ([#93](https://github.com/Cloneyard/cloneyard/issues/93)).
 - Gradle and Maven no longer fail in a clone, where their homes are in the clones' caches ([#94](https://github.com/Cloneyard/cloneyard/issues/94)).
 - Commands no longer panic when nobody reads the rest of their output, as in `cy usage tools | head`: they end their work in silence, and a write that fails, as on a full disk, is an ordinary error ([#116](https://github.com/Cloneyard/cloneyard/issues/116)).
+- A clone asked to go on from another repo's handoff does its own repo's part instead of stopping because the code isn't there ([#115](https://github.com/Cloneyard/cloneyard/issues/115)).
 
 [Unreleased]: https://github.com/Cloneyard/cloneyard/commits/master
