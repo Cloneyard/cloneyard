@@ -411,6 +411,54 @@ class OtelReceiver:
         return [p["ctype"] for p in self._snapshot() if p["data"] is None]
 
 
+# --------------------------------------------------------------------------- fake API
+
+
+class FakeApi:
+    """The Messages API on localhost: keeps every request and answers "pong", so a test reads what the model would get."""
+
+    def __init__(self):
+        self.requests = []
+        api = self
+
+        class H(BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers.get("Content-Length") or 0)) or b"{}")
+                message = self.path.split("?")[0].endswith("/v1/messages")
+                if message:
+                    api.requests.append(body)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream" if message else "application/json")
+                self.end_headers()
+                self.wfile.write(api.pong(body.get("model")) if message else b"{}")
+
+            def log_message(self, *a):
+                pass
+
+        self.srv = ThreadingHTTPServer(("127.0.0.1", 0), H)
+        self.url = f"http://127.0.0.1:{self.srv.server_address[1]}"
+        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+
+    @staticmethod
+    def pong(model):
+        message = {"id": "msg_spike", "type": "message", "role": "assistant", "model": model, "content": [],
+                   "stop_reason": None, "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}}
+        events = [
+            {"type": "message_start", "message": message},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "pong"}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "end_turn", "stop_sequence": None},
+             "usage": {"output_tokens": 1}},
+            {"type": "message_stop"},
+        ]
+        return "".join(f"event: {e['type']}\ndata: {json.dumps(e)}\n\n" for e in events).encode()
+
+    def stop(self):
+        self.srv.shutdown()
+        self.srv.server_close()
+
+
 # --------------------------------------------------------------------------- stream-json session
 
 
@@ -2350,6 +2398,60 @@ def t_hooks_off(ctx, r):
     return r.finish()
 
 
+def t_attribution(ctx, r):
+    """What a clone's `--settings` with attribution off leave of the texts for commits and PRs, read from the requests to a fake API."""
+    off = {"attribution": {"commit": "", "pr": "", "sessionUrl": False}}
+    usual, own = ["Co-Authored-By: Claude", "Generated with [Claude Code]"], ["Spike-Commit: yes", "Spike-PR"]
+    cfg = ctx.work / "attribution-config"
+    shutil.rmtree(cfg, ignore_errors=True)
+    cfg.mkdir()
+    bare, with_own = (ctx.repo(f"attribution-{name}", config_dir=str(cfg)) for name in ("bare", "own"))
+    (with_own / ".claude").mkdir()
+    (with_own / ".claude" / "settings.json").write_text(json.dumps({"attribution": dict(zip(("commit", "pr"), own))}))
+    for repo in (bare, with_own):
+        trust_key(ctx, repo, config_dir=str(cfg))
+    api = FakeApi()
+    env = {k: v for k, v in ctx.env(config_dir=str(cfg)).items()
+           if k != "CLAUDE_CODE_OAUTH_TOKEN" and not k.startswith("ANTHROPIC_")}
+    env.update(ANTHROPIC_BASE_URL=api.url, ANTHROPIC_API_KEY="sk-ant-spike-fake",
+               CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC="1")
+
+    def asked(name, repo, settings, *session):
+        before = len(api.requests)
+        rc, out, err, _ = run([ctx.claude, "-p", PONG_PROMPT, "--model", ctx.model, *session,
+                               "--settings", json.dumps(settings)], env=env, cwd=repo, timeout=60, stdin_data="")
+        requests = api.requests[before:]
+        r.check(f"{name}: claude asks the fake API", rc == 0 and bool(requests), tail(out + err, 300))
+        return requests
+
+    def texts(name, sent):
+        found = [text for text in usual + own if text in json.dumps(sent)]
+        r.data[name] = {"texts": found}
+        return found
+
+    sid = str(uuid.uuid4())
+    try:
+        found = texts("bare", asked("bare", bare, {}, "--session-id", sid))
+        r.check("without the setting Claude Code asks for its own texts", found == usual, f"got {found}", critical=False)
+        found = texts("bare_off", asked("bare_off", bare, off))
+        r.check("off leaves none of Claude Code's", not found, f"got {found}")
+        found = texts("own", asked("own", with_own, {}))
+        r.check("without the setting a checkout's own texts hold", found == own, f"got {found}")
+        found = texts("own_off", asked("own_off", with_own, off))
+        r.check("off leaves none of a checkout's", not found, f"got {found}")
+        news = []
+        for request in asked("resumed_off", bare, off, "--resume", sid):
+            # The session keeps the texts it started with, so only what follows its last answer counts.
+            answers = [i for i, m in enumerate(request["messages"]) if m["role"] == "assistant"]
+            news += request["messages"][answers[-1] + 1 if answers else 0:]
+        found = texts("resumed_off", news)
+        r.check("a resumed session is told that attribution is off now", "attribution" in json.dumps(news) and not found,
+                f"got {found}", critical=False)
+    finally:
+        api.stop()
+    return r.finish()
+
+
 def t_telemetry(ctx, r):
     repo = ctx.repo("telemetry")
     trust_key(ctx, repo)
@@ -2668,6 +2770,9 @@ TESTS = [
     ("sandbox_claude", t_sandbox_claude, True, False, "claude -p and its hooks under Landlock and seccomp with a clone's write list"),
     ("hooks_off", t_hooks_off, True, False,
      "a checkout's disableAllHooks doesn't turn off the hooks of --settings that say false"),
+    ("attribution", t_attribution, False, False,
+     "attribution off in --settings leaves no text for commits and PRs, neither Claude Code's nor a checkout's, and "
+     "reaches a resumed session; read from the requests to a fake API on localhost"),
     ("telemetry", t_telemetry, True, False,
      "OTLP/HTTP JSON logs with a clone's exporter variables and token, the last batch before exit, request_id, "
      "tool_use_id and cost_usd_micros, the tool_use_id of PreToolUse and the reject of a denied call; "
