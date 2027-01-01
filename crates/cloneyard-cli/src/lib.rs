@@ -25,6 +25,7 @@ mod output;
 mod ping;
 mod project;
 mod property;
+mod removal;
 mod repo;
 mod review;
 mod rpc;
@@ -350,6 +351,16 @@ enum RepoCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Remove a repo whose clones are all removed from its project, with its rules, properties, decisions and scan, after asking; its own directory stays
+    Rm {
+        /// The project the repo is in
+        project: String,
+        /// The name of the repo in its project
+        repo: String,
+        /// Remove it without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Describe a git repo from its last commit and history: stack, commands, CI, code, licence, docs and agent files; nothing from the repo runs
     Scan {
         /// A path in the repo's working tree, or the URL of a repo, which is cloned into a temporary directory and removed afterwards
@@ -545,6 +556,7 @@ fn run_repo(command: RepoCommand) -> anyhow::Result<()> {
             name,
             yes,
         } => repo::add(&project, &target, directory, name, yes),
+        RepoCommand::Rm { project, repo, yes } => repo::remove(&project, &repo, yes),
         RepoCommand::Scan { target } => repo::scan(&target),
     }
 }

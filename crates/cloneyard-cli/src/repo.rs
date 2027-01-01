@@ -8,11 +8,14 @@ use anyhow::{Context as _, anyhow, bail};
 use tokio::signal::unix::{SignalKind, signal};
 
 use cloneyard_api::project::{List, Repo};
-use cloneyard_api::repo::{Add, AddError, AddParams, Scan, ScanParams, ScanResult};
+use cloneyard_api::repo::{
+    Add, AddError, AddParams, Remove, RemoveParams, Scan, ScanParams, ScanResult,
+};
 use cloneyard_daemon::paths;
 use cloneyard_daemon::work::WorkDir;
 use cloneyard_scan::text::render;
 
+use crate::removal::{self, What};
 use crate::{connection, onboarding, output, project, url};
 
 /// A scan reads every source file of a commit, which takes seconds in a large repo.
@@ -83,6 +86,18 @@ fn added(project: &str, repo: &Repo, yes: bool) -> anyhow::Result<()> {
         repo.name, repo.id
     ))?;
     onboarding::scan_and_propose(project, repo, yes)
+}
+
+/// Removes repo `name` of `project` with what belongs to it, after asking unless `yes` is given.
+pub(crate) fn remove(project: &str, name: &str, yes: bool) -> anyhow::Result<()> {
+    removal::remove(What::Repo { project, name }, yes, |dry_run| {
+        let params = RemoveParams {
+            project: project.to_owned(),
+            name: name.to_owned(),
+            dry_run,
+        };
+        connection::with_client(async |client| Ok(client.request::<Remove>(params).await?))
+    })
 }
 
 /// Scans the repo at `target`, a path or the URL of a repo to clone first, and prints the scan.
