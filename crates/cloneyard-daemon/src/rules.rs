@@ -356,7 +356,9 @@ impl Left {
             branch,
             ..
         } = &self.handoff;
-        let place = if *repo == self.repo {
+        let own = &self.repo;
+        let same_repo = repo == own;
+        let place = if same_repo {
             "this repo".to_owned()
         } else {
             format!("repo {repo}")
@@ -381,13 +383,22 @@ impl Left {
         if !winning.is_empty() {
             let _ = write!(text, "The {} above win over it. ", winning.join(" and "));
         }
-        let _ = write!(
-            text,
-            "Its changes were made in a checkout of its own that you can't reach. \
-             Yours may have them, in the same form or another, or lack them, so go by the code you find. \
-             If you are asked to go on with that work and the code it builds on is missing, \
-             say so and name its branch, `{branch}`, instead of writing it again."
-        );
+        let _ = if same_repo {
+            write!(
+                text,
+                "Its changes were made in a checkout of its own that you can't reach. \
+                 Yours may have them, in the same form or another, or lack them, so go by the code you find. \
+                 If you are asked to go on with that work and the code it builds on is missing, \
+                 say so and name its branch, `{branch}`, instead of writing it again."
+            )
+        } else {
+            write!(
+                text,
+                "You are in repo {own} and can't reach the code of repo {repo}, \
+                 so build on the names and formats given here. \
+                 If you are asked to go on with that work, do the part that belongs in {own}."
+            )
+        };
         let mut items = lists.iter().flat_map(|list| list.items);
         if items.any(|item| item.from.is_some()) {
             text.push_str(
@@ -823,6 +834,31 @@ mod tests {
     }
 
     #[test]
+    fn a_handoff_from_another_repo_has_the_clone_do_the_part_of_its_own_repo() {
+        let section = left_for("api").section(RULES, 1_000);
+
+        assert_eq!(
+            section,
+            "# Handoff\n\
+             \n\
+             This is what clone CT-0002 left in repo web when its session ended on 2026-11-05. \
+             It is background, not a task: start on none of it unless you are asked to. \
+             The rules above win over it. \
+             You are in repo api and can't reach the code of repo web, \
+             so build on the names and formats given here. \
+             If you are asked to go on with that work, do the part that belongs in api.\n\
+             \n\
+             ## Done\n\
+             \n\
+             - Added the export.\n\
+             \n\
+             ## Next steps\n\
+             \n\
+             - Make JSON the default.\n"
+        );
+    }
+
+    #[test]
     fn the_handoff_says_when_its_clone_may_still_work_when_it_comes_from_another_repo_and_whose_its_items_are()
      {
         let mut left = left_for("api");
@@ -838,13 +874,13 @@ mod tests {
                  This is what clone CT-0002 had in repo web when its session was compacted on 2026-11-05, \
                  and it may still be at work. \
                  It is background, not a task: start on none of it unless you are asked to. \
-                 Its changes were made"
+                 You are in repo api "
             ),
             "{section}"
         );
         assert!(
             section.contains(
-                "instead of writing it again. \
+                "do the part that belongs in api. \
                  An item with a handle after it was left by that clone, on its own branch.\n\
                  \n\
                  ## Done\n"
