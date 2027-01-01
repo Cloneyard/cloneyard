@@ -6,7 +6,7 @@ use std::os::unix::fs::{DirBuilderExt as _, OpenOptionsExt as _};
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use cloneyard_api::clone::Clone;
+use cloneyard_api::clone::{Clone, Handle};
 use cloneyard_api::handoff::{Handoff, Item, State};
 use cloneyard_api::layer::LayerKind;
 use cloneyard_api::project::Repo;
@@ -328,6 +328,7 @@ impl Left {
             ("Open questions", open_questions),
         ]
         .map(|(heading, items)| List {
+            left: self,
             heading,
             items,
             left_out: 0,
@@ -354,8 +355,11 @@ impl Left {
             handle,
             repo,
             branch,
+            ..
         } = &self.handoff;
-        let place = if *repo == self.repo {
+        let own = &self.repo;
+        let same_repo = repo == own;
+        let place = if same_repo {
             "this repo".to_owned()
         } else {
             format!("repo {repo}")
@@ -380,17 +384,42 @@ impl Left {
         if !winning.is_empty() {
             let _ = write!(text, "The {} above win over it. ", winning.join(" and "));
         }
-        let _ = write!(
-            text,
-            "Its changes were made in a checkout of its own that you can't reach. \
-             Yours may have them, in the same form or another, or lack them, so go by the code you find. \
-             If you are asked to go on with that work and the code it builds on is missing, \
-             say so and name its branch, `{branch}`, instead of writing it again."
-        );
-        let mut items = lists.iter().flat_map(|list| list.items);
-        if items.any(|item| item.from.is_some()) {
+        let _ = if same_repo {
+            write!(
+                text,
+                "Its changes were made in a checkout of its own that you can't reach. \
+                 Yours may have them, in the same form or another, or lack them, so go by the code you find. \
+                 If you are asked to go on with that work and the code it builds on is missing, \
+                 say so and name its branch, `{branch}`, instead of writing it again."
+            )
+        } else {
+            write!(
+                text,
+                "You are in repo {own} and can't reach the code of repo {repo}, \
+                 so build on the names and formats given here. \
+                 If you are asked to go on with that work, do the part that belongs in {own}."
+            )
+        };
+        let items = lists.iter().flat_map(|list| list.items);
+        let others: Vec<Handle> = items.filter_map(|item| item.from).collect();
+        if !others.is_empty() {
             text.push_str(
                 " An item with a handle after it was left by that clone, on its own branch.",
+            );
+        }
+        let elsewhere = |other: &Handle| self.elsewhere(*other).is_some();
+        if same_repo && others.iter().any(elsewhere) {
+            let _ = write!(
+                text,
+                " You are in repo {own} and can't reach the code of the repo that an item names, \
+                 so build on the names and formats given here. \
+                 If you are asked to go on with such an item, do the part that belongs in {own}."
+            );
+        }
+        if !same_repo && !others.iter().all(elsewhere) {
+            text.push_str(
+                " If the code it builds on is missing, \
+                 say so and name that branch instead of writing it again.",
             );
         }
         text.push('\n');
@@ -399,10 +428,17 @@ impl Left {
         }
         text
     }
+
+    /// The repo of clone `other`, when it isn't the one this handoff is for.
+    fn elsewhere(&self, other: Handle) -> Option<&str> {
+        let repo = self.handoff.repos.get(&other)?;
+        (*repo != self.repo).then_some(repo)
+    }
 }
 
 /// A list of the handoff in the briefing, without the oldest items that it had no room for.
 struct List<'a> {
+    left: &'a Left,
     heading: &'static str,
     items: &'a [Item],
     left_out: usize,
@@ -420,8 +456,9 @@ impl fmt::Display for List<'_> {
             left_out => writeln!(f, "- {left_out} older items left out")?,
         }
         for Item { text, from } in self.items {
-            match from {
-                Some(handle) => writeln!(f, "- {text} ({handle})")?,
+            match from.map(|from| (from, self.left.elsewhere(from))) {
+                Some((handle, Some(repo))) => writeln!(f, "- {text} ({handle} in {repo})")?,
+                Some((handle, None)) => writeln!(f, "- {text} ({handle})")?,
                 None => writeln!(f, "- {text}")?,
             }
         }
@@ -532,6 +569,7 @@ pub(crate) fn tokens(text: &str) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeMap;
     use std::fs;
     use std::os::unix::fs::PermissionsExt as _;
     use std::path::PathBuf;
@@ -756,7 +794,7 @@ mod tests {
         assert_eq!(briefing.scan, 48);
     }
 
-    /// The handoff that clone CT-0002 of repo `web` left on 2026-11-05, for a clone of repo `repo`.
+    /// The handoff that clone CT-0002 of repo `web` left on 2026-11-05, after CT-0001 in the same repo, for a clone of repo `repo`.
     fn left_for(repo: &str) -> Left {
         Left {
             repo: repo.to_owned(),
@@ -777,6 +815,7 @@ mod tests {
                 handle: Handle::new(2),
                 repo: "web".to_owned(),
                 branch: "cloneyard/ct-0002".to_owned(),
+                repos: BTreeMap::from([(Handle::new(1), "web".to_owned())]),
             },
         }
     }
@@ -820,6 +859,31 @@ mod tests {
     }
 
     #[test]
+    fn a_handoff_from_another_repo_has_the_clone_do_the_part_of_its_own_repo() {
+        let section = left_for("api").section(RULES, 1_000);
+
+        assert_eq!(
+            section,
+            "# Handoff\n\
+             \n\
+             This is what clone CT-0002 left in repo web when its session ended on 2026-11-05. \
+             It is background, not a task: start on none of it unless you are asked to. \
+             The rules above win over it. \
+             You are in repo api and can't reach the code of repo web, \
+             so build on the names and formats given here. \
+             If you are asked to go on with that work, do the part that belongs in api.\n\
+             \n\
+             ## Done\n\
+             \n\
+             - Added the export.\n\
+             \n\
+             ## Next steps\n\
+             \n\
+             - Make JSON the default.\n"
+        );
+    }
+
+    #[test]
     fn the_handoff_says_when_its_clone_may_still_work_when_it_comes_from_another_repo_and_whose_its_items_are()
      {
         let mut left = left_for("api");
@@ -835,13 +899,13 @@ mod tests {
                  This is what clone CT-0002 had in repo web when its session was compacted on 2026-11-05, \
                  and it may still be at work. \
                  It is background, not a task: start on none of it unless you are asked to. \
-                 Its changes were made"
+                 You are in repo api "
             ),
             "{section}"
         );
         assert!(
             section.contains(
-                "instead of writing it again. \
+                "do the part that belongs in api. \
                  An item with a handle after it was left by that clone, on its own branch.\n\
                  \n\
                  ## Done\n"
@@ -854,9 +918,56 @@ mod tests {
                  \n\
                  ## Open questions\n\
                  \n\
-                 - Do the amounts stay strings? (CT-0001)\n"
+                 - Do the amounts stay strings? (CT-0001 in web)\n"
             ),
             "{section}"
+        );
+    }
+
+    /// What the handoff of CT-0002 in `web` says of an item that CT-0001 left in repo `of`, to a clone of repo `repo`, and that item.
+    fn said_of_an_item(repo: &str, of: &str) -> (String, String) {
+        let mut left = left_for(repo);
+        left.handoff.repos = BTreeMap::from([(Handle::new(1), of.to_owned())]);
+        left.handoff.handoff.next_steps = vec![item("Show the total.", Some(1))];
+        let section = left.section(NOTHING, 1_000);
+        let (_, said) = section
+            .split_once(
+                " An item with a handle after it was left by that clone, on its own branch.",
+            )
+            .unwrap();
+        let (said, items) = said.split_once("\n\n## Done\n").unwrap();
+        let (_, item) = items.split_once("## Next steps\n\n").unwrap();
+        (said.to_owned(), item.to_owned())
+    }
+
+    #[test]
+    fn an_item_left_in_another_repo_names_it_and_has_the_clone_do_the_part_of_its_own_repo() {
+        assert_eq!(
+            said_of_an_item("web", "api"),
+            (
+                " You are in repo web and can't reach the code of the repo that an item names, \
+                 so build on the names and formats given here. \
+                 If you are asked to go on with such an item, do the part that belongs in web."
+                    .to_owned(),
+                "- Show the total. (CT-0001 in api)\n".to_owned()
+            )
+        );
+        assert_eq!(
+            said_of_an_item("web", "web"),
+            (String::new(), "- Show the total. (CT-0001)\n".to_owned())
+        );
+    }
+
+    #[test]
+    fn an_item_that_comes_back_to_its_own_repo_is_not_written_again_when_its_code_is_missing() {
+        assert_eq!(
+            said_of_an_item("api", "api"),
+            (
+                " If the code it builds on is missing, \
+                 say so and name that branch instead of writing it again."
+                    .to_owned(),
+                "- Show the total. (CT-0001)\n".to_owned()
+            )
         );
     }
 

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::Context as _;
 use cloneyard_api::clone::{Handle, Usage};
 use cloneyard_api::handoff::{Handoff, Item, State};
@@ -50,6 +52,8 @@ pub struct LeftHandoff {
     pub repo: String,
     /// The clone's branch.
     pub branch: String,
+    /// The name of the repo of each other clone that an item names.
+    pub repos: BTreeMap<Handle, String>,
 }
 
 /// Whose handoffs to look through.
@@ -311,14 +315,19 @@ fn last(
         next_steps,
         open_questions,
     } = lists_of(&lists)?;
-    let items = |items: Vec<HandoffItem>| -> anyhow::Result<Vec<Item>> {
+    let mut repos = BTreeMap::new();
+    let mut items = |items: Vec<HandoffItem>| -> anyhow::Result<Vec<Item>> {
         items
             .into_iter()
             .map(|HandoffItem { text, clone }| {
-                let from = (clone != owner).then(|| handle(connection, clone));
+                if clone == owner {
+                    return Ok(Item { text, from: None });
+                }
+                let (handle, repo) = handle_and_repo(connection, clone)?;
+                repos.insert(handle, repo);
                 Ok(Item {
                     text,
-                    from: from.transpose()?,
+                    from: Some(handle),
                 })
             })
             .collect()
@@ -343,17 +352,19 @@ fn last(
         handle: Handle::new(owner_handle),
         repo,
         branch,
+        repos,
     }))
 }
 
-fn handle(connection: &Connection, clone: Ulid) -> anyhow::Result<Handle> {
+fn handle_and_repo(connection: &Connection, clone: Ulid) -> anyhow::Result<(Handle, String)> {
     connection
         .query_row(
-            "SELECT handle FROM clone WHERE id = ?1",
+            "SELECT clone.handle, repo.name FROM clone JOIN repo ON repo.id = clone.repo_id \
+             WHERE clone.id = ?1",
             [clone.to_string()],
-            |row| row.get(0).map(Handle::new),
+            |row| Ok((Handle::new(row.get(0)?), row.get(1)?)),
         )
-        .with_context(|| format!("cannot read the handle of clone {clone}"))
+        .with_context(|| format!("cannot read the handle and the repo of clone {clone}"))
 }
 
 fn state_of(text: &str) -> anyhow::Result<State> {
@@ -378,6 +389,7 @@ fn list<T: DeserializeOwned>(json: &str) -> anyhow::Result<Vec<T>> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::BTreeMap;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicI64, Ordering};
 
@@ -706,6 +718,7 @@ pub(crate) mod tests {
                 handle: clone.handle,
                 repo: "app".to_owned(),
                 branch: clone.branch,
+                repos: BTreeMap::new(),
             }
         );
         assert_eq!(last_written.unwrap().handoff.at, 1);
@@ -809,19 +822,35 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn an_item_of_the_last_handoff_that_another_clone_left_has_its_handle() {
+    async fn an_item_of_the_last_handoff_that_another_clone_left_has_its_handle_and_the_repo_of_that_clone()
+     {
         let dir = TempDir::new().unwrap();
         let store = open(&dir).await;
         let fixture = fixture(&store).await;
+        let web = store
+            .add_repo(fixture.node, "app", new_repo("/code/web"))
+            .await
+            .unwrap()
+            .unwrap();
+        let in_web = NewClone {
+            repo_id: web.id,
+            ..new_clone(&fixture, "in web")
+        };
+        let in_web = add_new(&store, &fixture, in_web).await;
         let first = add(&store, &fixture, "first").await;
         let second = add(&store, &fixture, "second").await;
         record(&store, &second, "PreCompact", 1).await;
         let due = store.due_handoff(fixture.node).await.unwrap().unwrap();
-        let mut lists = lists(&first, "Add the tests.");
-        lists.next_steps.push(HandoffItem {
-            text: "Describe the export.".to_owned(),
-            clone: second.id,
-        });
+        let mut lists = lists(&in_web, "Show the total.");
+        for (text, clone) in [
+            ("Add the tests.", &first),
+            ("Describe the export.", &second),
+        ] {
+            lists.next_steps.push(HandoffItem {
+                text: text.to_owned(),
+                clone: clone.id,
+            });
+        }
 
         store
             .end_handoff(due.id, written(&lists), USED)
@@ -829,23 +858,30 @@ pub(crate) mod tests {
             .unwrap();
 
         let of = HandoffsOf::Clone(second.id);
-        let last = store.last_handoff(of, &ANY).await.unwrap().unwrap().handoff;
+        let left = store.last_handoff(of, &ANY).await.unwrap().unwrap();
+        let last = left.handoff;
         assert_eq!(
             (last.compacted, last.state, last.cost_usd_micros, last.done),
             (true, State::Written, Some(1_412), lists.done)
         );
+        let steps = [
+            ("Show the total.", Some(in_web.handle)),
+            ("Add the tests.", Some(first.handle)),
+            ("Describe the export.", None),
+        ];
         assert_eq!(
             last.next_steps,
-            [
-                Item {
-                    text: "Add the tests.".to_owned(),
-                    from: Some(first.handle),
-                },
-                Item {
-                    text: "Describe the export.".to_owned(),
-                    from: None,
-                },
-            ]
+            steps.map(|(text, from)| Item {
+                text: text.to_owned(),
+                from,
+            })
+        );
+        assert_eq!(
+            left.repos,
+            BTreeMap::from([
+                (in_web.handle, "web".to_owned()),
+                (first.handle, "app".to_owned()),
+            ])
         );
     }
 

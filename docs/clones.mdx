@@ -187,6 +187,8 @@ The next clone's checkout has the earlier work only once that is on the branch i
 cy clone run --project app --repo web --from CT-0001 "Show the new totals"
 ```
 
+A clone in another repo can't reach the first one's code. It is told to build on the names and formats in the handoff and, when you ask it to go on, to do its own repo's part.
+
 A clone that has none yet is refused:
 
 ```text frame="terminal" title="cy clone run --project app --from CT-0004"

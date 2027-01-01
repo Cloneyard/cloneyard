@@ -2744,7 +2744,8 @@ fn clone_run_from_a_clone_starts_from_its_handoff_in_another_repo_of_the_project
     );
     let briefing = fs::read_to_string(briefing_of(&node, "CT-0003")).unwrap();
     assert!(
-        briefing.contains("This is what clone CT-0001 left in repo app when its session ended"),
+        briefing.contains("This is what clone CT-0001 left in repo app when its session ended")
+            && briefing.contains("You are in repo web and can't reach the code of repo app, "),
         "{briefing}"
     );
 }
