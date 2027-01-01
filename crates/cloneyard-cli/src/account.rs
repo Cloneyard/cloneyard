@@ -5,6 +5,9 @@ use std::path::Path;
 use anyhow::{Context as _, anyhow, bail};
 use cloneyard_api::account::{Account, Add, AddError, AddParams, List, Provider};
 use cloneyard_daemon::paths;
+use cloneyard_daemon::work::WorkDir;
+use cloneyard_provider_claude::login;
+use cloneyard_scan::text::plain;
 
 use crate::{claude, connection, output};
 
@@ -66,6 +69,49 @@ fn log_in_and_add(name: &str, dir: &Path, dir_name: String) -> anyhow::Result<Ac
         dir: dir_name,
     };
     connection::with_client(async |client| Ok(client.request::<Add>(params).await?))
+}
+
+/// Logs in to Claude Code in a working directory and gives account `name` that login, which has to be of the same Claude account; the directory of the account keeps everything else, and on a failure its old login too.
+pub(crate) fn login(name: &str) -> anyhow::Result<()> {
+    let accounts =
+        connection::with_client(async |client| Ok(client.request::<List>(()).await?))?.accounts;
+    let Some(account) = accounts.into_iter().find(|account| account.name == name) else {
+        bail!("no account {name}");
+    };
+    let dir = account
+        .dir
+        .with_context(|| format!("account {name} has no directory on this node"))?;
+    let dir = Path::new(&dir);
+    let Some(known) = login::identity(dir)? else {
+        bail!(
+            "cannot tell which Claude account {name} was logged in to: {} names none",
+            dir.join(".claude.json").display()
+        );
+    };
+    output::line(format_args!("log in as {}", plain(&known.to_string())))?;
+    let new = WorkDir::create(&paths::data_dir()?, "login-")?;
+    let renewed = log_in_again(name, &known, new.path(), dir);
+    let removed = new.close();
+    renewed?;
+    output::line(format_args!("account {name} has a new login"))?;
+    removed
+}
+
+fn log_in_again(name: &str, known: &login::Identity, new: &Path, dir: &Path) -> anyhow::Result<()> {
+    if !claude::log_in(new)? {
+        bail!("claude auth login did not log in, so account {name} keeps its old login");
+    }
+    match login::identity(new)? {
+        Some(identity) if identity.is(known) => login::give(new, dir),
+        Some(identity) => bail!(
+            "that is the login of {}, so account {name} keeps its old one, of {}",
+            plain(&identity.to_string()),
+            plain(&known.to_string())
+        ),
+        None => bail!(
+            "claude auth login did not say whose login it is, so account {name} keeps its old one"
+        ),
+    }
 }
 
 fn discard(home: &Path, error: anyhow::Error) -> anyhow::Error {

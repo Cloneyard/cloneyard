@@ -167,6 +167,11 @@ enum AccountCommand {
         /// The name of the account, which also names its directory
         name: String,
     },
+    /// Log in to the same Claude account again, once its login has run out; its clones and their sessions stay
+    Login {
+        /// The name of the account
+        name: String,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -398,6 +403,9 @@ pub fn run() -> ExitCode {
         Command::Account {
             command: AccountCommand::Add { name },
         } => account::add(&name),
+        Command::Account {
+            command: AccountCommand::Login { name },
+        } => account::login(&name),
         Command::Accounts => account::list(),
         Command::Attach { handle } => attach::run(handle),
         Command::Clone { command } => return run_clone(command),
