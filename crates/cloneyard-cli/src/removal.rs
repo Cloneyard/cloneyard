@@ -11,12 +11,14 @@ use crate::output::{self, grouped, prompt};
 /// What is removed.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum What<'a> {
+    Project(&'a str),
     Repo { project: &'a str, name: &'a str },
 }
 
 impl fmt::Display for What<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::Project(name) => write!(f, "project {name}"),
             Self::Repo { project, name } => write!(f, "repo {name} of project {project}"),
         }
     }
@@ -57,7 +59,7 @@ fn agreed(input: &mut impl BufRead, output: &mut impl Write) -> io::Result<bool>
 /// What goes, a line for its names and one for what belongs to it, when there is any.
 fn lines(what: What<'_>, going: &Removed) -> Vec<String> {
     let Removed {
-        repos: _,
+        repos,
         rules,
         properties,
         decisions,
@@ -78,7 +80,12 @@ fn lines(what: What<'_>, going: &Removed) -> Vec<String> {
             _ => belongings.push(format!("{} {many}", grouped(count))),
         }
     }
-    let mut lines = vec![what.to_string()];
+    let with = match (what, repos.as_slice()) {
+        (What::Repo { .. }, _) | (What::Project(_), []) => String::new(),
+        (What::Project(_), [repo]) => format!(" with repo {repo}"),
+        (What::Project(_), repos) => format!(" with repos {}", repos.join(", ")),
+    };
+    let mut lines = vec![format!("{what}{with}")];
     if !belongings.is_empty() {
         lines.push(format!("goes for good: {}", belongings.join(", ")));
     }
@@ -126,6 +133,21 @@ mod tests {
             lines(WEB, &going(false, [0, 0, 0])),
             ["repo web of project shop"]
         );
+    }
+
+    #[test]
+    fn a_project_names_the_repos_that_go_with_it() {
+        let first = |repos: &[&str]| {
+            let going = Removed {
+                repos: repos.iter().map(|repo| (*repo).to_owned()).collect(),
+                ..going(true, [0, 0, 0])
+            };
+            lines(What::Project("shop"), &going).swap_remove(0)
+        };
+
+        assert_eq!(first(&["api", "web"]), "project shop with repos api, web");
+        assert_eq!(first(&["api"]), "project shop with repo api");
+        assert_eq!(first(&[]), "project shop");
     }
 
     #[test]

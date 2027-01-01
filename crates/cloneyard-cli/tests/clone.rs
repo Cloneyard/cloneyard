@@ -2649,7 +2649,7 @@ fn a_removed_clone_leaves_its_usage_and_its_handoff_and_no_other_command_knows_i
 }
 
 #[test]
-fn a_repo_goes_only_after_its_clones_and_its_usage_stays_also_once_it_is_added_again() {
+fn a_repo_and_a_project_go_only_after_their_clones_and_their_usage_stays_also_once_they_are_back() {
     let (node, repo, _daemon) = node_with_project_and_account();
     fake_headless(
         &node,
@@ -2664,10 +2664,12 @@ fn a_repo_goes_only_after_its_clones_and_its_usage_stays_also_once_it_is_added_a
         stdout_of_success(&usage.unwrap())
     };
     let remove = || {
-        node.cy("repo")
-            .args(["rm", "app", "app", "--yes"])
-            .output()
-            .unwrap()
+        let args = ["rm", "app", "app", "--yes"];
+        node.cy("repo").args(args).output().unwrap()
+    };
+    let remove_project = || {
+        let args = ["rm", "app", "--yes"];
+        node.cy("project").args(args).output().unwrap()
     };
     stdout_of_success(&run(&node, "Say pong"));
     let running = remove();
@@ -2675,6 +2677,7 @@ fn a_repo_goes_only_after_its_clones_and_its_usage_stays_also_once_it_is_added_a
     handoff_of(&node, "CT-0001");
     let before = usage();
     let ended = remove();
+    let project = remove_project();
     stdout_of_success(&rm(&node, &["CT-0001"]));
 
     let removed = remove();
@@ -2686,6 +2689,11 @@ fn a_repo_goes_only_after_its_clones_and_its_usage_stays_also_once_it_is_added_a
              remove them first with cy clone rm CT-0001\n"
         );
     }
+    assert_eq!(
+        stderr_of_failure(&project),
+        "error: project app still has clones; \
+         remove them first with cy clone rm CT-0001\n"
+    );
     assert_eq!(
         stdout_of_success(&removed),
         "removed repo app of project app\n"
@@ -2702,6 +2710,19 @@ fn a_repo_goes_only_after_its_clones_and_its_usage_stays_also_once_it_is_added_a
     let again = run(&node, "Go on");
     assert_eq!(stdout_of_success(&again), "CT-0002\n");
     assert_eq!(String::from_utf8(again.stderr).unwrap(), "");
+    stop_when_idle(&node, "CT-0002");
+    handoff_of(&node, "CT-0002");
+    stdout_of_success(&rm(&node, &["CT-0002"]));
+    let both = usage();
+    assert_eq!(
+        stdout_of_success(&remove_project()),
+        "removed project app\n"
+    );
+    assert_eq!(usage(), both);
+    stdout_of_success(&project_add(&node, &repo));
+    assert_eq!(usage(), both);
+    let from = run_in(&node, "app", "app", Some("CT-0002"));
+    assert_eq!(stderr_of_failure(&from), "error: no clone CT-0002\n");
 }
 
 #[test]

@@ -294,6 +294,14 @@ enum ProjectCommand {
         #[arg(long, short)]
         yes: bool,
     },
+    /// Remove a project whose clones are all removed, with its repos and their rules, properties, decisions and scans, after asking; the repos' own directories stay
+    Rm {
+        /// The name of the project
+        project: String,
+        /// Remove it without asking
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -544,6 +552,7 @@ fn run_project(command: ProjectCommand) -> anyhow::Result<()> {
             name,
             yes,
         } => project::add(&project, directory, name, yes),
+        ProjectCommand::Rm { project, yes } => project::remove(&project, yes),
     }
 }
 

@@ -2,8 +2,9 @@ use std::os::unix::ffi::OsStrExt as _;
 use std::path::{self, Path, PathBuf};
 
 use anyhow::{Context as _, anyhow, bail};
-use cloneyard_api::project::{Add, AddError, AddParams, List, Project};
+use cloneyard_api::project::{Add, AddError, AddParams, List, Project, Remove, RemoveParams};
 
+use crate::removal::{self, What};
 use crate::{connection, onboarding, output, url};
 
 /// Adds the project `argument` names, or the one of the repo at `argument` when it is a path: `.`, `..` or anything with a `/`, or when it is a URL, which is cloned into `directory` first; the repo is then scanned for the properties it proposes, all of them taken with `yes`.
@@ -105,6 +106,17 @@ fn utf_8(path: &Path) -> anyhow::Result<String> {
         .to_str()
         .with_context(|| format!("{} is not valid UTF-8", path.display()))?
         .to_owned())
+}
+
+/// Removes project `name` with its repos and what belongs to them, after asking unless `yes` is given.
+pub(crate) fn remove(name: &str, yes: bool) -> anyhow::Result<()> {
+    removal::remove(What::Project(name), yes, |dry_run| {
+        let params = RemoveParams {
+            name: name.to_owned(),
+            dry_run,
+        };
+        connection::with_client(async |client| Ok(client.request::<Remove>(params).await?))
+    })
 }
 
 pub(crate) fn list() -> anyhow::Result<()> {

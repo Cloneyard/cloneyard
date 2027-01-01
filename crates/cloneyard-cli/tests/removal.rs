@@ -128,3 +128,64 @@ fn a_repo_whose_directory_is_gone_is_removed_as_any_other() {
 
     assert_eq!(removed, "removed repo crm-backend of project crm\n");
 }
+
+#[test]
+fn project_rm_asks_and_takes_the_repos_along_and_their_names_and_paths_are_free_again() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    let (backend, frontend) = add_crm(&node);
+    settle(&node, None);
+    settle(&node, Some("crm-backend"));
+    let projects = ok(&node, &["projects"]);
+    let rm = ["project", "rm", "crm"];
+    let told = "project crm with repos crm-backend, crm-frontend\n\
+                goes for good: 2 properties, 2 decisions, 2 scans\n";
+
+    let no = stdout_of_success(&typing(&node, &rm, b"no\n"));
+    let without_a_terminal = cy(&node, &rm);
+    let kept = ok(&node, &["projects"]);
+    let yes = stdout_of_success(&typing(&node, &rm, b"y\n"));
+
+    assert_eq!(no, format!("{told}{QUESTION}kept project crm\n"));
+    assert_eq!(
+        (
+            String::from_utf8_lossy(&without_a_terminal.stdout).as_ref(),
+            stderr_of_failure(&without_a_terminal).as_str()
+        ),
+        (
+            told,
+            "error: only a terminal or --yes removes project crm\n"
+        )
+    );
+    assert_eq!(kept, projects);
+    assert_eq!(yes, format!("{told}{QUESTION}removed project crm\n"));
+    assert_eq!(ok(&node, &["projects"]), "");
+    assert_eq!(
+        stderr_of_failure(&cy(&node, &rm)),
+        "error: no project crm\n"
+    );
+    assert!(backend.exists() && frontend.exists());
+    ok(&node, &["project", "add", "crm"]);
+    for repo in [&backend, &frontend] {
+        ok(&node, &["repo", "add", "crm", repo.to_str().unwrap()]);
+    }
+    assert_eq!(ok(&node, &["projects"]), projects);
+    assert_eq!(
+        ok(&node, &[&rm[..], &["--yes"]].concat()),
+        "removed project crm\n"
+    );
+}
+
+#[test]
+fn a_project_without_a_repo_goes_with_nothing_more_to_tell() {
+    let node = Node::new();
+    let _daemon = node.start_daemon();
+    ok(&node, &["project", "add", "crm"]);
+
+    let removed = typing(&node, &["project", "rm", "crm"], b"y\n");
+
+    assert_eq!(
+        stdout_of_success(&removed),
+        format!("project crm\n{QUESTION}removed project crm\n")
+    );
+}
