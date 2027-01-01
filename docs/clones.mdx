@@ -97,6 +97,30 @@ A turn that fails leaves the clone `error` with the reason, such as `max_turns: 
 A message sent to an interactive clone while one of Claude Code's dialogs is up, or while you type in an attached terminal, lands where the cursor is.
 </Aside>
 
+## A login that ran out
+
+The login of an account runs out after a few weeks, and then every turn on it fails. `cy clone show` names the command that logs in again:
+
+```text frame="terminal" title="cy clone show CT-0001"
+state     error
+reason    api_error: Failed to authenticate: OAuth session expired and could not be refreshed; cy account login personal logs in again
+```
+
+```bash
+cy account login personal
+```
+
+```text frame="terminal" title="cy account login personal"
+log in as you@example.com (Acme)
+account personal has a new login
+```
+
+Between these lines, `claude auth login` opens your browser to sign in. Running clones take the new login at their next turn, so one in `error` goes on with `cy clone send CT-0001 "Go on"`.
+
+- The account keeps its clones, their sessions and its settings, as only the login is replaced.
+- A cancelled or failed login leaves the old one in place, and so does the login of another Claude account or organization, which is refused.
+- After `/logout` in an interactive clone, nothing says which Claude account it was, so a new login is refused too.
+
 ## Stopping
 
 `cy clone stop CT-0001` ends a clone for good and prints `stopped CT-0001`. Its processes get SIGTERM, and SIGKILL 5 s later. A stopped clone refuses a message:
