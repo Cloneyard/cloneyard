@@ -1,6 +1,8 @@
 use cloneyard_api::MethodError;
 use cloneyard_api::clone::Handle;
-use cloneyard_api::repo::{AddError, CommandKind, RemoveError, RepoCommand, ScanError, normalize};
+use cloneyard_api::repo::{
+    AddError, CommandKind, RemoveError, RemoveParams, RepoCommand, ScanError, normalize,
+};
 use serde_json::{Value, json};
 
 fn errors() -> [AddError; 6] {
@@ -272,4 +274,13 @@ fn a_refused_removal_of_a_repo_has_its_own_code_and_names_the_clones_to_remove()
              remove them first with cy clone rm CT-0001",
         ]
     );
+}
+
+#[test]
+fn a_removal_of_a_repo_is_no_dry_run_unless_it_says_so() {
+    let params = json!({"project": "shop", "name": "web"});
+
+    let params: RemoveParams = serde_json::from_value(params).unwrap();
+
+    assert!(!params.dry_run);
 }

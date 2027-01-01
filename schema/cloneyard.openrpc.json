@@ -329,6 +329,107 @@
       "paramStructure": "by-name"
     },
     {
+      "name": "repo.remove",
+      "summary": "Removes a repo whose clones are all removed from its project, and returns what goes with it",
+      "description": "Its rules, properties, decisions and scan go, and its name, path and remote are free again. The repo's own directory isn't touched, and what its clones used still counts.",
+      "params": [
+        {
+          "name": "dry_run",
+          "schema": {
+            "description": "Whether to only return what would go and keep it all.",
+            "type": "boolean",
+            "default": false
+          }
+        },
+        {
+          "name": "name",
+          "required": true,
+          "schema": {
+            "description": "The name of the repo in its project.",
+            "type": "string"
+          }
+        },
+        {
+          "name": "project",
+          "required": true,
+          "schema": {
+            "description": "The name of the project the repo is in.",
+            "type": "string"
+          }
+        }
+      ],
+      "result": {
+        "name": "Removed",
+        "schema": {
+          "$ref": "#/components/schemas/Removed"
+        }
+      },
+      "errors": [
+        {
+          "code": 1400,
+          "message": "No such project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1407,
+          "message": "No such repo in the project",
+          "data": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name"
+            ]
+          }
+        },
+        {
+          "code": 1408,
+          "message": "Repo still has clones",
+          "data": {
+            "type": "object",
+            "properties": {
+              "clones": {
+                "description": "Sorted.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/Handle"
+                }
+              },
+              "name": {
+                "type": "string"
+              },
+              "project": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "project",
+              "name",
+              "clones"
+            ]
+          }
+        }
+      ],
+      "paramStructure": "by-name"
+    },
+    {
       "name": "repo.scan",
       "summary": "Scans the git repo at a path and keeps the result",
       "description": "Reads the repo's last commit and its history through git, without running anything from the repo or reading its working tree. The scan is kept under the repo's remote, or with the repo when it is in a project and has none, and replaces the one kept before.",
@@ -4043,6 +4144,46 @@
             "type": "string"
           }
         ]
+      },
+      "Removed": {
+        "description": "What goes with a removed project or repo.",
+        "properties": {
+          "decisions": {
+            "description": "The decisions of any status.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "properties": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "repos": {
+            "description": "The names of the repos that go, sorted.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "rules": {
+            "description": "Whether the project, when it goes, or one of those repos has rules.",
+            "type": "boolean"
+          },
+          "scans": {
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "repos",
+          "rules",
+          "properties",
+          "decisions",
+          "scans"
+        ],
+        "type": "object"
       },
       "Repo": {
         "properties": {

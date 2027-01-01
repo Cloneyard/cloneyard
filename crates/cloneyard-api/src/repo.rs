@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::clone::Handle;
-use crate::project::{Repo, still_has_clones};
+use crate::project::{Removed, Repo, still_has_clones};
 use crate::{ErrorCode, Method, MethodError};
 
 pub struct Add;
@@ -95,6 +95,32 @@ const NOT_IN_WORK_TREE: ErrorCode = ErrorCode {
     code: 1402,
     message: "Path is not in a git working tree",
 };
+
+pub struct Remove;
+
+impl Method for Remove {
+    const NAME: &'static str = "repo.remove";
+    const SUMMARY: Option<&'static str> = Some(
+        "Removes a repo whose clones are all removed from its project, and returns what goes with it",
+    );
+    const DESCRIPTION: Option<&'static str> = Some(
+        "Its rules, properties, decisions and scan go, and its name, path and remote are free again. The repo's own directory isn't touched, and what its clones used still counts.",
+    );
+    type Params = RemoveParams;
+    type Result = Removed;
+    type Error = RemoveError;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RemoveParams {
+    /// The name of the project the repo is in.
+    pub project: String,
+    /// The name of the repo in its project.
+    pub name: String,
+    /// Whether to only return what would go and keep it all.
+    #[serde(default)]
+    pub dry_run: bool,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
 pub enum RemoveError {

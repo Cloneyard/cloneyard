@@ -55,6 +55,7 @@ fn lists_every_method_and_which_of_them_take_params() {
             "project.add",
             "project.list",
             "repo.add",
+            "repo.remove",
             "repo.scan",
             "rules.show",
             "rules.set",
@@ -94,6 +95,7 @@ fn lists_every_method_and_which_of_them_take_params() {
         [
             "project.add",
             "repo.add",
+            "repo.remove",
             "repo.scan",
             "rules.show",
             "rules.set",
@@ -814,6 +816,7 @@ fn results_refer_to_shared_schemas_in_components() {
             "PropertyValue",
             "Proposals",
             "Provider",
+            "Removed",
             "Repo",
             "RepoCommand",
             "RepoScanResult",

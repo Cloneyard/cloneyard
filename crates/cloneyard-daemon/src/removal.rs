@@ -1,4 +1,4 @@
-//! Removing a clone: whether it has work that is nowhere else, and deleting its files.
+//! Removing a clone: whether it has work that is nowhere else, and deleting its files; and deleting those of removed projects and repos.
 
 use std::env;
 use std::ffi::{CStr, CString};
@@ -14,7 +14,7 @@ use anyhow::{Context as _, bail};
 use cloneyard_api::clone::{Clone, RemoveError, RemoveParams};
 use cloneyard_sandbox::Policy;
 use cloneyard_scan::text::plain;
-use cloneyard_store::Store;
+use cloneyard_store::{Gone, Store};
 use rustix::fs::{CWD, Dir, FileType, Mode, OFlags, chmod, openat};
 use rustix::io::Errno;
 use rustix::process::Signal;
@@ -92,15 +92,31 @@ pub(crate) async fn remove(
     Ok(Ok(()))
 }
 
-/// Deletes what is left of the removed clones of node `node_id`, as after a daemon that was cut during a removal.
+/// Deletes the files that clones were shown of `gone`, which went with the removal of `what`.
+pub(crate) async fn clear(node: &Node, gone: Gone, what: &str) -> anyhow::Result<()> {
+    let data_dir = node.data_dir.clone();
+    let mut failed = tokio::task::spawn_blocking(move || delete_shown(&data_dir, &gone)).await?;
+    match failed.pop() {
+        Some(error) => Err(error.context(format!(
+            "{what} is removed, but the next start of the daemon has to delete the rest of its files"
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Deletes what is left of the removed clones of node `node_id` and of the removed projects and repos, as after a daemon that was cut during a removal.
 pub(crate) async fn finish(store: &Store, node_id: Ulid, data_dir: &Path) -> anyhow::Result<()> {
     let removed = store.removed_clones(node_id).await?;
+    let gone = store.gone().await?;
     let data_dir = data_dir.to_owned();
     tokio::task::spawn_blocking(move || {
         for clone in removed {
             if let Err(error) = delete(&data_dir, clone) {
                 tracing::warn!(%clone, error = format!("{error:#}"), "cannot delete the rest of a removed clone");
             }
+        }
+        for error in delete_shown(&data_dir, &gone) {
+            tracing::warn!(error = format!("{error:#}"), "cannot delete the rest of a removed project or repo");
         }
     })
     .await?;
@@ -110,18 +126,36 @@ pub(crate) async fn finish(store: &Store, node_id: Ulid, data_dir: &Path) -> any
 /// Deletes the directory and the briefing of clone `id`, when they are there.
 fn delete(data_dir: &Path, id: Ulid) -> anyhow::Result<()> {
     let (dir, briefing) = (paths::clone(data_dir, id), paths::briefing(data_dir, id));
-    for (path, deleted) in [
-        (&dir, delete_dir(&dir)),
-        (&briefing, fs::remove_file(&briefing)),
-    ] {
-        match deleted {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(error).with_context(|| format!("cannot delete {}", path.display()));
-            }
-            _ => {}
+    gone_from(&dir, delete_dir(&dir))?;
+    gone_from(&briefing, fs::remove_file(&briefing))
+}
+
+/// Deletes the files that clones were shown of `gone`, when they are there, and gives what could not be deleted.
+fn delete_shown(data_dir: &Path, gone: &Gone) -> Vec<anyhow::Error> {
+    let scans = gone.repos.iter().flat_map(|id| {
+        let dir = paths::scan_dir(data_dir, *id);
+        // Where earlier builds kept the scan.
+        let file = dir.with_extension("txt");
+        [
+            gone_from(&dir, delete_dir(&dir)),
+            gone_from(&file, fs::remove_file(&file)),
+        ]
+    });
+    let decisions = gone.projects.iter().map(|id| {
+        let dir = paths::decisions_dir(data_dir, *id);
+        gone_from(&dir, delete_dir(&dir))
+    });
+    scans.chain(decisions).filter_map(Result::err).collect()
+}
+
+/// What `deleted` says of `path`, where nothing may have been.
+fn gone_from(path: &Path, deleted: io::Result<()>) -> anyhow::Result<()> {
+    match deleted {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            Err(error).with_context(|| format!("cannot delete {}", path.display()))
         }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn delete_dir(dir: &Path) -> io::Result<()> {
@@ -382,13 +416,15 @@ mod tests {
     use cloneyard_api::clone::{
         Clone, Events, EventsError, EventsParams, List, Remove, RemoveError, RemoveParams, State,
     };
+    use cloneyard_api::project::{Project, Repo};
+    use cloneyard_api::repo;
     use cloneyard_rpc::ClientError;
     use tempfile::TempDir;
 
     use super::{Files, Work, in_sandbox, look, run, tips};
     use crate::node::Node;
     use crate::repo::tests::{commit, repo};
-    use crate::router::tests::{connect, open_node};
+    use crate::router::tests::{connect, new_repo, open_node};
     use crate::spool::tests::add_clone;
     use crate::{paths, spool};
 
@@ -781,6 +817,125 @@ mod tests {
         assert!(!removed_dir.exists());
         assert!(!paths::briefing(dir.path(), removed.id).exists());
         assert!(kept_dir.exists());
+    }
+
+    /// Writes what clones of `repo` were shown, as this build and an earlier one did, and gives where.
+    fn show(dir: &TempDir, project: &Project, repo: &Repo) -> [PathBuf; 3] {
+        let scan = paths::scan_dir(dir.path(), repo.id);
+        let files = [
+            paths::scan(dir.path(), repo.id),
+            scan.with_extension("txt"),
+            paths::decisions(dir.path(), project.id),
+        ];
+        for file in &files {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "x").unwrap();
+        }
+        files
+    }
+
+    async fn shop(node: &Node) -> (Project, Repo, Repo) {
+        let add = async |name: &str| {
+            let repo = new_repo(name, &format!("/code/{name}"));
+            let added = node.store.add_repo(node.id, "shop", repo).await;
+            added.unwrap().unwrap()
+        };
+        let shop = node.store.add_project(node.id, "shop", None).await;
+        (shop.unwrap().unwrap(), add("api").await, add("web").await)
+    }
+
+    #[tokio::test]
+    async fn a_removed_repo_takes_what_its_clones_were_shown_along_and_a_dry_run_or_a_refusal_nothing()
+     {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (shop, api, web) = shop(&node).await;
+        let [kept, kept_file, decisions] = show(&dir, &shop, &api);
+        let [scan, file, _] = show(&dir, &shop, &web);
+        let mut client = connect(node);
+        let params = |name: &str, dry_run| repo::RemoveParams {
+            project: "shop".to_owned(),
+            name: name.to_owned(),
+            dry_run,
+        };
+
+        let told = client.request::<repo::Remove>(params("web", true)).await;
+        let refused = client.request::<repo::Remove>(params("docs", false)).await;
+        assert!(scan.exists() && file.exists());
+        let removed = client.request::<repo::Remove>(params("web", false)).await;
+        let again = client.request::<repo::Remove>(params("web", false)).await;
+
+        let removed = removed.unwrap();
+        assert_eq!(removed.repos, ["web"]);
+        assert_eq!(told.unwrap(), removed);
+        for (answer, unknown) in [(refused, "docs"), (again, "web")] {
+            assert!(
+                matches!(&answer, Err(ClientError::Method(repo::RemoveError::UnknownRepo { name, .. })) if name == unknown),
+                "{answer:?}"
+            );
+        }
+        assert!(!scan.parent().unwrap().exists() && !file.exists());
+        assert!(kept.exists() && kept_file.exists() && decisions.exists());
+    }
+
+    #[tokio::test]
+    async fn the_next_start_deletes_what_clones_were_shown_of_a_removed_repo_or_project_alone() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (shop, api, web) = shop(&node).await;
+        let blog = node
+            .store
+            .add_project(node.id, "blog", Some(new_repo("blog", "/code/blog")))
+            .await
+            .unwrap()
+            .unwrap();
+        let of_blog = show(&dir, &blog, &blog.repos[0]);
+        let of_web = show(&dir, &shop, &web);
+        let of_api = show(&dir, &shop, &api);
+        let there = |files: &[PathBuf; 3]| files.each_ref().map(|file| file.exists());
+
+        let removed = node.store.remove_repo("shop", "web", false).await.unwrap();
+        removed.unwrap();
+        drop(node);
+        let node = open_node(&dir).await;
+        let without_web = [&of_web, &of_api, &of_blog].map(there);
+        let removed = node.store.remove_project("shop", false).await.unwrap();
+        removed.unwrap();
+        drop(node);
+        open_node(&dir).await;
+
+        assert_eq!(without_web, [[false, false, true], [true; 3], [true; 3]]);
+        assert_eq!(
+            [&of_web, &of_api, &of_blog].map(there),
+            [[false; 3], [false; 3], [true; 3]]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_cannot_be_deleted_is_named_and_left_to_the_next_start() {
+        let dir = TempDir::new().unwrap();
+        let node = open_node(&dir).await;
+        let (_, _, web) = shop(&node).await;
+        let file = paths::scan_dir(dir.path(), web.id).with_extension("txt");
+        fs::create_dir_all(&file).unwrap();
+
+        let failed = connect(node)
+            .request::<repo::Remove>(repo::RemoveParams {
+                project: "shop".to_owned(),
+                name: "web".to_owned(),
+                dry_run: false,
+            })
+            .await
+            .unwrap_err();
+
+        assert!(
+            failed.to_string().contains(&format!(
+                "repo web of project shop is removed, but the next start of the daemon has to \
+                 delete the rest of its files: cannot delete {}: Is a directory (os error 21)",
+                file.display()
+            )),
+            "{failed}"
+        );
     }
 
     #[tokio::test]
