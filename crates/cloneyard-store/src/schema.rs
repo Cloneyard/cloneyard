@@ -28,6 +28,7 @@ pub(crate) fn migrations() -> Vec<M<'static>> {
         M::up(include_str!("../migrations/0017-usage-indexes.sql")),
         M::up(include_str!("../migrations/0018-clone-removed.sql")),
         M::up(include_str!("../migrations/0019-usage-day.sql")),
+        M::up(include_str!("../migrations/0020-removed-name.sql")),
     ]
 }
 
@@ -184,7 +185,7 @@ mod tests {
 
         let connection = open_latest(&dir);
 
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         assert_eq!(pragma::<String>(&connection, "journal_mode"), "wal");
         assert_eq!(pragma::<i64>(&connection, "foreign_keys"), 1);
         assert!(!dir.path().join("backups").exists());
@@ -216,7 +217,7 @@ mod tests {
 
         let after = unix_seconds();
         let expected = vec![("cloneyard".to_owned(), "api".to_owned())];
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         let paths: i64 = connection
             .query_row("SELECT count(*) FROM repo_path", [], |row| row.get(0))
             .unwrap();
@@ -251,7 +252,7 @@ mod tests {
 
         let connection = open(&path, migrations()).unwrap();
 
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         let counts: (i64, i64, i64) = connection
             .query_row(
                 "SELECT (SELECT count(*) FROM project), (SELECT count(*) FROM account), \
@@ -282,7 +283,7 @@ mod tests {
 
         let connection = open(&path, migrations()).unwrap();
 
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         let counts: (i64, i64, i64) = connection
             .query_row(
                 "SELECT (SELECT count(*) FROM account), (SELECT count(*) FROM clone), \
@@ -319,7 +320,7 @@ mod tests {
         let unsandboxed: i64 = connection
             .query_row("SELECT unsandboxed FROM clone", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         assert_eq!(unsandboxed, 1);
         let [backup] = backups(&dir).try_into().unwrap();
         let name = backup.file_name().unwrap().to_str().unwrap();
@@ -338,7 +339,7 @@ mod tests {
         let events: i64 = connection
             .query_row("SELECT count(*) FROM hook_event", [], |row| row.get(0))
             .unwrap();
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         assert_eq!(events, 0);
         let [backup] = backups(&dir).try_into().unwrap();
         let name = backup.file_name().unwrap().to_str().unwrap();
@@ -375,7 +376,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .unwrap();
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         assert_eq!(call, (None, None, None));
         let [backup] = backups(&dir).try_into().unwrap();
         let name = backup.file_name().unwrap().to_str().unwrap();
@@ -411,7 +412,7 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         assert_eq!((due, started_with), (0, None));
         let [backup] = backups(&dir).try_into().unwrap();
         let name = backup.file_name().unwrap().to_str().unwrap();
@@ -449,11 +450,42 @@ mod tests {
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .unwrap();
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 19);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 20);
         assert_eq!((due, said), (0, None));
         let [backup] = backups(&dir).try_into().unwrap();
         let name = backup.file_name().unwrap().to_str().unwrap();
         assert!(name.starts_with("cloneyard-v14-"), "{name}");
+    }
+
+    #[test]
+    fn backs_up_a_v19_database_and_removes_none_of_its_projects_and_repos() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("cloneyard.db");
+        let v19: Vec<M<'static>> = migrations().into_iter().take(19).collect();
+        let connection = open(&path, v19).unwrap();
+        connection
+            .execute_batch(&format!(
+                "INSERT INTO project (id, name) VALUES ('{PROJECT}', 'app'); \
+                 INSERT INTO repo (id, project_id, name) VALUES ('{REPO}', '{PROJECT}', 'web');"
+            ))
+            .unwrap();
+        drop(connection);
+
+        let connection = open(&path, migrations()).unwrap();
+
+        let kept: i64 = connection
+            .query_row(
+                "SELECT count(*) FROM repo JOIN project ON project.id = repo.project_id \
+                 WHERE project.name = 'app' AND project.removed_name IS NULL \
+                 AND repo.name = 'web' AND repo.removed_name IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, 1);
+        let [backup] = backups(&dir).try_into().unwrap();
+        let name = backup.file_name().unwrap().to_str().unwrap();
+        assert!(name.starts_with("cloneyard-v19-"), "{name}");
     }
 
     #[test]
@@ -528,13 +560,13 @@ mod tests {
         assert_eq!(
             error.to_string(),
             format!(
-                "database schema v21 is newer than this cloneyard (v19); \
+                "database schema v22 is newer than this cloneyard (v20); \
                  upgrade cloneyard or restore a file from {}",
                 dir.path().join("backups").display()
             )
         );
         let connection = Connection::open(&path).unwrap();
-        assert_eq!(pragma::<i64>(&connection, "user_version"), 21);
+        assert_eq!(pragma::<i64>(&connection, "user_version"), 22);
     }
 
     #[test]

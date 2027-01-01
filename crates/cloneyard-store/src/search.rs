@@ -257,7 +257,8 @@ fn due(connection: &Connection, node_id: Ulid) -> anyhow::Result<Option<DueSearc
         .query_row(
             "SELECT decision_search.id, clone.id, clone.handle, hook_event.seq, clone.project_id, \
              EXISTS (SELECT 1 FROM repo \
-                 WHERE repo.project_id = clone.project_id AND repo.id <> clone.repo_id) \
+                 WHERE repo.project_id = clone.project_id AND repo.id <> clone.repo_id \
+                 AND repo.removed_name IS NULL) \
              FROM decision_search \
              JOIN clone ON clone.id = decision_search.clone_id \
              JOIN hook_event ON hook_event.id = decision_search.event_id \

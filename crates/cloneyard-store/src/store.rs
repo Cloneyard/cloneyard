@@ -178,9 +178,11 @@ impl Store {
         };
         self.write(move |changes| {
             let project_id: Option<String> = changes
-                .query_row("SELECT id FROM project WHERE name = ?1", [&name], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT id FROM project WHERE name = ?1 AND removed_name IS NULL",
+                    [&name],
+                    |row| row.get(0),
+                )
                 .optional()?;
             let Some(project_id) = project_id else {
                 return Ok(Err(repo::AddError::UnknownProject { name }));
@@ -255,6 +257,7 @@ impl Store {
                 "SELECT project.id, project.name, repo.id, repo.name, repo_path.path, repo.remote_url FROM project \
                  LEFT JOIN (repo JOIN repo_path ON repo_path.repo_id = repo.id AND repo_path.node_id = ?1) \
                  ON repo.project_id = project.id \
+                 WHERE project.removed_name IS NULL \
                  ORDER BY project.name, repo.name",
             )?;
             let rows = statement.query_map([node_id.to_string()], |row| {

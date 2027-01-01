@@ -279,7 +279,8 @@ fn last(
                 "SELECT handoff.id, handoff.clone_id, session.provider_id, hook_event.at, \
                  hook_event.hook = 'PreCompact', handoff.state, handoff.reason, \
                  handoff.cost_usd_micros, handoff.done, handoff.in_progress, handoff.next_steps, \
-                 handoff.open_questions, clone.handle, repo.name, clone.branch FROM handoff \
+                 handoff.open_questions, clone.handle, \
+                 COALESCE(repo.removed_name, repo.name), clone.branch FROM handoff \
                  JOIN clone ON clone.id = handoff.clone_id \
                  JOIN repo ON repo.id = clone.repo_id \
                  JOIN hook_event ON hook_event.id = handoff.event_id \
@@ -359,8 +360,8 @@ fn last(
 fn handle_and_repo(connection: &Connection, clone: Ulid) -> anyhow::Result<(Handle, String)> {
     connection
         .query_row(
-            "SELECT clone.handle, repo.name FROM clone JOIN repo ON repo.id = clone.repo_id \
-             WHERE clone.id = ?1",
+            "SELECT clone.handle, COALESCE(repo.removed_name, repo.name) FROM clone \
+             JOIN repo ON repo.id = clone.repo_id WHERE clone.id = ?1",
             [clone.to_string()],
             |row| Ok((Handle::new(row.get(0)?), row.get(1)?)),
         )

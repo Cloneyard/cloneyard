@@ -53,7 +53,11 @@ pub(crate) fn layers(
     let Some(project) = project else {
         return Ok(Ok(layers));
     };
-    let Some(project_id) = find("SELECT id FROM project WHERE name = ?1", &[&project])? else {
+    let Some(project_id) = find(
+        "SELECT id FROM project WHERE name = ?1 AND removed_name IS NULL",
+        &[&project],
+    )?
+    else {
         return Ok(Err(UnknownLayer::Project { name: project }));
     };
     layers.push(Layer {
@@ -63,7 +67,7 @@ pub(crate) fn layers(
     });
     if let Some(repo) = repo {
         let Some(repo_id) = find(
-            "SELECT id FROM repo WHERE project_id = ?1 AND name = ?2",
+            "SELECT id FROM repo WHERE project_id = ?1 AND name = ?2 AND removed_name IS NULL",
             &[&project_id, &repo],
         )?
         else {

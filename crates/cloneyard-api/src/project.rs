@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+use crate::clone::Handle;
 use crate::{ErrorCode, Method, MethodError, NoError};
 
 pub struct Add;
@@ -140,4 +141,53 @@ pub struct Repo {
     pub path: String,
     /// The host and path of the repo's `origin`, such as `github.com/Cloneyard/cloneyard` for its SSH and HTTPS URLs alike, or null when it has no `origin` or only a local one; unique among the repos.
     pub remote: Option<String>,
+}
+
+/// What goes with a removed project or repo.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Removed {
+    /// The names of the repos that go, sorted.
+    pub repos: Vec<String>,
+    /// Whether the project, when it goes, or one of those repos has rules.
+    pub rules: bool,
+    pub properties: u64,
+    /// The decisions of any status.
+    pub decisions: u64,
+    pub scans: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, thiserror::Error)]
+pub enum RemoveError {
+    #[error("no project {name}")]
+    UnknownProject { name: String },
+    /// Clones of the project are still on the list, ended ones included.
+    #[error("project {name} {}", still_has_clones(clones))]
+    HasClones {
+        name: String,
+        /// Sorted.
+        clones: Vec<Handle>,
+    },
+}
+
+impl MethodError for RemoveError {
+    const ERRORS: &'static [ErrorCode] = &[
+        ErrorCode {
+            variant: "UnknownProject",
+            code: 1005,
+            message: "No such project",
+        },
+        ErrorCode {
+            variant: "HasClones",
+            code: 1006,
+            message: "Project still has clones",
+        },
+    ];
+}
+
+pub(crate) fn still_has_clones(clones: &[Handle]) -> String {
+    let handles: Vec<String> = clones.iter().map(ToString::to_string).collect();
+    format!(
+        "still has clones; remove them first with cy clone rm {}",
+        handles.join(" ")
+    )
 }

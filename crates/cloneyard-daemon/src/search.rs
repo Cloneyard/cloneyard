@@ -3,7 +3,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use anyhow::Context as _;
 use cloneyard_api::clone::{Clone, Usage};
 use cloneyard_api::decision::{Decision, ListError, SearchParams, SearchResult, Status};
 use cloneyard_provider_claude::quote::Said;
@@ -92,11 +91,10 @@ async fn run_newest(node: &Node) -> anyhow::Result<bool> {
         return Ok(false);
     };
     let handle = due.handle;
-    let clone = node
-        .store
-        .clone_or_removed(node.id, handle)
-        .await?
-        .with_context(|| format!("no clone {handle}"))?;
+    // None when its project was removed just now, which skipped what was due.
+    let Some(clone) = node.store.clone_or_removed(node.id, handle).await? else {
+        return Ok(true);
+    };
     let (end, used) = search(node, &clone, &due)
         .await
         .unwrap_or_else(|reason| (failed(&reason), Usage::default()));

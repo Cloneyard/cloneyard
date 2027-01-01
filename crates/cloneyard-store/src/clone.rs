@@ -322,7 +322,7 @@ impl Store {
             .await
     }
 
-    /// The clone of node `node_id` with `handle`, also when it is removed, or `None` when the node never had it: for what outlives the clone's files, such as its handoff.
+    /// The clone of node `node_id` with `handle`, also when it is removed, or `None` when the node never had it or its project is removed too: for what outlives the clone's files, such as its handoff.
     ///
     /// # Errors
     ///
@@ -332,7 +332,8 @@ impl Store {
         node_id: Ulid,
         handle: Handle,
     ) -> anyhow::Result<Option<Clone>> {
-        self.with_handle(node_id, handle, "").await
+        self.with_handle(node_id, handle, " AND project.removed_name IS NULL")
+            .await
     }
 
     async fn with_handle(
@@ -446,7 +447,8 @@ fn read(
 ) -> anyhow::Result<Vec<Clone>> {
     let mut statement = connection.prepare(&format!(
         "SELECT clone.id, clone.handle, project.name, account.name, clone.mode, clone.state, \
-         clone.reason, clone.branch, clone.checkout, clone.unsandboxed, repo.name, \
+         clone.reason, clone.branch, clone.checkout, clone.unsandboxed, \
+         COALESCE(repo.removed_name, repo.name), \
          (SELECT left_by.handle FROM handoff JOIN clone AS left_by ON left_by.id = handoff.clone_id \
          WHERE handoff.id = clone.handoff_id) FROM clone \
          JOIN project ON project.id = clone.project_id \
